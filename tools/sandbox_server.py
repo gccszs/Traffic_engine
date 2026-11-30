@@ -1,0 +1,643 @@
+"""Serve the local traffic sandbox and own one real simulation engine process."""
+
+import argparse
+from base64 import b64decode
+from binascii import Error as Base64Error
+from collections import deque
+import csv
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import threading
+from urllib.parse import parse_qs, urlsplit
+import webbrowser
+import xml.etree.ElementTree as ET
+
+from ai_lab import AiLab
+from engine_client import EngineClient, EngineError
+from decision_provider import JevProvider
+from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
+from map_jobs import MapJobs
+from regional_control import STRATEGIES, BoundedProvider, local_phase
+from replay import render_replay
+from roadnet import compile_roadnet, load
+from traffic_metrics import TrafficMetrics
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LEGACY_PRESETS = ROOT / 'tools/legacy_presets'
+SCENARIOS = {
+    "straight": ROOT / "tests/scenarios/basic",
+    "junction": ROOT / "tests/signals/scenario",
+}
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
+    "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
+    **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
+       for name in ("car-blue", "car-gray", "car-orange")},
+}
+OBSERVATION_FIELDS = {
+    'metrics': ('active_vehicles', 'generated', 'exited', 'mean_speed', 'stationary',
+                'approach_queue', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap'),
+    'vehicles': ('id', 'link_id', 'lane_id', 'cell_id', 'speed', 'x', 'y', 'in_cross', 'remaining_cells',
+                 'cross_id', 'cross_lane_id', 'cross_cell_id'),
+    'signals': ('cross_id', 'current_phase', 'target_phase'),
+}
+
+
+def invalid_constant(value):
+    raise ValueError(f'{value} is not a JSON number')
+
+
+def legacy_scenarios():
+    manifest = LEGACY_PRESETS / 'manifest.json'
+    return json.loads(manifest.read_text(encoding='utf-8'))['maps'] if manifest.is_file() else []
+
+
+def load_geometry(scenario):
+    road = ET.parse(scenario / "road.xml").getroot()
+    baselines = {
+        int(path.findtext("Path_ID")): [tuple(map(float, point.split()))
+                                     for point in path.findtext("Points").strip().rstrip(',').split(",")]
+        for path in road.findall("Baseline")
+    }
+    return {
+        "links": [{"id": int(link.findtext("Object_ID")),
+                   "label": link.findtext("Object_Label"),
+                   "lanes": int(link.findtext("Lane_Number")),
+                   "points": baselines[int(link.findtext("Path_ID"))]}
+                  for link in road.findall("Link")],
+        "junctions": [{"id": int(cross.findtext("Cross_Id")),
+                       "x": float(cross.findtext("x")), "y": float(cross.findtext("y")),
+                       "radius": float(cross.findtext("Cross_Radius"))}
+                      for cross in road.findall("Cross")],
+    }
+
+
+class Sandbox:
+    def __init__(self, exe, *, data_dir=ROOT / 'build', provider=None, ai_lab=None):
+        self.exe = exe
+        self.provider = BoundedProvider(provider) if provider else None
+        self.data_dir = Path(data_dir)
+        self.map_jobs = MapJobs(self.data_dir / 'map-jobs')
+        self.ai_lab = ai_lab if ai_lab is not None else AiLab.from_env()
+        self.changed = threading.Condition()
+        self.engine = None
+        self.scenario = None
+        self.geometry = None
+        self.state = None
+        self.signals = []
+        self.mode = "stopped"
+        self.rate = 2
+        self.revision = 0
+        self.error = None
+        self.experiment = None
+        self.events = deque(maxlen=128)
+        self.frames = deque(maxlen=180)
+        self.traffic = TrafficMetrics()
+        self.metrics = {}
+        self.demand = {}
+        self.policy = 'fixed'
+        self.managed_signals = set()
+        self.closed = False
+        self.worker = threading.Thread(target=self._run, name="sandbox-clock")
+        self.worker.start()
+
+    def _record(self, action, **data):
+        self.events.append({"id": self.events[-1]['id'] + 1 if self.events else 1,
+                            "action": action, **data})
+
+    @staticmethod
+    def _snapshot(engine):
+        state = engine.get_state(limit=1000)
+        while len(state["vehicles"]) < state["active_vehicles"]:
+            page = engine.get_state(offset=len(state["vehicles"]), limit=1000)
+            if not page["vehicles"] or page["step"] != state["step"]:
+                raise EngineError("Engine did not return a complete vehicle snapshot")
+            state["vehicles"].extend(page["vehicles"])
+        return state, engine.get_signals()["signals"]
+
+    def _refresh(self, *, advance=False):
+        self.state, self.signals = self._snapshot(self.engine)
+        self.metrics, self.demand = self.traffic.read(self.state, self.signals, advance=advance)
+
+    def _advance(self, count):
+        if self.experiment:
+            count = min(count, self.experiment['duration_steps'] - self.state['step'])
+        for _ in range(count):
+            self.engine.step(1)
+            self._refresh(advance=True)
+            if not self._experiment_finished():
+                self._apply_policy()
+            else:
+                self.mode = 'paused'
+                self._record('experiment_completed', step=self.state['step'])
+            self.revision += 1
+            self._capture()
+
+    def _experiment_finished(self):
+        return self.experiment is not None and self.state['step'] >= self.experiment['duration_steps']
+
+    def _apply_policy(self):
+        for controller in self.signals:
+            step = self.state['step']
+            reason = self.policy
+            if self.policy == 'jev':
+                target, reason = self.provider.choose(self.state, controller, self.demand)
+            else:
+                target = local_phase(self.policy, controller, self.demand, step,
+                                     managed_fixed=controller['cross_id'] in self.managed_signals)
+            if target is None:
+                continue
+            try:
+                receipt = self.engine.request_phase(controller['cross_id'], target, self.state['step'])
+            except EngineError as error:
+                if self.engine.closed or self.engine.fault or self.engine.proc.poll() is not None:
+                    raise
+                self._record('policy_hold', step=self.state['step'], message=str(error))
+                continue
+            self._record('policy_phase', step=step, receipt=receipt, policy_reason=reason)
+            if self.policy != 'fixed':
+                self.managed_signals.add(controller['cross_id'])
+            self._refresh()
+
+    def _capture(self):
+        if self.state:
+            frame = self._view()
+            if self.frames and self.frames[-1]['state']['step'] == frame['state']['step']:
+                self.frames.pop()
+            self.frames.append(frame)
+
+    def replay(self):
+        with self.changed:
+            frames = list(self.frames)
+        if not frames:
+            raise FileNotFoundError('There are no recorded simulation frames')
+        return render_replay(frames)
+
+    def observations(self, query):
+        names = {'kind', 'fields', 'from_step', 'to_step', 'id'}
+        if query.keys() - names or any(len(values) != 1 for values in query.values()):
+            raise ValueError('Use each observation query parameter at most once')
+        options = {name: values[0] for name, values in query.items()}
+        kind = options.get('kind', 'metrics')
+        if kind not in OBSERVATION_FIELDS:
+            raise ValueError('kind must be metrics, vehicles or signals')
+        columns = options['fields'].split(',') if 'fields' in options else list(OBSERVATION_FIELDS[kind])
+        if len(set(columns)) != len(columns) or set(columns) - set(OBSERVATION_FIELDS[kind]):
+            raise ValueError('Unknown or duplicate observation field')
+        first = int(options.get('from_step', '0'))
+        last = int(options['to_step']) if 'to_step' in options else None
+        object_id = int(options['id']) if 'id' in options else None
+        if first < 0 or (last is not None and last < first):
+            raise ValueError('Invalid observation step range')
+        if object_id is not None and (kind == 'metrics' or object_id < 0):
+            raise ValueError('id is available for vehicle and signal observations')
+        with self.changed:
+            frames = list(self.frames)
+        rows = []
+        for frame in frames:
+            state = frame['state']
+            step = state['step']
+            if step < first or (last is not None and step > last):
+                continue
+            if kind == 'metrics':
+                objects = [{**frame['metrics'], 'active_vehicles': state['active_vehicles']}]
+            else:
+                objects = state['vehicles'] if kind == 'vehicles' else frame['signals']
+            id_field = 'cross_id' if kind == 'signals' else 'id'
+            for obj in objects:
+                if object_id is None or obj.get(id_field) == object_id:
+                    rows.append({'step': step, 'revision': frame['revision'],
+                                 **{name: obj.get(name) for name in columns}})
+                    if len(rows) > 100_000:
+                        raise ValueError('Select a smaller step range or a single vehicle or signal')
+        return {'kind': kind, 'scenario': frames[-1]['scenario'] if frames else None,
+                'seed': frames[-1]['state'].get('seed') if frames else None,
+                'available_steps': [frames[0]['state']['step'], frames[-1]['state']['step']] if frames else None,
+                'fields': ['step', 'revision', *columns], 'rows': rows}
+
+    def event_delta(self, after):
+        with self.changed:
+            earliest = self.events[0]['id'] if self.events else 1
+            return {'reset': after < earliest - 1, 'events': [event for event in self.events if event['id'] > after]}
+
+    def configure_ai(self, request):
+        lab = AiLab.from_config(request)
+        with self.changed:
+            self.ai_lab = lab
+        return lab.status()
+
+    def inspect_roadnet(self, request):
+        if not isinstance(request, dict) or set(request) not in ({'text'}, {'data_base64'}):
+            raise ValueError('Expected road network file text or base64 bytes')
+        field, value = next(iter(request.items()))
+        if not isinstance(value, str):
+            raise ValueError('Expected road network file content as a string')
+        try:
+            source = value.encode('utf-8') if field == 'text' else b64decode(value, validate=True)
+        except Base64Error:
+            raise ValueError('Invalid base64 file data') from None
+        if not source or len(source) > MAX_MAP_BYTES:
+            raise ValueError('The road network file must contain up to 4 MiB of data')
+        start = source.removeprefix(b'\xef\xbb\xbf').lstrip()
+        if start.startswith(b'{'):
+            job = self.map_jobs.submit({'candidate': json.loads(start.decode('utf-8'), parse_constant=invalid_constant)})
+            return {'status': job['status'], 'job': job, 'issues': job['issues']}
+        if start.startswith((b'<', b'\xff\xfe', b'\xfe\xff')):
+            return {'status': 'preview', 'map': inspect_legacy_roadnet(source),
+                    'issues': [{'message': 'A matching OD configuration is required to run a legacy XML map.'}]}
+        raise ValueError('Expected legacy XML or structured roadnet JSON content')
+
+    def prepare_experiment(self, request):
+        if (not isinstance(request, dict) or set(request) != {'draft', 'variant_id', 'seed', 'confirmed'}
+                or request['confirmed'] is not True):
+            raise ValueError('Confirm a draft, variant_id and seed before preparing it')
+        validated = self.ai_lab.validate(request['draft'])
+        if validated['status'] != 'ready_for_review':
+            raise ValueError('; '.join(validated['errors']))
+        draft, seed = validated['draft'], request['seed']
+        variant = next((item for item in draft['variants'] if item['id'] == request['variant_id']), None)
+        if variant is None or type(seed) is not int or seed not in draft['seeds']:
+            raise ValueError('Choose a variant and seed from the draft')
+        candidate = dict(draft['roadnet'])
+        candidate['demands'] = [
+            {**demand, 'vehicles_per_minute': round(demand['vehicles_per_minute'] * variant['demand_scale'])}
+            for demand in candidate['demands']
+        ]
+        job = self.map_jobs.submit({'candidate': candidate})
+        if job['status'] != 'compiled':
+            raise ValueError(job['issues'][0]['message'])
+        scenario = self.map_jobs.artifact(job['job_id'], 'road.xml').parent
+        with self.changed:
+            if self.closed:
+                raise EngineError('Sandbox is shutting down')
+            self._load('job-' + job['job_id'], scenario, seed, variant=variant)
+            self.experiment = {'title': draft['title'], 'kind': draft['experiment_kind'],
+                               'duration_steps': draft['duration_steps'], 'seed': seed,
+                               'variant': variant, 'metrics': draft['metrics']}
+            self.revision += 1
+            self._record('experiment_prepared', step=0, experiment=self.experiment)
+            self._capture()
+            self.changed.notify_all()
+            return self._view()
+
+    def _fail(self, error):
+        self.mode = "error"
+        self.error = str(error)
+        self._record("error", message=self.error)
+        if self.engine:
+            self.engine.close()
+            self.engine = None
+        self.revision += 1
+
+    def _run(self):
+        with self.changed:
+            while not self.closed:
+                self.changed.wait_for(lambda: self.closed or self.mode == "running")
+                if self.closed:
+                    break
+                if self.changed.wait(timeout=1 / self.rate) or self.mode != "running":
+                    continue
+                try:
+                    self._advance(1)
+                except (EngineError, OSError) as error:
+                    self._fail(error)
+
+    def _view(self):
+        return {"revision": self.revision, "scenario": self.scenario, "mode": self.mode,
+                "rate": self.rate, "geometry": self.geometry, "state": self.state,
+                "policy": self.policy, "provider_available": self.provider is not None,
+                "experiment": self.experiment,
+                "signals": self.signals, "error": self.error,
+                "events": list(self.events)[-12:], "metrics": self.metrics}
+
+    def view(self):
+        with self.changed:
+            return self._view()
+
+    def command(self, request):
+        if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+            raise ValueError("Expected an action object")
+        action = request["action"]
+        fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
+                  "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "policy": {"policy"},
+                  "load_job": {"job_id"},
+                  "demand": {"link_id", "vehicles_per_minute", "expected_step"},
+                  "phase": {"cross_id", "phase_id", "expected_step"}}
+        optional = {"seed"} if action in ('load', 'load_job') else set()
+        if action not in fields or set(request) - {"action"} - optional != fields[action]:
+            raise ValueError("Invalid action or fields")
+        with self.changed:
+            if self.closed:
+                raise EngineError("Sandbox is shutting down")
+            receipt = self._command(action, request)
+            self.revision += 1
+            self._record(action, step=self.state["step"] if self.state else None,
+                         **({"receipt": receipt} if receipt else {}))
+            self._capture()
+            self.changed.notify_all()
+            return self._view()
+
+    def _command(self, action, request):
+        if action in ('load', 'load_job'):
+            if action == 'load_job':
+                job_id = request['job_id']
+                if not isinstance(job_id, str):
+                    raise ValueError('Invalid map job ID')
+                name = 'job-' + job_id
+                scenario = self.map_jobs.artifact(job_id, 'road.xml').parent
+            else:
+                name = request['scenario']
+                if name in ('corridor', 'ramp', 'mixed'):
+                    scenario = compile_roadnet(load(ROOT / f'tests/roadnet/{name}.json'), self.data_dir / 'scenarios' / name)
+                elif isinstance(name, str) and name in SCENARIOS:
+                    scenario = SCENARIOS[name]
+                elif isinstance(name, str) and name.startswith('legacy-'):
+                    preset_id = name.removeprefix('legacy-')
+                    if not any(row['id'] == preset_id for row in legacy_scenarios()):
+                        raise ValueError('Unknown legacy scenario')
+                    scenario = LEGACY_PRESETS / preset_id
+                else:
+                    raise ValueError('Unknown scenario')
+            self._load(name, scenario, request.get('seed'))
+        elif action == "stop":
+            self._stop()
+        elif action == "rate":
+            rate = request["rate"]
+            if type(rate) is not int or rate not in (1, 2, 4, 8):
+                raise ValueError("Rate must be 1, 2, 4 or 8")
+            self.rate = rate
+        elif action == 'policy':
+            policy = request['policy']
+            if policy == 'jev' and self.provider is None:
+                raise ValueError('Jev is not configured')
+            if policy not in (*STRATEGIES, 'jev'):
+                raise ValueError('Unknown signal policy')
+            self.policy = policy
+        else:
+            if not self.engine:
+                raise EngineError("Load a scenario first")
+            if action == "run":
+                if self._experiment_finished():
+                    raise EngineError('This experiment has reached its configured duration')
+                self.mode = "running"
+            elif action == "pause":
+                self.mode = "paused"
+            elif action == "step":
+                count = request["count"]
+                if self.mode != "paused":
+                    raise EngineError("Pause before stepping")
+                if type(count) is not int or not 1 <= count <= 100:
+                    raise ValueError("Step count must be an integer from 1 to 100")
+                if self._experiment_finished():
+                    raise EngineError('This experiment has reached its configured duration')
+                try:
+                    self._advance(count)
+                except (EngineError, OSError) as error:
+                    self._fail(error)
+                    raise
+            elif action == "model":
+                receipt = self.engine.set_following(request["model"], self.state["step"])
+                self._refresh()
+                return receipt
+            elif action == 'demand':
+                if self.mode != 'paused':
+                    raise EngineError('Pause before editing demand')
+                receipt = self.engine.set_demand(request['link_id'], request['vehicles_per_minute'], request['expected_step'])
+                self._refresh()
+                return receipt
+            else:
+                if self.mode != "paused":
+                    raise EngineError("Pause before requesting a signal phase")
+                receipt = self.engine.request_phase(request["cross_id"], request["phase_id"],
+                                                    request["expected_step"])
+                self._refresh()
+                return receipt
+        return None
+
+    def _load(self, name, scenario, seed, *, variant=None):
+        geometry = load_geometry(scenario)
+        timeout = 60 if os.name == 'posix' and os.environ.get('SIMENGPI_WINE') else 15
+        engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
+        traffic = TrafficMetrics()
+        try:
+            state, signals = self._snapshot(engine)
+            if variant:
+                engine.set_following(variant['model'], state['step'])
+                state, signals = self._snapshot(engine)
+            metrics, demand = traffic.read(state, signals)
+            self._stop()
+        except Exception:
+            engine.close()
+            raise
+        self.engine = engine
+        self.state, self.signals = state, signals
+        self.scenario, self.geometry = name, geometry
+        self.mode, self.error = 'paused', None
+        self.frames.clear()
+        self.traffic, self.metrics, self.demand = traffic, metrics, demand
+        self.policy = variant['policy'] if variant else 'fixed'
+        self.managed_signals.clear()
+
+    def _stop(self):
+        if self.engine:
+            self.engine.close()
+            self.engine = None
+        self.state, self.signals = None, []
+        self.metrics = {}
+        self.experiment = None
+        self.mode, self.error = "stopped", None
+
+    def close(self):
+        with self.changed:
+            self.closed = True
+            self._stop()
+            self.changed.notify_all()
+        self.worker.join()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(5)
+        super().setup()
+
+    def send_payload(self, status, payload, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def send_json(self, status, value):
+        self.send_payload(status, json.dumps(value, allow_nan=False).encode(), "application/json")
+
+    def valid_host(self):
+        port = self.server.server_port
+        public_port = getattr(self.server, 'public_port', port)
+        return self.headers.get('Host') in {f'{host}:{value}' for host in ('127.0.0.1', 'localhost')
+                                           for value in (port, public_port)}
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        path = url.path
+        sandbox = self.server.sandbox
+        if not self.valid_host():
+            self.send_json(403, {"error": "Use the loopback server URL"})
+        elif path == "/api/state":
+            self.send_json(200, sandbox.view())
+        elif path == '/api/scenarios':
+            self.send_json(200, {'legacy': legacy_scenarios()})
+        elif path == '/api/ai/status':
+            self.send_json(200, sandbox.ai_lab.status())
+        elif path == '/api/events':
+            try:
+                after = int(parse_qs(url.query).get('after', ['0'])[0])
+                if after < 0:
+                    raise ValueError('after must be nonnegative')
+            except ValueError as error:
+                self.send_json(400, {'error': str(error)})
+            else:
+                self.send_json(200, sandbox.event_delta(after))
+        elif path == '/api/replay.html':
+            try:
+                payload = sandbox.replay().encode('utf-8')
+            except FileNotFoundError as error:
+                self.send_json(404, {'error': str(error)})
+            else:
+                self.send_payload(200, payload, 'text/html; charset=utf-8')
+        elif path in ('/api/observations', '/api/observations.csv'):
+            try:
+                result = sandbox.observations(parse_qs(url.query, keep_blank_values=True))
+            except ValueError as error:
+                self.send_json(400, {'error': str(error)})
+            else:
+                if path.endswith('.csv'):
+                    output = StringIO(newline='')
+                    writer = csv.DictWriter(output, result['fields'])
+                    writer.writeheader()
+                    writer.writerows(result['rows'])
+                    self.send_payload(200, output.getvalue().encode('utf-8'), 'text/csv; charset=utf-8')
+                else:
+                    self.send_json(200, result)
+        elif path.startswith('/api/v1/map-jobs/'):
+            self.get_map_job(path.removeprefix('/api/v1/map-jobs/').split('/'))
+        elif path in STATIC:
+            filename, content_type = STATIC[path]
+            try:
+                payload = (ROOT / "tools/sandbox" / filename).read_bytes()
+            except FileNotFoundError:
+                self.send_json(404, {"error": "Asset not found"})
+            else:
+                self.send_payload(200, payload, content_type)
+        else:
+            self.send_json(404, {"error": "Unknown endpoint"})
+
+    def get_map_job(self, parts):
+        jobs = self.server.sandbox.map_jobs
+        try:
+            if len(parts) == 1:
+                self.send_json(200, jobs.get(parts[0]))
+            elif len(parts) == 3 and parts[1] == 'artifacts':
+                file = jobs.artifact(parts[0], parts[2])
+                self.send_payload(200, file.read_bytes(), 'application/json' if file.suffix == '.json' else 'application/xml')
+            else:
+                raise FileNotFoundError('Unknown map job route')
+        except FileNotFoundError as error:
+            self.send_json(404, {'error': str(error)})
+
+    def do_POST(self):
+        origin = self.headers.get("Origin")
+        if not self.valid_host() or (origin and origin != f"http://{self.headers['Host']}"):
+            self.send_json(403, {"error": "Use the loopback server URL"})
+            return
+        path = urlsplit(self.path).path
+        if path not in ('/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
+                        '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect'):
+            self.send_json(404, {"error": "Unknown endpoint"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "Use application/json"})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            limit = {'/api/command': 4096, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES}.get(path, 256 * 1024)
+            if not 1 <= size <= limit:
+                raise ValueError(f'Expected a JSON body of 1 to {limit} bytes')
+            request = json.loads(self.rfile.read(size), parse_constant=invalid_constant)
+            sandbox = self.server.sandbox
+            if path == '/api/command':
+                result = sandbox.command(request)
+            elif path == '/api/v1/map-jobs':
+                result = sandbox.map_jobs.submit(request)
+            elif path == '/api/ai/config':
+                result = sandbox.configure_ai(request)
+            elif path == '/api/ai/suggest':
+                result = sandbox.ai_lab.suggest(request)
+            elif path == '/api/ai/prepare':
+                result = sandbox.prepare_experiment(request)
+            elif path == '/api/roadnet/inspect':
+                result = sandbox.inspect_roadnet(request)
+            else:
+                if not isinstance(request, dict) or set(request) != {'draft'}:
+                    raise ValueError('Expected a draft object')
+                result = sandbox.ai_lab.validate(request['draft'])
+        except (ValueError, RecursionError) as error:
+            self.send_json(400, {"error": str(error)})
+        except EngineError as error:
+            self.send_json(409, {"error": str(error)})
+        except FileNotFoundError as error:
+            self.send_json(404, {"error": str(error)})
+        except OSError as error:
+            self.send_json(503, {"error": str(error)})
+        else:
+            self.send_json(201 if path == '/api/v1/map-jobs' else 200, result)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument('--container', action='store_true', help='Listen on the container network for loopback port publishing')
+    parser.add_argument('--public-port', type=int, help='Additional loopback Host port when published by Docker')
+    parser.add_argument("--exe", type=Path, default=ROOT / "build/x64/Release/SimulationEngine.exe")
+    parser.add_argument('--jev', action='store_true', help='Allow the explicitly selected Jev strategy to call the cloud')
+    parser.add_argument('--open-browser', action='store_true', help='Open the system browser after startup')
+    args = parser.parse_args()
+    if args.public_port is not None and (not args.container or not 1 <= args.public_port <= 65535):
+        parser.error('--public-port requires --container and a port from 1 to 65535')
+    if not args.exe.is_file():
+        parser.error("Build SimulationEngine.exe with ./build.ps1 first")
+    if args.jev and not os.environ.get('TYPESAFE_API_KEY'):
+        parser.error('--jev requires TYPESAFE_API_KEY')
+    bind = '0.0.0.0' if args.container else '127.0.0.1'
+    try:
+        server = ThreadingHTTPServer((bind, args.port), Handler)
+    except OSError as error:
+        parser.exit(1, f'Could not listen on {bind}:{args.port}: {error}\n')
+    with server:
+        server.public_port = args.public_port or server.server_port
+        sandbox = Sandbox(args.exe, provider=JevProvider() if args.jev else None)
+        server.sandbox = sandbox
+        try:
+            sandbox.command({"action": "load", "scenario": "straight"})
+            url = f"http://127.0.0.1:{server.server_port}/"
+            print(f"Traffic sandbox: {url}", flush=True)
+            if args.open_browser:
+                threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sandbox.close()
+
+
+if __name__ == "__main__":
+    main()

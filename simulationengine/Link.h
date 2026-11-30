@@ -1,0 +1,66 @@
+#pragma once
+#include "MyObject.h"
+#include "Setting.h"
+#include "Guidance.h"
+#include "Detector.h"
+#include "Point.h"
+#include "MarginalPoint.h"
+
+class COrigin;
+class CDest;
+struct Struct_BaseLine;
+class CLink : public CMyObject
+{
+public:
+	CMyObject* Start_Object;
+	CMyObject* End_Object;
+	CDetector* Detector_Array[MAX_DETECTOR_NUMBER];   //Detector_Array[0] intersection detector
+	int Origin_Number;
+	CDest* Dest;
+	COrigin* Origin_Array[MAX_ORIGIN_NUMBER];
+	CGuidance* guidance;
+	int Limited_Speed;
+	bool Is_Dest;
+	bool Is_Origin;
+	int Road_Id; // on this road
+	int Path_Id; // curve points
+	bool Is_Curve;
+	int Next_Left_Link;            //next link id, if turn left on this link
+	int Next_Straight_Link;
+	int Next_Right_Link;
+	int Next_UTurn_Link;
+	int Next_ROne_Link;               //for round cross
+	int Next_RTwo_Link;
+	int Next_RThree_Link;
+	int Next_RFour_Link;
+	int Queue_Length_0_for_Control;
+	int Queue_Length_1_for_Control;
+	int Queue_Length_2_for_Control;
+	int Queue_Length_0_for_Guidance;
+	int Queue_Length_1_for_Guidance;
+	int Queue_Length_2_for_Guidance;
+	bool isShowGuidanceBoard;
+	int Lane_Number;
+	int On_Link_Veh_Number;
+	double Sum_Of_Speed;
+
+	int Time_Distribution_Type; //add 2022 旅行时间概率分布类型
+	double Time_Distribution_P1; //add 2022 旅行时间概率分布参数1
+	double Time_Distribution_P2; //add 2022 旅行时间概率分布参数2
+
+	int Current_On_Link_Time;          // real on-link time for guidance information
+	Cpoint Leftest_Line_Start;
+	Cpoint Leftest_Line_End;
+	Cpoint Lane_Start_Point[5];                //coordinate of start point of every lane line
+	Cpoint Lane_End_Point[5];
+	Cpoint Rightest_Line_Start;                //coordinate of start point of far right line of this link
+	Cpoint Rightest_Line_End;
+	Cpoint Lane_Middle_Start_Point[5];   //coordinate of start points of every middle line of lane
+	Cpoint Lane_Middle_End_Point[5];
+private:
+	void Enlarge_Element_Link(Cpoint*, Cpoint*);// add by Luo
+public:
+	CLink(CMyObject*, CMyObject*);
+	void Enlarge_Curve_Link(Struct_BaseLine& sb);
+	void Add_Origin(COrigin* An_Origin);
+};

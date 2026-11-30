@@ -1,0 +1,134 @@
+# Windows build
+
+Run `./build.ps1` from PowerShell. The script discovers Visual Studio 2022
+through `vswhere`, builds Release/x64, and copies dependency DLLs beside the EXE.
+No global vcpkg integration is required.
+
+Prerequisites:
+
+- Visual Studio 2022 C++ tools (v143) and a Windows SDK.
+- Run `./ci/install-dependencies.ps1` to install the pinned manifest, or pass
+  `-Dependencies <directory>` for an existing x64 dependency installation.
+- The current bundled dependency ABI is Boost 1.88 and CPython 3.12, not the
+  Boost/Python versions described by the old README.
+
+Output: `build/x64/Release/SimulationEngine.exe`. Detailed build output is in
+`build.log`. Start with `SimulationEngine.exe --help`.
+For console operation without Python plugins, use `--sid <id> --noplugin`.
+Road/OD examples must be supplied separately before starting a simulation.
+To enable plugins, pass `--pyhome` pointing to the dependency tree's
+`tools/python3` directory and `--plugin` pointing to the plugin directory.
+
+Only Release/x64 is currently supported by this restored build script.
+Debug and Win32 configurations are legacy and have not been validated.
+The original sources mix UTF-8 and CP936. The project marks known UTF-8
+translation units explicitly, while keeping legacy source bytes unchanged.
+Encoding and numeric-conversion warnings remain and should be addressed in a
+separate, reviewed migration. Successful compilation alone does not validate
+traffic behavior or real-time performance.
+
+## Local traffic sandbox
+
+From the Windows x64 release package, use Windows with Python 3.10 or newer and
+the Microsoft Visual C++ x64 runtime. Extract the package, then double-click
+`open-sandbox.cmd` to open the simulation workspace in the system browser after the
+engine starts. If startup fails, the command window keeps the error visible.
+The basic tkinter sandbox reaches the engine without an HTTP connection and is
+available as `open-sandbox.cmd --desktop`. To start the browser service from
+PowerShell, use `./start-sandbox.ps1` and open `http://127.0.0.1:8765/`. Use `-Port` to change the port or `-Python`
+to specify the Python executable. The standalone command is
+`python tools/sandbox_server.py`. A source checkout needs `./build.ps1` first.
+
+The straight road loads paused. The four-arm junction, two-junction corridor,
+metered ramp, and connected ramp–urban network are available from the scenario picker. Advance one step to
+initialize controllers and editable origins. Pause before requesting a phase or
+editing demand. The interface exposes the actual engine receipt and subsequent
+state. Drag or zoom inside the map to inspect vehicles and signals.
+
+The browser reads `GET /api/state` and sends JSON actions to `POST /api/command`.
+Stopping releases the engine process. Loading a scene starts it at step zero.
+Seeds reproduce builtin randomness with the same executable, scene and controls.
+The page renders engine cell centers and signal approach coordinates over XML
+baselines. Playback rate is a target in steps per wall-clock second. Throughput
+is measured over up to 60 simulation steps. Queue counts stationary vehicles in
+the last 60 cells of a link. Parking delay is cumulative stopped-vehicle steps.
+The offline replay exports the last 180 completed frames and can play without
+an engine or network. The live service binds only to loopback.
+
+The built-in fixed, actuated and pressure strategies are local. After an
+adaptive takeover, selecting fixed uses a cyclic schedule through the safety
+controller at that junction. Reload the scenario for the original fixed plan.
+For live Jev selection, start with `-Jev` and an authorized `TYPESAFE_API_KEY`,
+then select Jev. The provider receives phase-level simulation metrics and falls
+back to local pressure on late, invalid or stale replies.
+
+The experiment assistant accepts an OpenAI-compatible Chat Completions endpoint,
+model name and key. Configuration entered in the workspace lasts until restart.
+The assistant produces an editable experiment and roadnet draft. Preparing a
+confirmed variant and seed starts a paused engine. Run or step advances it up to
+the configured duration. The observations endpoint exports available metrics,
+vehicle trajectories or signal states by step range and object. See
+`docs/rebuild/release-goal.md` for the full first-release acceptance criteria.
+
+## Docker Desktop preview
+
+From a command prompt where `docker version` lists the server, run
+`deploy-docker.cmd` with Docker Desktop set to Linux x64 containers. The script
+stages the x64 VC143 redistributable libraries from the local Visual Studio installation.
+The image runs the existing Windows x64 executable through Wine. The Docker build
+loads the straight-road scenario and advances it by one step before exporting the image.
+Docker publishes the web port at `http://127.0.0.1:8766/`.
+The script checks the page and advances the real engine by one step before
+reporting startup success. Inspect runtime output with
+`docker logs simengpi-sandbox-wine-8766`. This container path is experimental.
+
+## Experiments and release
+
+```powershell
+python tools/run_experiment.py --scenario corridor --steps 600 --replay build/verification/corridor-replay.html
+python tools/run_experiment.py --scenario ramp --steps 600 --output build/verification/ramp-experiment.json
+python tools/run_experiment.py --scenario mixed --steps 600 --output build/verification/mixed-experiment.json
+python tools/compare_sumo.py
+```
+
+Run `compare_sumo.py --sumo-bin <bin-directory>` if SUMO tools are outside PATH.
+The comparison uses the same one-link geometry and planned entry times and
+reports matched trip durations. Missing `sumo` or `netconvert` gives a distinct
+`unavailable` report and exit code 2. Run `./ci/verify-release.ps1 -Dependencies ./vcpkg_installed/x64-windows` to produce a verified ZIP. The package includes test and experiment
+evidence and per-file SHA-256 checksums. Experiment latencies include local
+process and adapter work, with browser refresh and external network time outside
+the measurement.
+
+## Verification
+
+After a build, run `./verify.ps1`. It compiles and runs the isolated numeric and routing
+regressions, executes runtime boundary and structured control tests, and runs the actual engine through
+the basic road scenario. It discovers the C++ toolchain using `vswhere` and
+accepts `-Python <python-executable>` when a specific Python installation is needed.
+The script does not rebuild the engine; run `build.ps1` after source changes.
+It also validates the roadnet compiler, compiles the checked-in JSON fixture,
+and exercises that generated road/OD XML in the real engine.
+Decision-provider unit tests use mocked HTTP responses; passing these tests does
+not establish that a cloud provider was called or met any latency/accuracy target.
+The MCP checks exercise the local stdio server and actual engine without paid APIs.
+Signal-controller regressions compile actual controller/phase function bodies
+against an isolated fixture, including clearance and minimum-green behavior.
+The real-engine signal integration additionally runs a four-arm intersection,
+checks yellow/all-red/green transitions, and rejects premature phase changes.
+The sandbox HTTP handler regression uses both shipped scenarios and the real
+executable. To exercise the socket as well, run
+`./verify.ps1 -SandboxTcp` on a host that allows loopback TCP. The native-profile
+regression covers compiled junction, corridor, ramp, and mixed fixtures, including
+same-seed reproducibility and vehicle counts over 1,200 steps.
+
+Use `./verify.ps1 -WebSocket` to additionally run localhost WebSocket integration.
+This requires the selected Python environment to have `websockets >= 12` and to
+permit binding a localhost socket. The default marks this check SKIPPED. If
+explicitly enabled, missing dependencies or network restrictions fail the check;
+they are never reported as a pass.
+
+Per-check logs and a JSON report (including executable SHA-256) are written under
+`build/verification/`. Debug/Win32 and real-time performance remain outside these
+regressions. Release builds retain object debug information using `/Z7`, disable
+linker PDB generation to avoid a local PDB server failure, and emit a linker map
+alongside the executable.

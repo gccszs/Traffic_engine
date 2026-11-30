@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!build/x64/Release/SimulationEngine.exe
+!build/x64/Release/*.dll
+!build/docker-msvc/*.dll
+!tools/*.py
+!tools/sandbox/**
+!tools/legacy_presets/**
+!tests/scenarios/basic/road.xml
+!tests/scenarios/basic/od.xml
+!tests/signals/scenario/road.xml
+!tests/signals/scenario/od.xml
+!tests/roadnet/*.json

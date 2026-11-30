@@ -1,0 +1,23 @@
+"""Package captured engine states in a standalone, read-only HTML replay."""
+
+import json
+from base64 import b64encode
+from pathlib import Path
+
+
+ASSETS = Path(__file__).resolve().parent / 'sandbox'
+
+
+def render_replay(frames):
+    template = (ASSETS / 'index.html').read_text(encoding='utf-8')
+    css = (ASSETS / 'sandbox.css').read_text(encoding='utf-8')
+    script = (ASSETS / 'sandbox.js').read_text(encoding='utf-8')
+    asset_urls = {
+        file.stem: 'data:image/webp;base64,' + b64encode(file.read_bytes()).decode('ascii')
+        for file in sorted((ASSETS / 'assets').glob('car-*.webp'))
+    }
+    data = json.dumps({'version': 1, 'frames': list(frames), 'asset_urls': asset_urls},
+                      ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
+    return (template.replace('<link rel="stylesheet" href="/sandbox.css">', f'<style>{css}</style>')
+            .replace('<script src="/sandbox.js" defer></script>', '')
+            .replace('</body>', f'<script type="application/json" id="replay-data">{data}</script><script>{script}</script></body>'))

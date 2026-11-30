@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>交通仿真沙盘</title>
+  <link rel="stylesheet" href="/sandbox.css">
+  <script src="/sandbox.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="product">SimEngPI</span><h1>交通仿真沙盘</h1></div>
+    <span id="status" role="status">正在连接引擎</span>
+  </header>
+  <main>
+    <section id="live-controls" class="toolbar panel" aria-label="仿真控制">
+      <label>场景<select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
+      <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
+      <button id="load">载入场景</button>
+      <div class="actions">
+        <button id="run" class="primary">运行</button><button id="pause">暂停</button>
+        <button id="step">单步</button><button id="stop">停止</button>
+      </div>
+      <label>播放速率<select id="rate"><option value="1">1 步/秒</option><option value="2">2 步/秒</option><option value="4">4 步/秒</option><option value="8">8 步/秒</option></select></label>
+      <label>跟驰模型<select id="model"><option value="G">Gipps</option><option value="D">IDM</option><option value="I">IDM（旧版变体）</option></select></label>
+      <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
+      <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
+      <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">导出观测数据</a>
+      <a class="button-link" href="#experiment-panel">实验方案</a>
+      <a class="button-link" href="#import-panel">导入路网</a>
+    </section>
+    <section id="replay-controls" class="toolbar panel" aria-label="回放控制" hidden>
+      <button id="replay-play" class="primary">播放</button>
+      <label class="timeline">仿真步<input id="timeline" type="range" min="0" value="0"></label>
+    </section>
+    <p id="feedback" role="alert" hidden></p>
+    <section class="panel dashboard" aria-labelledby="dashboard-title">
+      <h2 id="dashboard-title">仿真指标</h2>
+        <dl class="metrics">
+          <div><dt>仿真步</dt><dd id="tick">—</dd></div>
+          <div><dt>在网车辆</dt><dd id="active">—</dd></div>
+          <div><dt>静止车辆</dt><dd id="stationary">—</dd></div>
+          <div><dt>平均速度（引擎单位）</dt><dd id="speed">—</dd></div>
+          <div><dt>路段末端静止车辆</dt><dd id="queue">—</dd></div>
+          <div><dt>累计生成车辆</dt><dd id="generated">—</dd></div>
+          <div><dt>累计离网车辆</dt><dd id="exited">—</dd></div>
+          <div><dt>近期离网流率（辆/分）</dt><dd id="flow">—</dd></div>
+          <div><dt>累计停车延误（辆·步）</dt><dd id="delay">—</dd></div>
+          <div><dt>车辆守恒差</dt><dd id="conservation">—</dd></div>
+        </dl>
+    </section>
+    <div class="workspace">
+      <section class="panel map-panel" aria-labelledby="map-title">
+        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><button id="fit-map">复位视图</button></div></div>
+        <div class="map"><canvas id="map" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
+          <p id="map-message" hidden>载入场景后开始仿真</p>
+        </div>
+      </section>
+      <aside>
+        <section class="panel trend-panel" aria-labelledby="trend-title">
+          <div class="panel-head"><h2 id="trend-title">车辆数量走势</h2><div class="legend"><i></i>在网 <i></i>静止</div></div>
+          <div class="trend"><canvas id="trend" role="img" aria-label="最近观测帧的在网和静止车辆数量"></canvas><p id="trend-empty">载入场景后显示观测数据</p></div>
+          <p id="trend-range"></p>
+        </section>
+        <section class="panel detail"><h2>对象详情</h2><p id="selection">点击地图上的车辆、道路或路口。</p></section>
+        <section id="demand-panel" class="panel detail"><h2>入口需求</h2>
+          <p id="demand-hint">场景推进一仿真步后可查看入口。</p>
+          <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
+            <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
+        </section>
+        <section class="panel detail"><h2>信号控制</h2><div id="signals"></div></section>
+        <section class="panel detail"><h2>控制记录</h2><ol id="events"></ol></section>
+        <details id="observation-panel" class="panel detail">
+          <summary>筛选观测数据</summary>
+          <form id="observation-form">
+            <label>记录<select id="observation-kind"><option value="metrics">总体指标</option><option value="vehicles">车辆</option><option value="signals">信号</option></select></label>
+            <label>起始步<input id="observation-from" type="number" min="0" step="1"></label>
+            <label>结束步<input id="observation-to" type="number" min="0" step="1"></label>
+            <label id="observation-id-row" hidden>对象 ID<input id="observation-id" type="number" min="0" step="1"></label>
+            <button>下载 CSV</button>
+          </form>
+        </details>
+      </aside>
+    </div>
+    <section id="experiment-panel" class="panel experiment" aria-labelledby="experiment-title">
+      <div class="panel-head"><h2 id="experiment-title">实验方案 Agent</h2><span id="agent-status" role="status"></span></div>
+      <div class="experiment-body">
+        <details class="agent-config">
+          <summary>模型 API 设置</summary>
+          <form id="agent-config">
+            <label>API 地址<input id="agent-endpoint" type="url" placeholder="https://example.com/v1/chat/completions" required></label>
+            <label>模型名称<input id="agent-model" required></label>
+            <label>API Key<input id="agent-key" type="password" autocomplete="off" required></label>
+            <button>保存到当前会话</button>
+          </form>
+        </details>
+        <form id="agent-request">
+          <label>讨论实验目标和修改意见<textarea id="agent-prompt" rows="3" placeholder="例如，设计双路口信号控制对比实验，比较固定配时和排队感应方案" required></textarea></label>
+          <button class="primary">生成或修订方案</button>
+        </form>
+        <form id="agent-review">
+          <label>实验方案 JSON<textarea id="agent-draft" rows="12" spellcheck="false" placeholder="生成方案后，在此修改地图、种子、模型、控制策略和观测指标"></textarea></label>
+          <div class="actions"><button>校验方案</button><button id="agent-download" type="button" disabled>下载方案 JSON</button></div>
+        </form>
+        <form id="agent-preview" hidden>
+          <p id="agent-summary"></p>
+          <div class="preview-options">
+            <label>实验对照组<select id="agent-variant" required></select></label>
+            <label>随机种子<select id="agent-seed" required></select></label>
+          </div>
+          <label class="preview-confirm"><input id="agent-confirm" type="checkbox" required>确认用此方案载入当前沙盘，替换当前场景</label>
+          <button class="primary">载入实验</button>
+        </form>
+        <p id="agent-feedback" role="status"></p>
+        <ul id="agent-errors" hidden></ul>
+      </div>
+    </section>
+    <section id="import-panel" class="panel experiment" aria-labelledby="import-title">
+      <div class="panel-head"><h2 id="import-title">导入路网</h2></div>
+      <div class="experiment-body">
+        <form id="import-form">
+          <label>路网文件（JSON、XML 或包含 XML 的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>
+          <button>检查文件</button>
+        </form>
+        <p id="import-feedback" role="status"></p>
+        <button id="import-load" type="button" hidden>载入已编译路网</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

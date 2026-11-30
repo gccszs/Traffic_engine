@@ -1,0 +1,26 @@
+#pragma once
+#include "Origin.h"
+#include <map>
+#include <vector>
+
+void Seed_MultiDest_Random(unsigned int seed);
+
+class CMultiDestOrigin : public COrigin {
+public:
+	CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int Demand, bool Is_Real, std::vector<int> Dests, std::vector<float> Probs);
+	CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int Demand, bool Is_Real, std::map<int, float> Links);
+
+
+	~CMultiDestOrigin() {}
+
+	Struct_Shortest_Path* Get_Veh_SPI() override;
+	CMultiDestOrigin* GetClassType(void) override;
+	int* Get_Veh_Link_Time() override;
+
+private:
+	std::map<int, float> End_Links;
+
+	int Get_End_Link();
+
+	
+};

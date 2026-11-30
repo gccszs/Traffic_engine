@@ -1,0 +1,138 @@
+{
+  "schema_version": "1.0",
+  "profile": "legacy-f-cardinal-v1",
+  "coordinates": {
+    "crs": "local_cartesian",
+    "unit": "m",
+    "x_axis": "east",
+    "y_axis": "north"
+  },
+  "nodes": [
+    {
+      "id": "east",
+      "kind": "boundary",
+      "x": 400,
+      "y": 0
+    },
+    {
+      "id": "northwest",
+      "kind": "boundary",
+      "x": 0,
+      "y": 400
+    },
+    {
+      "id": "southwest",
+      "kind": "boundary",
+      "x": 0,
+      "y": -400
+    },
+    {
+      "id": "west",
+      "kind": "boundary",
+      "x": -400,
+      "y": 0
+    },
+    {
+      "id": "west_junction",
+      "kind": "junction",
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "edges": [
+    {
+      "id": "west_to_west_junction",
+      "source": "west",
+      "target": "west_junction",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 26
+    },
+    {
+      "id": "west_junction_to_west",
+      "source": "west_junction",
+      "target": "west",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 26
+    },
+    {
+      "id": "northwest_to_west_junction",
+      "source": "northwest",
+      "target": "west_junction",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    },
+    {
+      "id": "west_junction_to_northwest",
+      "source": "west_junction",
+      "target": "northwest",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    },
+    {
+      "id": "southwest_to_west_junction",
+      "source": "southwest",
+      "target": "west_junction",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    },
+    {
+      "id": "west_junction_to_southwest",
+      "source": "west_junction",
+      "target": "southwest",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    },
+    {
+      "id": "east_to_west_junction",
+      "source": "east",
+      "target": "west_junction",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    },
+    {
+      "id": "west_junction_to_east",
+      "source": "west_junction",
+      "target": "east",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 16
+    }
+  ],
+  "demands": [
+    {
+      "origin_edge": "west_to_west_junction",
+      "destination_edge": "west_junction_to_east",
+      "vehicles_per_minute": 12
+    },
+    {
+      "origin_edge": "northwest_to_west_junction",
+      "destination_edge": "west_junction_to_west",
+      "vehicles_per_minute": 0
+    },
+    {
+      "origin_edge": "southwest_to_west_junction",
+      "destination_edge": "west_junction_to_west",
+      "vehicles_per_minute": 0
+    },
+    {
+      "origin_edge": "east_to_west_junction",
+      "destination_edge": "west_junction_to_west",
+      "vehicles_per_minute": 0
+    }
+  ]
+}

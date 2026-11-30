@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Data>
+  <roadNum>1</roadNum><laneNum>1</laneNum><controllerNum>0</controllerNum>
+  <vehicleFollowModelNum>0</vehicleFollowModelNum><vehicleChangeLaneModelNum>0</vehicleChangeLaneModelNum>
+  <flow><roadID>0</roadID><policy>0</policy><demand>30</demand><extra>0</extra></flow>
+  <OD><orgin><orginID>0</orginID><dist><dest>0</dest><percent>1</percent></dist></orgin></OD>
+</Data>

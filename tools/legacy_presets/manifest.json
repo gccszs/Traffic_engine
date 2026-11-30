@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "maps": [
+    {
+      "id": "single-intersection-four-lane-v1",
+      "od_sha256": "48863ccbbdc45ce82b781a743c2b46af3897433634bc42284e20c1a5e1608e00",
+      "title": "单十字路口（单向四车道）",
+      "config_provenance": "captured_fixed_od",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/single-intersection-four-lane-v1.xml",
+      "config_source": "docs/verification/live-plugin-20261028/run-configuration.json",
+      "source_road_num": 4,
+      "native_road_num": 4,
+      "map_sha256": "564658d80f3e209b7d4720596717e7f051a19970991d0137691c5defb5618abd"
+    },
+    {
+      "id": "three-intersection-corridor-four-lane-v1",
+      "od_sha256": "5c165f4bc048922a5d4f936b5b120bb4a704d39de58dc60545a52bd5aba3e147",
+      "title": "三路口直线走廊（单向四车道）",
+      "config_provenance": "captured_fixed_od",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/three-intersection-corridor-four-lane-v1.xml",
+      "config_source": "docs/verification/map-runtime-20261028/corridor-idm-adaptive-configuration.json",
+      "source_road_num": 10,
+      "native_road_num": 8,
+      "map_sha256": "fb4f2711032e1b2f45826964d6bca20d6f0f76b365d4371422533db9207c2199"
+    },
+    {
+      "id": "six-intersection-four-lane-v2",
+      "od_sha256": "56936ea055387b78c7ad751f74a006d7d4526ba724d9ff24f6bc2520a471ce6b",
+      "title": "六路口弯曲路网（单向四车道）",
+      "config_provenance": "captured_fixed_od",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/six-intersection-four-lane-v2.xml",
+      "config_source": "docs/verification/map-runtime-20261028/six-four-lane-idm-adaptive-configuration.json",
+      "source_road_num": 17,
+      "native_road_num": 10,
+      "map_sha256": "03e1e885f50081bc4295bb952bce9c100362a3dcb733b1e714da93d6f079cf06"
+    },
+    {
+      "id": "six-intersection-two-lane-v1",
+      "od_sha256": "1b2b64a4c07cb87f46c1f9e7cf748e98250ac77efb7d908465816ff19a7f26ea",
+      "title": "六路口弯曲路网（单向双车道）",
+      "config_provenance": "captured_fixed_od",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/six-intersection-two-lane-v1.xml",
+      "config_source": "docs/verification/map-runtime-20261028/six-original-configuration.json",
+      "source_road_num": 17,
+      "native_road_num": 10,
+      "map_sha256": "901ea1de3a4d6216274c663a6a3d476b50964f8ca9d7097b10307fd971155a75"
+    },
+    {
+      "id": "junctions-and-roundabout-four-lane-v1",
+      "od_sha256": "384e2c310ceafe01d0a81f7d56631ad20a5c5eaba5bea4ac70709d529874c2e1",
+      "title": "路口与环岛路网（单向四车道）",
+      "config_provenance": "captured_fixed_od",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/junctions-and-roundabout-four-lane-v1.xml",
+      "config_source": "docs/verification/map-runtime-20261028/roundabout-original-configuration.json",
+      "source_road_num": 13,
+      "native_road_num": 9,
+      "map_sha256": "302766fb2567b5307228d968d45d1e824f7dba4b2438f108c922c5d1ab052814"
+    },
+    {
+      "id": "nine-intersection-mixed-lane-v1",
+      "od_sha256": "5cc40b0bc280be55ce5a15efd43e5e6481a65a0b686d3d6b1ade03844c930dc1",
+      "title": "九路口路网（单向三/四车道）",
+      "config_provenance": "reconstructed_wizard_defaults",
+      "map_source": "teaching-api/src/main/resources/teaching-maps/nine-intersection-mixed-lane-v1.xml",
+      "config_source": "frontend/src/views/SimSteps/PISteps.vue",
+      "source_road_num": 21,
+      "native_road_num": 9,
+      "map_sha256": "574119892853dd5bb6bd73a6bd8eedf9bdd3b528cd2cae8e54c9bce76b95c9c9"
+    }
+  ]
+}

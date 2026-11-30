@@ -1,0 +1,411 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="头文件">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="资源文件">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+    <Filter Include="头文件\Global">
+      <UniqueIdentifier>{687689db-07a6-42a2-9b18-a58fa55613a2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Global">
+      <UniqueIdentifier>{70ad16ad-ba5a-430e-a36b-c709fc3efb23}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Pch">
+      <UniqueIdentifier>{9ecbbe7f-4d31-43c0-bc14-d3b135cb6874}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Pch">
+      <UniqueIdentifier>{2bf15f50-c71f-4eae-a9b6-b3f1805b5409}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Kernel">
+      <UniqueIdentifier>{91d60edf-5e1d-4014-bc82-911a4d6d82d6}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Kernel">
+      <UniqueIdentifier>{76da3e19-ad97-4af6-aedf-b5c7fd86b6ca}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\MapElement">
+      <UniqueIdentifier>{3d7a953d-2269-4f2b-bb74-052b4f6b7339}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\MapElement">
+      <UniqueIdentifier>{bb3d3fda-3a90-4aa2-a000-472f1d6b654a}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Model">
+      <UniqueIdentifier>{62609c91-f10d-4b07-ae59-d2296a4a946f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Model">
+      <UniqueIdentifier>{42ef14ad-84c0-4734-b733-ccd493c887b0}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Constance">
+      <UniqueIdentifier>{efd9d9cf-dc70-40c1-b53b-e5c3a022dca2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\MapElement\Road">
+      <UniqueIdentifier>{895fe2b7-b50e-4214-bb04-9b7d07e6a1ed}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\MapElement\OD">
+      <UniqueIdentifier>{8d662e00-8f69-46d4-b3bc-d0f3e2ad96a5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\MapElement\Road">
+      <UniqueIdentifier>{69c3d23d-9f3c-43dc-ae50-fdad74a68940}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\MapElement\OD">
+      <UniqueIdentifier>{555d8e40-11f0-4f8d-9273-5faccfc304f1}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\File">
+      <UniqueIdentifier>{7a61f284-8144-4563-afef-fb82ee1596ba}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\File">
+      <UniqueIdentifier>{9ee6f4e6-b32f-4414-9399-f7dc9c7089ee}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Output">
+      <UniqueIdentifier>{4d3d2309-d7b6-44e5-8cc6-12a439cb8dfc}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Output">
+      <UniqueIdentifier>{d1677311-5cc3-4718-a60c-5f1441b004d2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Plugin">
+      <UniqueIdentifier>{e820fa01-23f7-4230-a703-e241671ed310}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Plugin">
+      <UniqueIdentifier>{9d3f692b-2fff-45cc-8706-bf41d25e2919}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Log">
+      <UniqueIdentifier>{0d3261dc-488e-4b21-a042-3f3ec8ee6ddc}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Log">
+      <UniqueIdentifier>{9daa1ddc-88b8-49f8-9fd7-bf400d05ffb1}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Utils">
+      <UniqueIdentifier>{b926c363-cf0d-4817-8d2d-213cbdcf4c95}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Utils">
+      <UniqueIdentifier>{e6540ebb-7d27-4a68-8f49-8aa032c3b2ee}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Ipc">
+      <UniqueIdentifier>{eb256a59-bc25-4cc9-ad8d-181c2ffe148d}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Ipc">
+      <UniqueIdentifier>{2dd10805-7b41-4f20-926c-e26fd67cd4b5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\Network">
+      <UniqueIdentifier>{acc46b9e-a3ae-4d8b-93f7-2617dec5fb7e}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\Network">
+      <UniqueIdentifier>{5d197c8a-6f5b-4f5a-8cad-95697e386fc5}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Global.h">
+      <Filter>头文件\Global</Filter>
+    </ClInclude>
+    <ClInclude Include="Structure.h">
+      <Filter>头文件\Global</Filter>
+    </ClInclude>
+    <ClInclude Include="framework.h">
+      <Filter>头文件\Pch</Filter>
+    </ClInclude>
+    <ClInclude Include="pch.h">
+      <Filter>头文件\Pch</Filter>
+    </ClInclude>
+    <ClInclude Include="Resource.h">
+      <Filter>头文件\Pch</Filter>
+    </ClInclude>
+    <ClInclude Include="targetver.h">
+      <Filter>头文件\Pch</Filter>
+    </ClInclude>
+    <ClInclude Include="TrafficSim.h">
+      <Filter>头文件\Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="SimFun.h">
+      <Filter>头文件\Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="Setting.h">
+      <Filter>头文件\Global</Filter>
+    </ClInclude>
+    <ClInclude Include="MarginalPoint.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="MyObject.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Point.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="ACross.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Link.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Guidance.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Detector.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Communicator.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Controller.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Phase.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Lane.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Cell.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="CrossLane.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="ConflictArea.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Veh.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Cross.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="CTCross.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="RCross.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Dest.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="MultiDestOrigin.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Origin.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="VehicleGenerating.h">
+      <Filter>头文件\Model</Filter>
+    </ClInclude>
+    <ClInclude Include="Simulation.h">
+      <Filter>头文件\Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="constanceStruct.h">
+      <Filter>头文件\Global</Filter>
+    </ClInclude>
+    <ClInclude Include="CarFollowingModels.h">
+      <Filter>头文件\Model</Filter>
+    </ClInclude>
+    <ClInclude Include="stdafx.h">
+      <Filter>头文件\Global</Filter>
+    </ClInclude>
+    <ClInclude Include="G2Detector.h">
+      <Filter>头文件\MapElement</Filter>
+    </ClInclude>
+    <ClInclude Include="Constance.h">
+      <Filter>头文件\Constance</Filter>
+    </ClInclude>
+    <ClInclude Include="MyPoint.h">
+      <Filter>头文件\MapElement\Road</Filter>
+    </ClInclude>
+    <ClInclude Include="RoadBase.h">
+      <Filter>头文件\MapElement\Road</Filter>
+    </ClInclude>
+    <ClInclude Include="RoadInterface.h">
+      <Filter>头文件\MapElement\Road</Filter>
+    </ClInclude>
+    <ClInclude Include="IterCollect.h">
+      <Filter>头文件\Constance</Filter>
+    </ClInclude>
+    <ClInclude Include="BoostgraphDef.h">
+      <Filter>头文件\Constance</Filter>
+    </ClInclude>
+    <ClInclude Include="ODTable.h">
+      <Filter>头文件\MapElement\OD</Filter>
+    </ClInclude>
+    <ClInclude Include="SimTime.h">
+      <Filter>头文件\Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="MapFile.h">
+      <Filter>头文件\File</Filter>
+    </ClInclude>
+    <ClInclude Include="SigContrl.h">
+      <Filter>头文件\File</Filter>
+    </ClInclude>
+    <ClInclude Include="KafkaOut.h">
+      <Filter>头文件\Output</Filter>
+    </ClInclude>
+    <ClInclude Include="DLLExport.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="EngineOut.h">
+      <Filter>头文件\Output</Filter>
+    </ClInclude>
+    <ClInclude Include="Plugin.h">
+      <Filter>头文件\Plugin</Filter>
+    </ClInclude>
+    <ClInclude Include="PluginApi.h">
+      <Filter>头文件\Plugin</Filter>
+    </ClInclude>
+    <ClInclude Include="BLog.h">
+      <Filter>头文件\Log</Filter>
+    </ClInclude>
+    <ClInclude Include="PluginTakeOver.h">
+      <Filter>头文件\Plugin</Filter>
+    </ClInclude>
+    <ClInclude Include="Utils.h">
+      <Filter>头文件\Utils</Filter>
+    </ClInclude>
+    <ClInclude Include="SimIpc.h">
+      <Filter>头文件\Ipc</Filter>
+    </ClInclude>
+    <ClInclude Include="OpeHandle.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="BWebSocket.h">
+      <Filter>头文件\Network</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Global.cpp">
+      <Filter>源文件\Global</Filter>
+    </ClCompile>
+    <ClCompile Include="Main.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="pch.cpp">
+      <Filter>源文件\Pch</Filter>
+    </ClCompile>
+    <ClCompile Include="TrafficSim.cpp">
+      <Filter>源文件\Kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="SimFun.cpp">
+      <Filter>源文件\Kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="Lane.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="MarginalPoint.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="MyObject.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Point.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Cross.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="CTCross.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="RCross.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="ACross.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Link.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Guidance.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Detector.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Phase.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Controller.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Cell.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="CrossLane.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="ConflictArea.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Dest.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Origin.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="MultiDestOrigin.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="Simulation.cpp">
+      <Filter>源文件\Kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="Veh.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="CarFollowingModels.cpp">
+      <Filter>源文件\Model</Filter>
+    </ClCompile>
+    <ClCompile Include="G2Detector.cpp">
+      <Filter>源文件\MapElement</Filter>
+    </ClCompile>
+    <ClCompile Include="MyPoint.cpp">
+      <Filter>源文件\MapElement\Road</Filter>
+    </ClCompile>
+    <ClCompile Include="RoadBase.cpp">
+      <Filter>源文件\MapElement\Road</Filter>
+    </ClCompile>
+    <ClCompile Include="ODTable.cpp">
+      <Filter>源文件\MapElement\OD</Filter>
+    </ClCompile>
+    <ClCompile Include="MapFile.cpp">
+      <Filter>源文件\File</Filter>
+    </ClCompile>
+    <ClCompile Include="KafkaOut.cpp">
+      <Filter>源文件\Output</Filter>
+    </ClCompile>
+    <ClCompile Include="DLLExport.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="EngineOut.cpp">
+      <Filter>源文件\Output</Filter>
+    </ClCompile>
+    <ClCompile Include="Plugin.cpp">
+      <Filter>源文件\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="PluginApi.cpp">
+      <Filter>源文件\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="BLog.cpp">
+      <Filter>源文件\Log</Filter>
+    </ClCompile>
+    <ClCompile Include="PluginTakeOver.cpp">
+      <Filter>源文件\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Utils.cpp">
+      <Filter>源文件\Utils</Filter>
+    </ClCompile>
+    <ClCompile Include="SimIpc.cpp">
+      <Filter>源文件\Ipc</Filter>
+    </ClCompile>
+    <ClCompile Include="OpeHandle.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="BWebSocket.cpp">
+      <Filter>源文件\Network</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\README.md" />
+  </ItemGroup>
+</Project>

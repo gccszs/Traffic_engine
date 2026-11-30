@@ -1,0 +1,21 @@
+// Conflict_Area.cpp: implementation of the CConflict_Area class.
+//
+//////////////////////////////////////////////////////////////////////
+#include "pch.h"
+#include "ConflictArea.h"
+//////////////////////////////////////////////////////////////////////
+// Construction/Destruction
+//////////////////////////////////////////////////////////////////////
+
+CConflict_Area::CConflict_Area()
+{
+	Cross_ID = 0;
+	Conflict_ID = 0;
+	Conflict_Cell_Number = 0;
+	Veh_Number = 0;
+}
+
+CConflict_Area::~CConflict_Area()
+{
+
+}

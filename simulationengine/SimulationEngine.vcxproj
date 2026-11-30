@@ -1,0 +1,309 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <ProjectGuid>{21F19FD4-98FD-48DB-9C7E-97F12A055F7A}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>SimulationEngine</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseOfMfc>false</UseOfMfc>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <LinkIncremental>true</LinkIncremental>
+    <IncludePath>D:\boost\boost_1_66_0;$(VC_IncludePath);$(WindowsSDK_IncludePath);</IncludePath>
+    <LibraryPath>D:\boost\boost_1_66_0\stage\lib;$(VC_LibraryPath_x86);$(WindowsSDK_LibraryPath_x86)</LibraryPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <LinkIncremental>true</LinkIncremental>
+    <IncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath)</IncludePath>
+    <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64)</LibraryPath>
+    <ExternalIncludePath>$(ExternalIncludePath)</ExternalIncludePath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <LinkIncremental>false</LinkIncremental>
+    <LibraryPath>$(LibraryPath)</LibraryPath>
+    <IncludePath>$(IncludePath)</IncludePath>
+  </PropertyGroup>
+  <PropertyGroup Label="Vcpkg">
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <AdditionalIncludeDirectories>D:\boost\boost_1_66_0</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories);C:\Windows\System32;D:\boost\boost_1_71_0\stage\lib</AdditionalLibraryDirectories>
+      <PerUserRedirection>true</PerUserRedirection>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <LanguageStandard>Default</LanguageStandard>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>
+      </AdditionalLibraryDirectories>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <SDLCheck>true</SDLCheck>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <ConformanceMode>true</ConformanceMode>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="ACross.h" />
+    <ClInclude Include="BLog.h" />
+    <ClInclude Include="BoostgraphDef.h" />
+    <ClInclude Include="BWebSocket.h" />
+    <ClInclude Include="CarFollowingModels.h" />
+    <ClInclude Include="ConflictArea.h" />
+    <ClInclude Include="Cell.h" />
+    <ClInclude Include="Communicator.h" />
+    <ClInclude Include="Constance.h" />
+    <ClInclude Include="constanceStruct.h" />
+    <ClInclude Include="Controller.h" />
+    <ClInclude Include="Cross.h" />
+    <ClInclude Include="CrossLane.h" />
+    <ClInclude Include="CTCross.h" />
+    <ClInclude Include="Dest.h" />
+    <ClInclude Include="Detector.h" />
+    <ClInclude Include="DLLExport.h" />
+    <ClInclude Include="EngineOut.h" />
+    <ClInclude Include="framework.h" />
+    <ClInclude Include="G2Detector.h" />
+    <ClInclude Include="Global.h" />
+    <ClInclude Include="Guidance.h" />
+    <ClInclude Include="IterCollect.h" />
+    <ClInclude Include="KafkaOut.h" />
+    <ClInclude Include="Lane.h" />
+    <ClInclude Include="Link.h" />
+    <ClInclude Include="MapFile.h" />
+    <ClInclude Include="MarginalPoint.h" />
+    <ClInclude Include="MultiDestOrigin.h" />
+    <ClInclude Include="MyObject.h" />
+    <ClInclude Include="MyPoint.h" />
+    <ClInclude Include="ODTable.h" />
+    <ClInclude Include="OpeHandle.h" />
+    <ClInclude Include="Origin.h" />
+    <ClInclude Include="pch.h" />
+    <ClInclude Include="Phase.h" />
+    <ClInclude Include="Plugin.h" />
+    <ClInclude Include="PluginApi.h" />
+    <ClInclude Include="PluginTakeOver.h" />
+    <ClInclude Include="Point.h" />
+    <ClInclude Include="RCross.h" />
+    <ClInclude Include="Resource.h" />
+    <ClInclude Include="RoadBase.h" />
+    <ClInclude Include="RoadInterface.h" />
+    <ClInclude Include="Setting.h" />
+    <ClInclude Include="SigContrl.h" />
+    <ClInclude Include="SimFun.h" />
+    <ClInclude Include="SimIpc.h" />
+    <ClInclude Include="SimTime.h" />
+    <ClInclude Include="Simulation.h" />
+    <ClInclude Include="stdafx.h" />
+    <ClInclude Include="Structure.h" />
+    <ClInclude Include="targetver.h" />
+    <ClInclude Include="TrafficSim.h" />
+    <ClInclude Include="Utils.h" />
+    <ClInclude Include="Veh.h" />
+    <ClInclude Include="VehicleGenerating.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ACross.cpp" />
+    <ClCompile Include="BLog.cpp" />
+    <ClCompile Include="BWebSocket.cpp" />
+    <ClCompile Include="CarFollowingModels.cpp" />
+    <ClCompile Include="Cell.cpp" />
+    <ClCompile Include="ConflictArea.cpp" />
+    <ClCompile Include="Controller.cpp" />
+    <ClCompile Include="Cross.cpp" />
+    <ClCompile Include="CrossLane.cpp" />
+    <ClCompile Include="CTCross.cpp" />
+    <ClCompile Include="Dest.cpp" />
+    <ClCompile Include="Detector.cpp" />
+    <ClCompile Include="DLLExport.cpp" />
+    <ClCompile Include="EngineOut.cpp" />
+    <ClCompile Include="G2Detector.cpp" />
+    <ClCompile Include="Global.cpp" />
+    <ClCompile Include="Guidance.cpp" />
+    <ClCompile Include="KafkaOut.cpp" />
+    <ClCompile Include="Lane.cpp" />
+    <ClCompile Include="Link.cpp" />
+    <ClCompile Include="Main.cpp"><AdditionalOptions>%(AdditionalOptions) /utf-8</AdditionalOptions></ClCompile>
+    <ClCompile Include="MapFile.cpp" />
+    <ClCompile Include="MarginalPoint.cpp" />
+    <ClCompile Include="MultiDestOrigin.cpp" />
+    <ClCompile Include="MyObject.cpp" />
+    <ClCompile Include="MyPoint.cpp" />
+    <ClCompile Include="ODTable.cpp" />
+    <ClCompile Include="OpeHandle.cpp"><AdditionalOptions>%(AdditionalOptions) /utf-8</AdditionalOptions></ClCompile>
+    <ClCompile Include="Origin.cpp" />
+    <ClCompile Include="pch.cpp">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Phase.cpp" />
+    <ClCompile Include="Plugin.cpp"><AdditionalOptions>%(AdditionalOptions) /utf-8</AdditionalOptions></ClCompile>
+    <ClCompile Include="PluginApi.cpp" />
+    <ClCompile Include="PluginTakeOver.cpp" />
+    <ClCompile Include="Point.cpp" />
+    <ClCompile Include="RCross.cpp" />
+    <ClCompile Include="RoadBase.cpp" />
+    <ClCompile Include="SimFun.cpp"><AdditionalOptions>%(AdditionalOptions) /utf-8</AdditionalOptions></ClCompile>
+    <ClCompile Include="SimIpc.cpp" />
+    <ClCompile Include="Simulation.cpp" />
+    <ClCompile Include="TrafficSim.cpp" />
+    <ClCompile Include="Utils.cpp" />
+    <ClCompile Include="Veh.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\README.md" />
+  </ItemGroup>
+  <PropertyGroup>
+    <SimDependencies Condition="'$(SimDependencies)'==''">$(MSBuildProjectDirectory)\..\vcpkg_installed\x64-windows\x64-windows</SimDependencies>
+    <VcpkgEnabled>false</VcpkgEnabled>
+    <OutDir>$(MSBuildProjectDirectory)\..\build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\build\obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(SimDependencies)\include;$(SimDependencies)\include\python3.12;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <DebugInformationFormat>OldStyle</DebugInformationFormat>
+      <AdditionalOptions>/MP2 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>NOMINMAX;_WIN32_WINNT=0x0A00;BOOST_ALL_DYN_LINK;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(SimDependencies)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <GenerateMapFile>true</GenerateMapFile>
+      <MapFileName>$(OutDir)$(TargetName).map</MapFileName>
+      <AdditionalDependencies>python312.lib;libxml2.lib;boost_atomic-vc143-mt-x64-1_88.lib;boost_charconv-vc143-mt-x64-1_88.lib;boost_chrono-vc143-mt-x64-1_88.lib;boost_container-vc143-mt-x64-1_88.lib;boost_context-vc143-mt-x64-1_88.lib;boost_date_time-vc143-mt-x64-1_88.lib;boost_filesystem-vc143-mt-x64-1_88.lib;boost_graph-vc143-mt-x64-1_88.lib;boost_json-vc143-mt-x64-1_88.lib;boost_locale-vc143-mt-x64-1_88.lib;boost_log-vc143-mt-x64-1_88.lib;boost_log_setup-vc143-mt-x64-1_88.lib;boost_program_options-vc143-mt-x64-1_88.lib;boost_random-vc143-mt-x64-1_88.lib;boost_serialization-vc143-mt-x64-1_88.lib;boost_system-vc143-mt-x64-1_88.lib;boost_thread-vc143-mt-x64-1_88.lib;boost_wserialization-vc143-mt-x64-1_88.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

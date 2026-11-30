@@ -1,0 +1,63 @@
+"""Versioned map candidate intake and deterministic compilation."""
+
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from roadnet import RoadnetError, compile_roadnet
+
+
+ARTIFACTS = {"road.xml", "od.xml", "manifest.json"}
+
+
+class MapJobs:
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def submit(self, request):
+        allowed = {"region", "source", "prompt", "candidate"}
+        if not isinstance(request, dict) or not request or set(request) - allowed:
+            raise ValueError("Expected region, source, prompt or candidate")
+        for field in ("region", "source", "prompt"):
+            if field in request and (not isinstance(request[field], str) or not 1 <= len(request[field].strip()) <= 2000):
+                raise ValueError(f"{field}: expected text with 1..2000 characters")
+        job_id = uuid4().hex
+        has_candidate = "candidate" in request
+        status = {"api_version": "1", "job_id": job_id, "status": "not_configured",
+                  "input": {key: request[key] for key in ("region", "source", "prompt") if key in request},
+                  "candidate": request.get("candidate"), "provenance": {"source": "submitted" if has_candidate else None,
+                                                                        "confidence": None},
+                  "issues": [], "artifacts": {}}
+        self.root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=self.root, prefix="stage-") as temp:
+            stage = Path(temp) / "job"
+            stage.mkdir()
+            if has_candidate:
+                try:
+                    compile_roadnet(request["candidate"], stage)
+                except RoadnetError as error:
+                    status.update(status="invalid", issues=[{"message": str(error)}])
+                else:
+                    status.update(status="compiled", artifacts={
+                        name: f"/api/v1/map-jobs/{job_id}/artifacts/{name}" for name in sorted(ARTIFACTS)})
+            else:
+                status["issues"].append({"message": "No map generation provider is configured"})
+            (stage / "job.json").write_text(json.dumps(status, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            os.replace(stage, self.root / job_id)
+        return status
+
+    def get(self, job_id):
+        if not re.fullmatch(r"[a-f0-9]{32}", job_id):
+            raise FileNotFoundError("Unknown map job")
+        path = self.root / job_id / "job.json"
+        if not path.is_file():
+            raise FileNotFoundError("Unknown map job")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def artifact(self, job_id, filename):
+        if filename not in ARTIFACTS or filename not in self.get(job_id)["artifacts"]:
+            raise FileNotFoundError("Unknown map artifact")
+        return self.root / job_id / filename

@@ -1,0 +1,80 @@
+# Structured control API (batch 2)
+
+Transport: existing WebSocket client connection or one JSON command per stdin line.
+Envelope: {"type":"eng","ope":"getstate","data":{}}.
+Responses use the existing frontend envelope; result payload is in data.
+
+| Operation | data | Result |
+|---|---|---|
+| getstate | Offset (default 0), Limit (1..1000, default 100) | state: step, version, paused, at_step_boundary, moving_model, following_model, pending_commands, active_vehicles, offset, vehicles |
+| step | Count (positive integer) | step_ok; advances Count complete steps and pauses at the target |
+| setfollowing | Model: G or I; optional ExpectedStep | command_queued then command_applied with command_id, effective_step, model, version |
+
+Examples:
+
+```json
+{"type":"eng","ope":"step","data":{"Count":10}}
+{"type":"eng","ope":"getstate","data":{"Offset":0,"Limit":100}}
+{"type":"eng","ope":"setfollowing","data":{"Model":"I","ExpectedStep":10}}
+```
+
+setfollowing rejects non-F moving mode and active following-plugin takeover, because builtin selection would otherwise not control vehicle dynamics.
+
+G selects the repaired legacy Gipps implementation. I selects the legacy custom IDM variant. D uses the standard IDM acceleration equation with a one-step integration and discrete cell positions. N is rejected because the old engine does not implement a complete Newell runtime path.
+
+Model commands are serialized with vehicle updates, bounded to 128 pending commands and applied at complete step boundaries. If paused mid-interactive-step, a queued command waits until that step completes after resume. A receipt is acceptance, not execution; consumers must wait for command_applied. The reported effective_step is the simulation-step boundary at which the configuration changed. Multiple commands can apply at the same boundary; later commands override earlier ones before vehicle dynamics run, so an applied receipt does not guarantee any vehicle used that intermediate configuration. Position, velocity and route state are retained; model-specific hidden state migration for arbitrary plugins is not implemented.
+
+version is the model configuration revision, not a per-frame state revision. ExpectedStep checks freshness at acceptance only. Model command IDs are session-local; client request deduplication and authentication are not implemented. Two separately fetched snapshot pages can refer to different running states; pause the engine to obtain a coherent paginated view. Location fields use existing internal link/lane/cell identifiers, with cross fields for vehicles in intersections; speeds retain legacy engine units pending unit normalization.
+
+Vehicle snapshots also expose `x` and `y` when the vehicle has a valid road or
+junction cell center. These are engine drawing coordinates, in the same frame as
+the scenario road geometry.
+
+`getstate` also returns `seed`, `generated_vehicles`, `exited_vehicles`, and
+`editable_origins`. A road vehicle can report `remaining_cells`. The `setdemand`
+operation takes `LinkID`, `VehiclesPerMinute` (integer 0–60) and `ExpectedStep`.
+It acts synchronously at that paused boundary and returns `command_applied`
+with `effective_step`. It resets the origin's release schedule and uses a uniform
+arrival distribution for future vehicles. A rate of zero suspends that origin.
+
+step requires a complete boundary and valid road/OD inputs. It changes execution to STEP mode and replaces the previous maximum step target. It does not reset the simulation. Existing pause/exit remain available. Unsupported commands and invalid arguments return command_err. Queue and query interfaces do not call any remote AI service; a future DecisionProvider can use these typed actions with deadlines and version constraints.
+
+Limitations: full-step computation still holds the state lock. No hard real-time latency guarantee, durable event store, complete snapshot restoration, signal phase API or MCP server is claimed by this change.
+
+## Signal controls (batch 3)
+
+```json
+{"type":"eng","ope":"getsignals","data":{}}
+{"type":"eng","ope":"requestphase","data":{"CrossID":0,"PhaseID":0,"ExpectedStep":10}}
+```
+
+getsignals returns step/version and controllers with current/target phase, transition stage, minimum timing values, earliest switch time, available phase actions and actual phase colors. Empty networks return an empty list. The values refer to legacy integer simulation time, not wall-clock milliseconds.
+
+requestphase uses a separate bounded queue (128); only complete-step boundaries apply requests. It returns command_queued then command_applied or command_rejected with the same command_id. Applied means the controller accepted the target/transition schedule; it does not mean the target already has green. Query getsignals after advancing to observe yellow, all-red and green. ExpectedStep checks acceptance freshness only. Legacy model changes and signal requests have separate queues; no cross-queue total ordering is guaranteed.
+
+The controller enforces conservative fixed timing (minimum green 5, yellow 3, minimum all-red 2 simulation seconds) and rejects unsupported movement combinations. This is a restricted controller foundation, not a calibrated real-world signal plan or proven generic junction conflict checker. Yellow/non-green approaches are conservatively treated as stopping conditions. A future road-specific configuration must derive clearance timing and phase legality from validated geometry/movements. No real street signal actuation is performed.
+
+If the intersection is still occupied after minimum all-red, clearing continues. earliest_switch_time=-1 means the actual clearance completion is unknown. Minimum green starts at actual clearance, not the originally planned time.
+
+The `phases[].approaches` array gives the engine's input link and lane IDs,
+stop-line drawing coordinates, and associated exit link ID when available.
+
+## Local sandbox and map API
+
+The local service exposes `GET /api/state`, `GET /api/events?after=ID`,
+`GET /api/replay.html` and `POST /api/command`. The event feed keeps the most
+recent 128 events and reports `reset` when it can no longer fulfill the cursor.
+`load` accepts a `scenario` (`straight`, `junction`, `corridor`, `ramp` or `mixed`) and
+optional `seed`. Other actions are `run`, `pause`, `stop`, `step` (`count`),
+`rate` (`rate`), `model` (`model`), `policy` (`policy`), `phase` (`cross_id`,
+`phase_id`, `expected_step`) and `demand` (`link_id`, `vehicles_per_minute`,
+`expected_step`).
+
+`POST /api/v1/map-jobs` accepts an object with at least one of `region`, `source`,
+`prompt`, or `candidate`. The first three preserve submitted text. The compiler
+validates an explicit roadnet JSON `candidate`. The response includes `job_id`,
+`status`, `candidate`, `provenance`, `issues`, and artifact URLs. Jobs are durable
+under `build/map-jobs` and can be read through `GET /api/v1/map-jobs/{job_id}`.
+Statuses are `compiled`, `invalid`, and `not_configured`. The last applies to
+generation-only requests. A compiled job can be run using `POST /api/command`
+with `{"action":"load_job","job_id":"…","seed":723}`.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Data>
+  <MarginalPoint><Object_ID>0</Object_ID><Object_Label>west</Object_Label><x>0</x><y>0</y></MarginalPoint>
+  <MarginalPoint><Object_ID>1</Object_ID><Object_Label>east</Object_Label><x>800</x><y>0</y></MarginalPoint>
+  <Baseline><Path_ID>0</Path_ID><Point_Count>2</Point_Count><Points>0 0,800 0</Points></Baseline>
+  <Link>
+    <Object_ID>0</Object_ID><Object_Label>eastbound</Object_Label><Road_ID>0</Road_ID><Path_ID>0</Path_ID>
+    <Lane_Number>1</Lane_Number><Guidance_or_Not>0</Guidance_or_Not><Is_Origin>1</Is_Origin><Is_Dest>1</Is_Dest><Is_Curve>0</Is_Curve><Limited_Speed>64</Limited_Speed>
+    <Link_Start><Object_Type>M</Object_Type><Object_ID>0</Object_ID></Link_Start>
+    <Link_End><Object_Type>M</Object_Type><Object_ID>1</Object_ID></Link_End>
+    <Detector_Location><One>-1</One><Two>-1</Two><Three>-1</Three></Detector_Location>
+    <Time_Distribution><Type>1</Type><P1>30</P1><P2>1</P2></Time_Distribution>
+  </Link>
+</Data>

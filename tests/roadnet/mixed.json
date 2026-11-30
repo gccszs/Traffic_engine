@@ -1,0 +1,191 @@
+{
+  "schema_version": "1.0",
+  "profile": "legacy-f-mixed-v1",
+  "coordinates": {
+    "crs": "local_cartesian",
+    "unit": "m",
+    "x_axis": "east",
+    "y_axis": "north"
+  },
+  "nodes": [
+    {
+      "id": "merge",
+      "kind": "junction",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "urban",
+      "kind": "junction",
+      "x": 850,
+      "y": 0
+    },
+    {
+      "id": "west",
+      "kind": "boundary",
+      "x": -700,
+      "y": 0
+    },
+    {
+      "id": "ramp",
+      "kind": "boundary",
+      "x": -240,
+      "y": -320
+    },
+    {
+      "id": "east",
+      "kind": "boundary",
+      "x": 1250,
+      "y": 0
+    },
+    {
+      "id": "north",
+      "kind": "boundary",
+      "x": 850,
+      "y": 400
+    },
+    {
+      "id": "south",
+      "kind": "boundary",
+      "x": 850,
+      "y": -400
+    }
+  ],
+  "edges": [
+    {
+      "id": "west_to_merge",
+      "source": "west",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "merge_to_west",
+      "source": "merge",
+      "target": "west",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "ramp_to_merge",
+      "source": "ramp",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "merge_to_ramp",
+      "source": "merge",
+      "target": "ramp",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "merge_to_urban",
+      "source": "merge",
+      "target": "urban",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 850,
+      "speed_mps": 30
+    },
+    {
+      "id": "urban_to_merge",
+      "source": "urban",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 850,
+      "speed_mps": 30
+    },
+    {
+      "id": "urban_to_east",
+      "source": "urban",
+      "target": "east",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 18
+    },
+    {
+      "id": "east_to_urban",
+      "source": "east",
+      "target": "urban",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 18
+    },
+    {
+      "id": "urban_to_north",
+      "source": "urban",
+      "target": "north",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "north_to_urban",
+      "source": "north",
+      "target": "urban",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "urban_to_south",
+      "source": "urban",
+      "target": "south",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "south_to_urban",
+      "source": "south",
+      "target": "urban",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    }
+  ],
+  "demands": [
+    {
+      "origin_edge": "west_to_merge",
+      "destination_edge": "urban_to_east",
+      "vehicles_per_minute": 12
+    },
+    {
+      "origin_edge": "ramp_to_merge",
+      "destination_edge": "urban_to_east",
+      "vehicles_per_minute": 5
+    },
+    {
+      "origin_edge": "south_to_urban",
+      "destination_edge": "urban_to_north",
+      "vehicles_per_minute": 6
+    },
+    {
+      "origin_edge": "north_to_urban",
+      "destination_edge": "urban_to_south",
+      "vehicles_per_minute": 0
+    },
+    {
+      "origin_edge": "east_to_urban",
+      "destination_edge": "urban_to_south",
+      "vehicles_per_minute": 0
+    }
+  ]
+}

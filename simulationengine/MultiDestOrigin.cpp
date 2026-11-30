@@ -1,0 +1,80 @@
+#include "pch.h"
+#include "Global.h"
+#include "MultiDestOrigin.h"
+#include <random>
+#include <assert.h>
+
+using namespace std;
+static mt19937& destination_generator()
+{
+    static mt19937 generator(random_device{}());
+    return generator;
+}
+
+void Seed_MultiDest_Random(unsigned int seed)
+{
+    destination_generator().seed(seed);
+}
+
+CMultiDestOrigin::CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int Demand, bool Is_Real,
+	vector<int> Dests, vector<float> Probs)
+	: COrigin(Located_Link_ID, Located_Cell_ID, Demand, Is_Real) {
+	assert(Dests.size() == Probs.size());
+
+	auto piter = Probs.begin();
+	for (auto diter = Dests.begin(); diter != Dests.end(); ++diter, ++piter) {
+		End_Links.emplace(*diter, *piter);
+	}
+}
+
+CMultiDestOrigin::CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int Demand, bool Is_Real, std::map<int, float> Links)
+	: COrigin(Located_Link_ID, Located_Cell_ID, Demand, Is_Real), End_Links(Links)
+{
+}
+
+Struct_Shortest_Path* CMultiDestOrigin::Get_Veh_SPI()
+{
+	return Get_Shortest_Path(Located_Link_ID, Get_End_Link());
+}
+
+int CMultiDestOrigin::Get_End_Link()
+{
+	uniform_real_distribution<float> distribution(0.0, 1.0);
+
+	float number = distribution(destination_generator());
+	float prob = 0.0;
+	for (auto pair : End_Links) {
+		prob += pair.second;
+
+		if (number <= prob)
+			return pair.first;
+	}
+
+	return End_Links.rbegin()->first;
+}
+//add 2022 
+int* CMultiDestOrigin::Get_Veh_Link_Time()
+{
+	int* Time_Array;
+	Time_Array = new int[G_Link_Number];
+	for (int i = 0; i < G_Link_Number; i++){
+		if (Link_Array[i]->Time_Distribution_Type == 1) {
+			double average_interval = Link_Array[i]->Time_Distribution_P1;
+			double stddev = Link_Array[i]->Time_Distribution_P2; 
+			std::normal_distribution<double> distribution(average_interval, stddev);
+			double time = distribution(destination_generator());
+			if (time < Lane_Array[i][0]->Cell_Number / 14) {
+				time = Lane_Array[i][0]->Cell_Number / 14;
+			}
+			if (time < 0) printf("time<0!");
+			Time_Array[i] = time;
+		}
+	}	
+
+	return Time_Array;
+}
+
+CMultiDestOrigin* CMultiDestOrigin::GetClassType(void)
+{
+	return this;
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "profile": "legacy-f-straight-v1",
+  "coordinates": {"crs":"local_cartesian","unit":"m","x_axis":"east","y_axis":"north"},
+  "nodes": [
+    {"id":"west","kind":"boundary","x":0,"y":0},
+    {"id":"east","kind":"boundary","x":800,"y":0}
+  ],
+  "edges": [{"id":"eastbound","source":"west","target":"east","direction":"source_to_target","lanes":1,"length_m":800,"speed_mps":16}],
+  "demands": [{"origin_edge":"eastbound","destination_edge":"eastbound","vehicles_per_minute":30}]
+}

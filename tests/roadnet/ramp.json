@@ -1,0 +1,109 @@
+{
+  "schema_version": "1.0",
+  "profile": "legacy-f-metered-ramp-v1",
+  "coordinates": {
+    "crs": "local_cartesian",
+    "unit": "m",
+    "x_axis": "east",
+    "y_axis": "north"
+  },
+  "nodes": [
+    {
+      "id": "merge",
+      "kind": "junction",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "west",
+      "kind": "boundary",
+      "x": -700,
+      "y": 0
+    },
+    {
+      "id": "east",
+      "kind": "boundary",
+      "x": 700,
+      "y": 0
+    },
+    {
+      "id": "ramp",
+      "kind": "boundary",
+      "x": -240,
+      "y": -320
+    }
+  ],
+  "edges": [
+    {
+      "id": "west_to_merge",
+      "source": "west",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "merge_to_west",
+      "source": "merge",
+      "target": "west",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "east_to_merge",
+      "source": "east",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "merge_to_east",
+      "source": "merge",
+      "target": "east",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 700,
+      "speed_mps": 32
+    },
+    {
+      "id": "ramp_to_merge",
+      "source": "ramp",
+      "target": "merge",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    },
+    {
+      "id": "merge_to_ramp",
+      "source": "merge",
+      "target": "ramp",
+      "direction": "source_to_target",
+      "lanes": 3,
+      "length_m": 400,
+      "speed_mps": 14
+    }
+  ],
+  "demands": [
+    {
+      "origin_edge": "west_to_merge",
+      "destination_edge": "merge_to_east",
+      "vehicles_per_minute": 16
+    },
+    {
+      "origin_edge": "ramp_to_merge",
+      "destination_edge": "merge_to_east",
+      "vehicles_per_minute": 8
+    },
+    {
+      "origin_edge": "east_to_merge",
+      "destination_edge": "merge_to_west",
+      "vehicles_per_minute": 0
+    }
+  ]
+}
