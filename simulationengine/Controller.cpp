@@ -687,14 +687,14 @@ ExternalSignalState CController::Get_External_Signal_State(int now) const
     return state;
 }
 
-std::vector<int> CController::Get_External_Phase_Actions(int now) const
+std::vector<int> CController::Get_External_Phase_Actions(int now, bool include_temporarily_unavailable) const
 {
     std::vector<int> actions;
     const ExternalSignalState state = external_signal_.state(now);
-    if (state.enabled && state.stage != "green") return actions;
+    if (!include_temporarily_unavailable && state.enabled && state.stage != "green") return actions;
     for (int i = 0; i < MAX_PHASE_NUMBER; ++i) {
         if (!External_Phase_Is_Valid(i)) continue;
-        if (state.enabled && now < state.earliest_switch_time && i != state.current_phase) continue;
+        if (!include_temporarily_unavailable && state.enabled && now < state.earliest_switch_time && i != state.current_phase) continue;
         actions.push_back(Phase_Array[i]->Get_Phase_ID());
     }
     return actions;

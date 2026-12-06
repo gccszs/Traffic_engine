@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import os
+import sqlite3
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -28,6 +29,7 @@ from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
 from replay import render_replay
 from roadnet import compile_roadnet, load, repair_junction_gates
+from run_archive import RunArchive, TRACE_FIELDS
 from traffic_metrics import TrafficMetrics
 
 
@@ -46,9 +48,9 @@ STATIC = {
 }
 OBSERVATION_FIELDS = {
     'metrics': ('active_vehicles', 'generated', 'exited', 'mean_speed', 'stationary',
-                'approach_queue', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap'),
+                'approach_queue', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap', 'mean_speed_mps'),
     'vehicles': ('id', 'link_id', 'lane_id', 'cell_id', 'speed', 'x', 'y', 'in_cross', 'remaining_cells',
-                 'cross_id', 'cross_lane_id', 'cross_cell_id'),
+                 'cross_id', 'cross_lane_id', 'cross_cell_id', 'speed_mps'),
     'signals': ('cross_id', 'current_phase', 'target_phase'),
 }
 
@@ -130,18 +132,23 @@ class Sandbox:
         self.berlin_trial = None
         self.events = deque(maxlen=128)
         self.frames = deque(maxlen=180)
+        self.run_id = None
+        self.archive = None
+        self.archive_ready = False
         self.traffic = TrafficMetrics()
         self.metrics = {}
         self.demand = {}
         self.policy = 'fixed'
         self.managed_signals = set()
+        self.signal_plans = {}
+        self.signal_overrides = {}
         self.closed = False
         self.worker = threading.Thread(target=self._run, name="sandbox-clock")
         self.worker.start()
 
     def _record(self, action, **data):
         self.events.append({"id": self.events[-1]['id'] + 1 if self.events else 1,
-                            "action": action, **data})
+                            "action": action, "run_id":self.run_id, **data})
 
     @staticmethod
     def _snapshot(engine):
@@ -177,8 +184,28 @@ class Sandbox:
     def _apply_policy(self):
         for controller in self.signals:
             step = self.state['step']
+            cross = controller['cross_id']
+            override = self.signal_overrides.get(cross)
+            if override:
+                if controller['stage'] != 'green' or controller['current_phase'] != override['phase_id']:
+                    continue
+                if step < max(override['requested_step'], controller['earliest_switch_time'] -
+                              controller['min_green']) + override['hold_steps']:
+                    continue
+                del self.signal_overrides[cross]
+                self._record('phase_resume', step=step, receipt={'cross_id': cross})
             reason = self.policy
-            if self.policy == 'jev':
+            plan = self.signal_plans.get(cross) if self.policy == 'fixed' else None
+            if plan:
+                reason = 'junction_fixed'
+                current = controller['current_phase']
+                order = list(plan)
+                target = order[(order.index(current) + 1) % len(order)] if current in plan else order[0]
+                if target not in controller['actions'] or target == current:
+                    continue
+                if current in plan and step < controller['earliest_switch_time'] - controller['min_green'] + plan[current]:
+                    continue
+            elif self.policy == 'jev':
                 target, reason = self.provider.choose(self.state, controller, self.demand)
             else:
                 target = local_phase(self.policy, controller, self.demand, step,
@@ -203,6 +230,11 @@ class Sandbox:
             if self.frames and self.frames[-1]['state']['step'] == frame['state']['step']:
                 self.frames.pop()
             self.frames.append(frame)
+            if self.archive_ready:
+                try:
+                    self.archive.put(self.run_id,self.state,self.metrics)
+                except (OSError,sqlite3.Error,ValueError):
+                    self.archive_ready = False
 
     def replay(self):
         with self.changed:
@@ -210,6 +242,28 @@ class Sandbox:
         if not frames:
             raise FileNotFoundError('There are no recorded simulation frames')
         return render_replay(frames)
+
+    def trace(self, query):
+        if set(query)-{'kind','run','id','to_step'} or any(len(v)!=1 for v in query.values()):
+            raise ValueError('Invalid trace query')
+        kind = query.get('kind',['network'])[0]
+        if kind not in TRACE_FIELDS or ('id' in query) != (kind != 'network'):
+            raise ValueError('Choose a vehicle, road or network trace')
+        if 'run' not in query or 'to_step' not in query:
+            raise ValueError('The trace must specify its run and ending step')
+        run, end = int(query['run'][0]), int(query['to_step'][0])
+        object_id = int(query['id'][0]) if 'id' in query else None
+        if min(run,end,object_id if object_id is not None else 0)<0:
+            raise ValueError('Trace indices must be nonnegative')
+        with self.changed:
+            if run != self.run_id:
+                raise FileNotFoundError('This run is no longer available')
+            if not self.archive_ready:
+                raise OSError('The full-run archive is not available')
+            if kind == 'road' and not any(link['id']==object_id for link in self.geometry['links']):
+                raise FileNotFoundError('Unknown road')
+            archive = self.archive
+        return kind, object_id, archive.rows(run,end,kind,object_id)
 
     def observations(self, query):
         names = {'kind', 'fields', 'from_step', 'to_step', 'id'}
@@ -376,10 +430,18 @@ class Sandbox:
 
     def _view(self):
         return {"revision": self.revision, "scenario": self.scenario, "mode": self.mode,
+                "run_id":self.run_id, "has_recording":bool(self.frames or self.state),
+                "trace_available":self.archive_ready,
+                "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
                 "experiment": self.experiment, "berlin_trial": self.berlin_trial,
-                "signals": self.signals, "error": self.error,
+                "signals": [{**item, 'fixed_plan': self.signal_plans.get(item['cross_id']),
+                             'fixed_order': list(self.signal_plans[item['cross_id']])
+                             if item['cross_id'] in self.signal_plans else None,
+                             'manual_override': self.signal_overrides.get(item['cross_id']),
+                             'managed_fixed': item['cross_id'] in self.managed_signals}
+                            for item in self.signals], "error": self.error,
                 "events": list(self.events)[-12:], "metrics": self.metrics}
 
     def view(self):
@@ -397,6 +459,8 @@ class Sandbox:
                   "berlin_left_policy": {"allow_unmarked_left"},
                   "demand": {"link_id", "vehicles_per_minute", "expected_step"},
                   "phase": {"cross_id", "phase_id", "expected_step"},
+                  "phase_intervene": {"cross_id", "phase_id", "run_id", "hold_steps"},
+                  "phase_plan": {"cross_id", "run_id", "plan"},
                   "move_vehicle": {"vehicle_id", "x", "y", "expected_step", "expected_revision"}}
         optional = {"seed"} if action in ('load', 'load_job') else set()
         if action not in fields or set(request) - {"action"} - optional != fields[action]:
@@ -514,6 +578,44 @@ class Sandbox:
                 receipt = self.engine.set_demand(request['link_id'], request['vehicles_per_minute'], request['expected_step'])
                 self._refresh()
                 return receipt
+            elif action in ('phase_intervene', 'phase_plan'):
+                if type(request['run_id']) is not int or request['run_id'] != self.run_id:
+                    raise EngineError('场景已更换，请重新选择路口。')
+                if type(request['cross_id']) is not int:
+                    raise ValueError('路口编号无效。')
+                cross = request['cross_id']
+                controller = next((item for item in self.signals if item['cross_id'] == cross), None)
+                if not controller:
+                    raise ValueError('这个路口没有信号控制器。')
+                supported = set(controller.get('configurable_phases', ()))
+                minimum = controller['min_green']
+                if action == 'phase_plan':
+                    plan = request['plan']
+                    if plan is None:
+                        self.signal_plans.pop(cross, None)
+                    else:
+                        if self.policy != 'fixed':
+                            raise EngineError('请先选择固定配时策略。')
+                        if (len(supported) < 2 or not isinstance(plan, list) or len(plan) != len(supported)
+                                or any(not isinstance(row, list) or len(row) != 2
+                                       or type(row[0]) is not int or type(row[1]) is not int
+                                       or not minimum <= row[1] <= 300 for row in plan)
+                                or {row[0] for row in plan} != supported):
+                            raise ValueError(f'请为每个可配置相位填写 {minimum}–300 步，并确保各相位只出现一次。')
+                        self.signal_plans[cross] = dict(plan)
+                        self.managed_signals.add(cross)
+                    return {'cross_id': cross, 'plan': plan}
+                target, hold = request['phase_id'], request['hold_steps']
+                if type(target) is not int or target not in supported or type(hold) is not int or not minimum <= hold <= 300:
+                    raise ValueError(f'请选择受支持的相位，保持时间为 {minimum}–300 步。')
+                if target not in controller['actions']:
+                    raise EngineError('正处于安全过渡或最短绿灯保护，请稍后再请求。')
+                step = self.state['step']
+                receipt = self.engine.request_phase(cross, target, step)
+                self.signal_overrides[cross] = {'phase_id': target, 'hold_steps': hold, 'requested_step': step}
+                self.managed_signals.add(cross)
+                self._refresh()
+                return receipt
             else:
                 if self.mode != "paused":
                     raise EngineError("Pause before requesting a signal phase")
@@ -558,11 +660,21 @@ class Sandbox:
         self.map_stage = stage
         self.state, self.signals = state, signals
         self.scenario, self.geometry = name, geometry
+        self.run_id = self.revision + 1
+        try:
+            if self.archive is None:
+                self.archive = RunArchive(self.data_dir)
+            self.archive.begin()
+            self.archive_ready = True
+        except (OSError,sqlite3.Error):
+            self.archive_ready = False
         self.mode, self.error = 'paused', None
         self.frames.clear()
         self.traffic, self.metrics, self.demand = traffic, metrics, demand
         self.policy = variant['policy'] if variant else 'fixed'
         self.managed_signals.clear()
+        self.signal_plans.clear()
+        self.signal_overrides.clear()
 
     def _stop(self):
         if self.engine:
@@ -583,6 +695,8 @@ class Sandbox:
             self._stop()
             self.changed.notify_all()
         self.worker.join()
+        if self.archive:
+            self.archive.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -638,6 +752,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {'error': str(error)})
             else:
                 self.send_payload(200, payload, 'text/html; charset=utf-8')
+        elif path == '/api/trace.csv':
+            self.send_trace(sandbox, parse_qs(url.query, keep_blank_values=True))
         elif path in ('/api/observations', '/api/observations.csv'):
             try:
                 result = sandbox.observations(parse_qs(url.query, keep_blank_values=True))
@@ -664,6 +780,48 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_payload(200, payload, content_type)
         else:
             self.send_json(404, {"error": "Unknown endpoint"})
+
+    def send_trace(self, sandbox, query):
+        rows = None
+        try:
+            kind, object_id, rows = sandbox.trace(query)
+            first = next(rows,None)
+        except ValueError as error:
+            self.send_json(400, {'error':str(error)})
+            return
+        except FileNotFoundError as error:
+            self.send_json(404, {'error':str(error)})
+            return
+        except (OSError,sqlite3.Error) as error:
+            self.send_json(503, {'error':str(error)})
+            return
+        try:
+            if first is None:
+                self.send_json(404, {'error':'No samples were recorded for the requested object'})
+                return
+            suffix = f'-{object_id}' if object_id is not None else ''
+            self.send_response(200)
+            self.send_header('Content-Type','text/csv; charset=utf-8')
+            self.send_header('Content-Disposition',f'attachment; filename="traffic-{kind}{suffix}-trace.csv"')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('Connection','close')
+            self.end_headers()
+            self.close_connection = True
+            output = StringIO(newline='')
+            writer = csv.DictWriter(output, TRACE_FIELDS[kind], extrasaction='ignore')
+            writer.writeheader()
+            writer.writerow(first)
+            for row in rows:
+                writer.writerow(row)
+                if output.tell() >= 65536:
+                    self.wfile.write(output.getvalue().encode('utf-8'))
+                    output.seek(0)
+                    output.truncate(0)
+            self.wfile.write(output.getvalue().encode('utf-8'))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            rows.close()
 
     def get_map_job(self, parts):
         jobs = self.server.sandbox.map_jobs

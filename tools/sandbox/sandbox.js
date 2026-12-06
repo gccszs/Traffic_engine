@@ -6,7 +6,7 @@ const trendCtx = trend.getContext('2d');
 const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运行中', error: '引擎异常'};
 const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -21,6 +21,27 @@ const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(name => {
 });
 let vehiclePoses = new Map();
 let observations = [];
+const OBJECT_HISTORY_LIMIT = 60;
+const APPROACH_CELLS = 60;
+let objectFrames = [];
+let watchFrames = [], watchRun, watchMode = 'alerts';
+const watched = new Map(), watchRows = new Map();
+const greenWatchSteps = 5;
+const compareColors = ['#7bd0ff','#ffd075','#bcadff','#7ee4ae'];
+let thumbnailCamera, gridVisible = false;
+let speedView, speedScaleKey, speedScaleMax = 0;
+let observationDownloading = false;
+const speedUnits = {kmh:{label:'km/h',factor:3.6}, mph:{label:'mph',factor:3600/1609.344}, mps:{label:'m/s',factor:1}};
+const speedUnitSelector = element('speed-unit');
+try {
+  const preference = localStorage.getItem('simengpi-speed-unit');
+  if (Object.hasOwn(speedUnits,preference)) speedUnitSelector.value = preference;
+} catch { /* optional preference storage */ }
+const selectedSpeedUnit = () => speedUnits[speedUnitSelector.value] ?? speedUnits.kmh;
+speedUnitSelector.onchange = () => {
+  try { localStorage.setItem('simengpi-speed-unit',speedUnitSelector.value); } catch { /* optional */ }
+  if (frame) render();
+};
 let observationEpoch = 0;
 let frame;
 let pending = false;
@@ -30,12 +51,18 @@ let hitTargets = [];
 let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
+let mapFitScale;
+let mapToScreen;
 let drag;
 let mapProjection;
 let suppressClick = false;
 let syncBerlinControls = () => {};
 let repairReportKey;
 let queueHotspot;
+let detailsPinned = false;
+let eventHistory = [];
+let eventHistoryRequest = false;
+let eventRenderKey;
 
 function feedback(message) {
   element('feedback').textContent = message;
@@ -66,17 +93,29 @@ function showLoadedScenario(value) {
 
 function acceptFrame(value) {
   if (frame && value.revision < frame.revision) return;
-  const reset = !frame || frame.scenario !== value.scenario || value.state?.step < frame.state?.step ||
+  const reset = !frame || frame.scenario !== value.scenario || frame.run_id !== value.run_id || value.state?.step < frame.state?.step ||
       Boolean(frame.state) !== Boolean(value.state);
   if (reset) {
     observationEpoch++;
     viewport = {zoom: 1, x: 0, y: 0};
+    mapFitScale = undefined;
     observations = [];
+    objectFrames = [];
+    watchFrames = [];
+    thumbnailCamera = undefined;
     vehiclePoses.clear();
   }
   if (!frame || frame.scenario !== value.scenario) showLoadedScenario(value.scenario);
   updateVehiclePoses(value);
-  if (value.state) addObservation(observations, value);
+  if (value.state) {
+    addObservation(observations, value);
+    if (objectFrames.at(-1)?.step === value.state.step) objectFrames.pop();
+    objectFrames.push(value.state);
+    if (objectFrames.length > OBJECT_HISTORY_LIMIT) objectFrames.shift();
+    if (watchFrames.at(-1)?.state.step === value.state.step) watchFrames.pop();
+    watchFrames.push(value);
+    if (watchFrames.length > OBJECT_HISTORY_LIMIT) watchFrames.shift();
+  }
   frame = value;
   render();
   if (reset && !replayFrames && value.state?.step > 0) restoreTrend(value, observationEpoch);
@@ -153,7 +192,7 @@ async function command(action, data = {}) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, ...data}), signal: AbortSignal.timeout(30000),
     }));
-    if (['load', 'load_job', 'run_berlin', 'stop'].includes(action)) selection = undefined;
+    if (['load', 'load_job', 'run_berlin', 'stop'].includes(action)) inspectObject(undefined);
     online = true;
     acceptFrame(result);
     return true;
@@ -189,6 +228,8 @@ function renderControls() {
   if (element('status').textContent !== status) element('status').textContent = status;
   element('status').dataset.mode = replayFrames ? 'replay' : online ? frame?.mode ?? '' : 'offline';
   const running = frame?.mode === 'running';
+  speedUnitSelector.disabled = !frame?.state?.units;
+  speedUnitSelector.title = speedUnitSelector.disabled ? '当前数据没有可验证的物理量纲' : '只切换显示单位，不改变仿真';
   const loaded = !replayFrames && online && Boolean(frame?.state) && frame.mode !== 'error';
   element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
   syncBerlinControls();
@@ -203,17 +244,21 @@ function renderControls() {
     element('policy').append(new Option('Jev', 'jev'));
   }
   element('rate').disabled = pending || !online;
-  const canExport = online && (Boolean(frame?.state) || frame?.events.some(event => event.action === 'stop' && event.id > 1));
-  element('export').setAttribute('aria-disabled', String(!canExport));
-  element('export').tabIndex = canExport ? 0 : -1;
-  element('export-data').setAttribute('aria-disabled', String(!canExport));
-  element('export-data').tabIndex = canExport ? 0 : -1;
-  element('observation-form').querySelector('button').disabled = !canExport;
+  const canExport = online && Boolean(frame?.has_recording ?? frame?.state);
+  for (const id of ['export', 'export-data', 'open-replay']) {
+    element(id).setAttribute('aria-disabled', String(!canExport));
+    element(id).tabIndex = canExport ? 0 : -1;
+  }
+  const recording = element('recording-status');
+  recording.dataset.active = String(!replayFrames && online && running && canExport);
+  recording.textContent = replayFrames ? '录制回放' : !online ? '录制状态未知' : !canExport ? '未录制' :
+    running ? '自动录制中' : frame?.state ? '暂停 · 录制保留' : '录制已保留';
+  element('observation-form').querySelector('button').disabled = !canExport || observationDownloading;
   if (frame?.state) element('model').value = frame.state.following_model;
   if (frame) element('rate').value = frame.rate;
   if (frame) element('policy').value = frame.policy;
-  document.querySelectorAll('[data-phase]').forEach(button => {
-    button.disabled = pending || !loaded || running || button.dataset.available === 'false';
+  document.querySelectorAll('[data-phase], [data-signal-save], [data-signal-clear]').forEach(button => {
+    button.disabled = pending || !loaded || Boolean(replayFrames) || button.dataset.available === 'false';
   });
 }
 
@@ -242,54 +287,765 @@ function renderDemand() {
 }
 
 function renderSignals() {
-  const signalData = JSON.stringify(frame.signals);
-  if (signalKey === signalData) return;
-  signalKey = signalData;
   const container = element('signals');
-  container.replaceChildren();
-  if (!frame.signals.length) {
-    const empty = document.createElement('p');
-    empty.textContent = '当前场景没有活动信号控制器。';
-    container.append(empty);
-  }
-  for (const junction of frame.signals) {
-    const text = document.createElement('p');
-    const target = junction.target_phase >= 0 ? ` · 目标 ${junction.target_phase}` : '';
-    text.textContent = `路口 ${junction.cross_id} · ${stageLabels[junction.stage] ?? junction.stage}${target}`;
-    const phases = document.createElement('div');
-    phases.className = 'phases';
-    for (const phase of junction.phases) {
+  const signals = frame?.signals ?? [];
+  const desired = selection?.kind === 'junction' ? selection.id : null;
+  const key = JSON.stringify([frame?.run_id, signals.map(c => [c.cross_id, c.configurable_phases])]);
+  const current = () => frame?.signals.find(c => c.cross_id === Number(container.querySelector('select')?.value));
+  function showJunction() {
+    const junction = current();
+    if (!junction) return;
+    const form = container.querySelector('.signal-config');
+    const ids = junction.configurable_phases ?? [];
+    const order = junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
+    form.replaceChildren();
+    const orderLabel = document.createElement('label');
+    const orderInput = document.createElement('input');
+    orderInput.type = 'text';
+    orderInput.value = order.join(', ');
+    orderLabel.append('相位顺序（逗号分隔）', orderInput);
+    const rows = document.createElement('div');
+    rows.className = 'signal-phase-grid';
+    const duration = new Map();
+    const controls = document.createElement('div');
+    controls.className = 'signal-actions';
+    const makeButton = (label, handler) => {
       const button = document.createElement('button');
-      const dot = document.createElement('span');
-      dot.className = `phase-dot phase-${phase.color}`;
-      button.append(dot, `相位 ${phase.id}`);
-      button.setAttribute('aria-label', `请求相位 ${phase.id}，当前${colors[phase.color] ?? phase.color}`);
-      button.dataset.phase = phase.id;
-      button.dataset.available = junction.actions.includes(phase.id);
-      button.onclick = () => command('phase', {
-        cross_id: junction.cross_id, phase_id: phase.id, expected_step: frame.state.step,
-      });
-      phases.append(button);
+      button.type = 'button';
+      button.textContent = label;
+      button.onclick = handler;
+      return button;
+    };
+    const holdLabel = document.createElement('label');
+    const hold = document.createElement('input');
+    hold.type = 'number'; hold.min = junction.min_green; hold.max = 300; hold.value = 15;
+    holdLabel.append('临时绿灯保持（仿真步）', hold);
+    for (const phase of junction.phases) {
+      const row = document.createElement('div');
+      row.className = 'signal-phase-row';
+      const label = document.createElement('span');
+      const direction = ['左转', '直行', '右转'][phase.direction];
+      label.textContent = `相位 ${phase.id}${direction ? ' · ' + direction : ''}`;
+      const roads = [...new Set(phase.approaches.map(a => frame.geometry.links.find(l=>l.id===a.link_id)?.label || `道路 ${a.link_id}`))];
+      label.title = roads.join('、');
+      const roadNames = document.createElement('small');
+      roadNames.textContent = roads.join('、') || '没有关联入口';
+      const state = document.createElement('span');
+      state.dataset.phaseState = phase.id;
+      const durationField = document.createElement('input');
+      durationField.type = 'number'; durationField.min = junction.min_green; durationField.max = 300;
+      durationField.value = junction.fixed_plan?.[phase.id] ?? Math.max(junction.min_green, 10);
+      durationField.setAttribute('aria-label', `相位 ${phase.id} 绿灯步数`);
+      durationField.title = '绿灯步数';
+      if (ids.includes(phase.id)) {
+        duration.set(phase.id, durationField);
+        const intervene = makeButton('临时放行', async () => {
+          if (!hold.reportValidity() || !hold.value) return;
+          await signalCommand('phase_intervene', {phase_id: phase.id, hold_steps: Number(hold.value)},
+            '请求已接受，实际放行以引擎状态为准。');
+        });
+        intervene.dataset.phase = phase.id;
+        intervene.setAttribute('aria-label', `临时放行相位 ${phase.id}`);
+        row.append(label, state, durationField, intervene);
+      } else {
+        row.append(label, state, '不可干预');
+      }
+      row.append(roadNames);
+      rows.append(row);
     }
-    container.append(text, phases);
+    const message = container.querySelector('.signal-feedback');
+    message.textContent = '';
+    async function signalCommand(action, data, success) {
+      const selectedRun = frame.run_id;
+      const ok = await command(action, {cross_id:junction.cross_id, run_id:selectedRun, ...data});
+      if (message.isConnected && frame.run_id === selectedRun && current()?.cross_id === junction.cross_id) {
+        message.textContent = ok ? success : element('feedback').textContent;
+      }
+      return ok;
+    }
+    const save = makeButton('应用固定方案', () => {
+      const raw = orderInput.value.trim().split(/[,，]/).map(v => v.trim());
+      const sequence = raw.map(Number);
+      if (raw.some(v=>!/^\d+$/.test(v)) || sequence.length !== ids.length ||
+          new Set(sequence).size !== ids.length || sequence.some(id => !duration.has(id))) {
+        message.textContent = '请在轮转顺序中填写所有可配置的相位编号，每个一次。';
+        return;
+      }
+      for (const field of duration.values()) if (!field.reportValidity() || !field.value) return;
+      signalCommand('phase_plan', {plan:sequence.map(id => [id, Number(duration.get(id).value)])},
+        '固定方案已保存到本次仿真，下次安全切换时采用。');
+    });
+    save.dataset.signalSave = '';
+    const clear = makeButton('清除自定义方案', async () => {
+      if (await signalCommand('phase_plan', {plan:null}, '已清除自定义方案。')) {
+        orderInput.value = [0,3,1,4,2,5].filter(id => ids.includes(id)).join(', ');
+        for (const field of duration.values()) field.value = Math.max(junction.min_green, 10);
+      }
+    });
+    clear.dataset.signalClear = '';
+    controls.append(save, clear);
+    if (ids.length >= 2) form.append(orderLabel);
+    if (ids.length) form.append(holdLabel);
+    form.append(rows);
+    if (ids.length >= 2) form.append(controls);
   }
+  if (signalKey !== key) {
+    signalKey = key;
+    container.replaceChildren();
+    if (!signals.length) {
+      container.textContent = frame?.state?.step === 0 ? '推进一仿真步后查看路口相位。' : '当前场景没有活动信号控制器。';
+      return;
+    }
+    const label = document.createElement('label');
+    const picker = document.createElement('select');
+    picker.replaceChildren(...signals.map(c => new Option(`路口 ${c.cross_id}`, c.cross_id)));
+    label.append('选择路口', picker);
+    const status = document.createElement('p');
+    status.className = 'signal-stage';
+    const config = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = '展开相位配置与干预';
+    const note = document.createElement('p');
+    note.textContent = '绿灯步数可编辑。黄灯和全红由引擎执行，路口未清空时会延长全红。临时干预结束后恢复自动控制。';
+    const defaults = document.createElement('p');
+    defaults.textContent = '未设置自定义方案时，输入框是建议值。路口首次接管后，清除自定义方案会采用默认安全轮转。';
+    const form = document.createElement('div');
+    form.className = 'signal-config';
+    const message = document.createElement('p');
+    message.className = 'signal-feedback';
+    message.setAttribute('role', 'status');
+    config.append(summary, note, defaults, form, message);
+    container.append(label, status, config);
+    picker.onchange = () => { showJunction(); renderSignals(); renderControls(); };
+    container.dataset.mapJunction = '';
+    showJunction();
+  }
+  if (!signals.length) return;
+  const picker = container.querySelector('select');
+  if (String(desired ?? '') !== container.dataset.mapJunction) {
+    container.dataset.mapJunction = String(desired ?? '');
+    if (signals.some(c=>c.cross_id===desired)) {
+      if (picker.value !== String(desired)) { picker.value = desired; showJunction(); }
+      container.querySelector('details').open = true;
+    }
+  }
+  const junction = current();
+  const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
+  const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待相位 ${junction.target_phase}` : '';
+  const strategy = junction.manual_override ? `临时干预 · 相位 ${junction.manual_override.phase_id} / ${junction.manual_override.hold_steps} 步` :
+    frame.policy !== 'fixed' ? '自动策略' : junction.fixed_plan ? '自定义固定轮转' :
+    junction.managed_fixed ? '默认安全轮转' : '场景原始配时';
+  const waiting = junction.stage === 'all_red' && junction.earliest_switch_time < 0 ? ' · 等待路口清空' : '';
+  container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步`;
+  for (const phase of junction.phases) {
+    const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
+    state.textContent = colors[phase.color] ?? phase.color;
+    state.className = `signal-color phase-${phase.color}`;
+    const button = container.querySelector(`[data-phase="${phase.id}"]`);
+    if (button) button.dataset.available = junction.actions.includes(phase.id);
+  }
+  const save = container.querySelector('[data-signal-save]');
+  if (save) save.dataset.available = frame.policy === 'fixed';
+  const clear = container.querySelector('[data-signal-clear]');
+  if (clear) clear.dataset.available = Boolean(junction.fixed_plan);
+}
+
+function objectMetric(label, value, wide = false) {
+  const row = document.createElement('div');
+  if (wide) row.classList.add('is-wide');
+  const title = document.createElement('dt'), data = document.createElement('dd');
+  title.textContent = label;
+  data.textContent = value;
+  row.append(title,data);
+  return row;
+}
+
+function isApproachStop(vehicle) {
+  return !vehicle.in_cross && vehicle.speed === 0 &&
+    vehicle.remaining_cells >= 0 && vehicle.remaining_cells < APPROACH_CELLS;
+}
+
+function drawLaneBars(link, vehicles) {
+  const counts = Array.from({length:link.lanes},()=>({total:0,queued:0}));
+  for (const vehicle of vehicles) {
+    const lane = counts[vehicle.lane_id];
+    if (!lane) continue;
+    lane.total++;
+    if (isApproachStop(vehicle)) lane.queued++;
+  }
+  const max = Math.max(1,...counts.map(lane=>lane.total));
+  element('selection-lane-bars').replaceChildren(...counts.map((lane,index)=>{
+    const li = document.createElement('li'), name = document.createElement('span'), count = document.createElement('span');
+    const track = document.createElement('span');
+    track.className = 'lane-track';
+    track.setAttribute('aria-hidden','true');
+    const other = document.createElement('i'), stopped = document.createElement('i');
+    other.style.width = `${100 * (lane.total - lane.queued) / max}%`;
+    stopped.style.width = `${100 * lane.queued / max}%`;
+    track.append(other,stopped);
+    name.textContent = `车道 ${index}`;
+    count.textContent = `${lane.total} 辆 · 停 ${lane.queued}`;
+    count.setAttribute('aria-label',`${lane.total} 辆在道，${lane.queued} 辆在末端静止`);
+    li.append(name,track,count);
+    return li;
+  }));
+}
+
+function drawObjectSpeed(series,title,unit) {
+  speedView = {series,title,unit};
+  renderObjectSpeedPlot();
+}
+
+function renderObjectSpeedPlot() {
+  if (!speedView || element('selection-speed').hidden) return;
+  const {series,title,unit} = speedView;
+  const svg = element('selection-speed-plot');
+  const stats = element('selection-speed-stats');
+  const ns = 'http://www.w3.org/2000/svg';
+  const values = series.filter(sample=>Number.isFinite(sample.speed));
+  element('selection-speed-title').textContent = title;
+  const units = frame?.state?.units;
+  element('selection-speed-units').textContent = units ?
+    `1 步 = ${units.step_seconds} 秒 · 道路格 ${units.road_cell_m} m · 路口格 ${units.cross_cell_m} m（名义值）` :
+    '缺少物理量纲，保留原始格/步。';
+  svg.replaceChildren();
+  svg.hidden = stats.hidden = !values.length;
+  if (!values.length) {
+    element('selection-speed-range').textContent = '暂无速度样本';
+    return;
+  }
+  const append = (tag, attrs, text) => {
+    const item = document.createElementNS(ns,tag);
+    for (const [key,value] of Object.entries(attrs)) item.setAttribute(key,value);
+    if (text !== undefined) item.textContent = text;
+    svg.append(item);
+  };
+  const lo = series[0].step, hi = series.at(-1).step;
+  const peak = Math.max(...values.map(sample=>sample.speed));
+  const key = `${frame?.scenario}/${frame?.run_id}/${selection?.kind}/${selection?.id}/${unit}`;
+  if (speedScaleKey !== key || replayFrames) { speedScaleKey = key; speedScaleMax = 0; }
+  speedScaleMax = Math.max(speedScaleMax,peak,1);
+  const rough = speedScaleMax / 3;
+  const base = 10 ** Math.floor(Math.log10(rough));
+  const division = base * [1,2,2.5,5,10].find(n=>n*base >= rough);
+  const divisions = Math.ceil(speedScaleMax / division);
+  const ceiling = division * divisions;
+  const width = Math.max(120,svg.clientWidth || 240);
+  svg.setAttribute('viewBox',`0 0 ${width} 112`);
+  const left = 34, right = width-8, top = 18, bottom = 78;
+  const xAt = step=>lo===hi ? (left+right)/2 : left+(right-left)*(step-lo)/(hi-lo);
+  const yAt = speed=>bottom-(bottom-top)*speed/ceiling;
+  const xy = ({step,speed}) => [xAt(step),yAt(speed)];
+  const tick = (x,y,label,anchor='start')=>append('text',{x,y,class:'chart-label','text-anchor':anchor},label);
+  tick(2,10,`速度（${unit}）`);
+  for(let i=0;i<=divisions;i++){
+    const value = i*division, y = yAt(value);
+    append('path',{d:`M ${left} ${y} H ${right}`,class:'chart-grid'});
+    tick(left-5,y+3,String(Number(value.toPrecision(7))),'end');
+  }
+  append('path',{d:`M ${left} ${top} V ${bottom} H ${right}`,class:'chart-axis'});
+  const middle=Math.round((lo+hi)/2);
+  const ticks = lo===hi ? [lo] : width>=180 && middle!==lo && middle!==hi ? [lo,middle,hi] : [lo,hi];
+  ticks.forEach(value=>{
+    const x=xAt(value);
+    append('path',{d:`M ${x} ${bottom} v 3`,class:'chart-axis'});
+    tick(x,93,String(value),lo===hi ? 'middle' : value===lo ? 'start' : value===hi ? 'end' : 'middle');
+  });
+  tick((left+right)/2,108,'仿真步','middle');
+  let path='', connected=false;
+  for (const sample of series) {
+    if (!Number.isFinite(sample.speed)) { connected=false; continue; }
+    path += `${connected?'L':'M'} ${xy(sample).join(' ')} `;
+    connected=true;
+  }
+  append('path',{d:path,class:'chart-series'});
+  const [cx,cy] = xy(values.at(-1));
+  append('circle',{cx,cy,r:2.8,class:'chart-point'});
+  const last = values.at(-1).speed, first = values[0].speed;
+  const delta = last-first;
+  const avg = values.reduce((sum,sample)=>sum+sample.speed,0)/values.length;
+  stats.replaceChildren(
+    objectMetric(`末次 · 第 ${values.at(-1).step} 步`,last.toFixed(1)),
+    objectMetric('样本均值',avg.toFixed(1)),
+    objectMetric('最低 / 最高',`${Math.min(...values.map(s=>s.speed)).toFixed(1)} / ${peak.toFixed(1)}`),
+    objectMetric('首末变化',values.length>1?`${delta>0?'+':''}${delta.toFixed(1)}`:'—'));
+  svg.setAttribute('aria-label',`${title}，从第 ${lo} 到第 ${hi} 步，速度刻度 0–${ceiling} ${unit}，${values.length} 个样本`);
+  element('selection-speed-range').textContent = values.length === 1
+    ? '仅有 1 个观测点，继续运行后显示走势'
+    : `${values.length} 个观测点 · 无速度样本处不连线`;
+}
+
+function renderSelectionPreview() {
+  const panel = element('selection-preview'), svg = element('selection-preview-map');
+  panel.hidden = true;
+  if (!selection || !frame?.geometry || !frame.state) return;
+  const links = frame.geometry.links;
+  const vehicle = selection.kind === 'vehicle' && frame.state.vehicles.find(v=>v.id===selection.id);
+  const junction = selection.kind === 'junction' && frame.geometry.junctions.find(j=>j.id===selection.id);
+  const link = selection.kind === 'link' ? links.find(l=>l.id===selection.id) : vehicle && links.find(l=>l.id===vehicle.link_id);
+  const pin = vehicle ? [vehicle.x,vehicle.y] : junction ? [junction.x,junction.y] : null;
+  if (pin ? !pin.every(Number.isFinite) : !link || selection.kind !== 'link') return;
+  const points = pin ? [pin] : link.points;
+  const minX = Math.min(...points.map(p=>p[0])), maxX = Math.max(...points.map(p=>p[0]));
+  const minY = Math.min(...points.map(p=>p[1])), maxY = Math.max(...points.map(p=>p[1]));
+  const ySign = frame.berlin_trial ? 1 : -1;
+  const key = `${frame.scenario}/${frame.run_id}/${selection.kind}/${selection.id}`;
+  const outside = pin && thumbnailCamera && (Math.abs(pin[0]-thumbnailCamera.cx)*thumbnailCamera.scale > 103 ||
+    Math.abs(pin[1]-thumbnailCamera.cy)*thumbnailCamera.scale > 40);
+  if (thumbnailCamera?.key !== key || outside) {
+    thumbnailCamera = {key,cx:(minX+maxX)/2,cy:(minY+maxY)/2,
+      scale:Math.min(185/Math.max(maxX-minX,120),68/Math.max(maxY-minY,94))};
+  }
+  const {cx,cy,scale} = thumbnailCamera;
+  const at = ([x,y])=>[110+(x-cx)*scale,47+ySign*(y-cy)*scale];
+  const ns = 'http://www.w3.org/2000/svg';
+  const shape = (tag, attrs) => {
+    const e=document.createElementNS(ns,tag);
+    for (const [k,v] of Object.entries(attrs)) e.setAttribute(k,v);
+    return e;
+  };
+  const road = (edge,active) => {
+    const clean=edge.points.filter((p,i,a)=>!i || p[0]!==a[i-1][0] || p[1]!==a[i-1][1]);
+    if (clean.length<2) return null;
+    const stripe=roadStripe(clean.map(at),-ySign*edge.lanes*(frame.geometry.lane_width ?? 10)*scale/2);
+    return shape('polyline',{points:stripe.map(p=>p.join(',')).join(' '),class:active?'mini-active':'mini-road'});
+  };
+  const background=links.filter(l=>l!==link).map(l=>road(l,false)).filter(Boolean);
+  const highlight=link&&road(link,true);
+  if(highlight)background.push(highlight);
+  if(pin){const [cx,cy]=at(pin);background.push(shape('circle',{cx,cy,r:4.5,class:'mini-dot'}));}
+  const mark = pin ?? points[Math.floor(points.length/2)];
+  const [px,py] = at(mark);
+  const factor = frame.state.units?.meters_per_coordinate ?? 1;
+  const unit = frame.state.units ? 'm' : '坐标单位';
+  const format = v => (Math.abs(v)<.05 ? 0 : v).toFixed(1);
+  const originX = cx-110/scale, originY = cy-ySign*47/scale;
+  element('selection-preview-position').textContent =
+    `缩略图内（${unit}）：X ${format(px/scale*factor)} · Y ${format(py/scale*factor)}`;
+  element('selection-preview-origin').textContent =
+    `左上为原点，对应本地 X ${format(originX*factor)} · Y ${format(originY*factor)}。X 向右，Y 向下。`;
+  svg.replaceChildren(...background);
+  svg.setAttribute('aria-label',`${element('selection').textContent}的局部路网`);
+  panel.hidden = false;
+}
+
+function mapSelectionNote(name, meta = '') {
+  const note = element('map-selection-note');
+  note.hidden = !name;
+  if (!name) return;
+  const title = element('map-selection-name'), summary = element('map-selection-meta');
+  if (title.textContent !== name) title.textContent = name;
+  if (summary.textContent !== meta) summary.textContent = meta;
+  summary.hidden = !meta;
 }
 
 function renderSelection() {
-  const detail = element('selection');
+  updateWatchButton();
+  const laneAlert=element('selection-lane-alert'), focus=selection?.laneFocus;
+  laneAlert.hidden=!focus || !frame?.state;
+  if (focus) laneAlert.textContent=`道路 ${focus.link_id} · 车道 ${focus.lane_id} · ${focus.reason === 'downstream' ?
+    '下游堵满（定位时出口入口格已占用）' : '绿灯亮了仍未放行（定位时观测）'}`;
+  const detail = element('selection'), metrics = element('selection-metrics');
+  const laneChart = element('selection-lanes'), speedChart = element('selection-speed');
+  speedView = undefined;
+  metrics.hidden = laneChart.hidden = speedChart.hidden = element('selection-preview').hidden = true;
+  const history = replayFrames
+    ? replayFrames.slice(Math.max(0, Number(element('timeline').value)-OBJECT_HISTORY_LIMIT+1),
+        Number(element('timeline').value)+1).map(sample=>sample.state).filter(Boolean)
+    : objectFrames;
+  const units = frame?.state?.units;
+  const display = units ? selectedSpeedUnit() : {factor:1,label:'道路格/步'};
+  const formattedSpeed = speed => Number.isFinite(speed) ? (speed*display.factor).toFixed(1) : '暂无';
   if (!selection) {
+    mapSelectionNote('');
     detail.textContent = '点击地图上的车辆、道路或路口。';
   } else if (selection.kind === 'vehicle') {
     const vehicle = frame?.state?.vehicles.find(item => item.id === selection.id);
-    const position = vehicle?.in_cross ? `路口 ${vehicle.cross_id}，通道 ${vehicle.cross_lane_id}` :
-      `道路 ${vehicle?.link_id}，车道 ${vehicle?.lane_id}`;
-    detail.textContent = vehicle ? `车辆 ${vehicle.id} · ${position} · 速度 ${vehicle.speed.toFixed(1)}（引擎单位）` :
-      `车辆 ${selection.id} 已离开当前路网。`;
+    if (!vehicle) {
+      mapSelectionNote(`车辆 ${selection.id}`, '已离开当前路网');
+      detail.textContent = `车辆 ${selection.id} 已离开当前路网。`;
+      return;
+    }
+    const vehicleName = vehicle.name ? `${vehicle.name} · UID ${vehicle.id}` : `车辆 ${vehicle.id}`;
+    detail.textContent = vehicleName;
+    const position = vehicle.in_cross ? `路口 ${vehicle.cross_id} · 通道 ${vehicle.cross_lane_id}` :
+      `道路 ${vehicle.link_id} · 车道 ${vehicle.lane_id}`;
+    const rawSpeed = v=>units ? v?.speed_mps : v && v.in_cross===vehicle.in_cross ? v.speed : undefined;
+    const vehicleSpeed = rawSpeed(vehicle);
+    const series = history.map(state=>({step:state.step,speed:rawSpeed(state.vehicles.find(v=>v.id===vehicle.id))}));
+    const previous = series.findLast(p=>p.step < frame.state.step && Number.isFinite(p.speed));
+    const acceleration = previous && (vehicleSpeed-previous.speed) /
+      ((frame.state.step-previous.step)*(units?.step_seconds ?? 1));
+    const speedLabel = !units && vehicle.in_cross ? '路口格/步' : display.label;
+    mapSelectionNote(vehicleName, `${position} · ${formattedSpeed(vehicleSpeed)} ${speedLabel}`);
+    const coordScale = units?.meters_per_coordinate ?? 1;
+    const coordinates = Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ?
+      `X ${(vehicle.x*coordScale).toFixed(1)} · Y ${(vehicle.y*coordScale).toFixed(1)}` : '暂无坐标';
+    metrics.replaceChildren(objectMetric('当前位置',position,true),objectMetric(units?'本地坐标（m）':'原始坐标',coordinates,true),
+      objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
+        Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
+      objectMetric('观测状态',vehicle.speed === 0 ?
+        (vehicle.in_cross ? '路口内静止' : '停车，原因未判定') : (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+    metrics.hidden = speedChart.hidden = false;
+    drawObjectSpeed(series.map(sample=>({...sample,speed:sample.speed*display.factor})),'单车速度趋势',speedLabel);
   } else if (selection.kind === 'link') {
     const link = frame?.geometry?.links.find(item => item.id === selection.id);
     detail.textContent = link ? `道路 ${link.id} · ${link.label} · ${link.lanes} 条车道` : '道路已切换。';
+    if (!link || !frame?.state) { mapSelectionNote(''); return; }
+    const onLink = v=>!v.in_cross && v.link_id===link.id;
+    const vehicles = frame.state.vehicles.filter(onLink);
+    mapSelectionNote(link.label ? `道路 ${link.id} · ${link.label}` : `道路 ${link.id}`,
+      `${link.lanes} 条车道 · 在道 ${vehicles.length} 辆`);
+    const mean = list => list.length ? list.reduce((sum,v)=>sum+(units?v.speed_mps:v.speed),0)/list.length : NaN;
+    const average = mean(vehicles);
+    metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
+      objectMetric('末端静止',`${vehicles.filter(isApproachStop).length} 辆`),
+      objectMetric(`平均速度（${display.label}）`,formattedSpeed(average),true));
+    metrics.hidden = laneChart.hidden = speedChart.hidden = false;
+    drawLaneBars(link,vehicles);
+    drawObjectSpeed(history.map(state=>({step:state.step,speed:mean(state.vehicles.filter(onLink))*display.factor})),
+      '路段平均速度趋势',display.label);
   } else {
+    const junction = frame?.state && frame.geometry?.junctions.find(item => item.id === selection.id);
+    mapSelectionNote(junction ? `路口 ${junction.id}` : '', junction?.label ?? '');
     detail.textContent = `路口 ${selection.id} · 相位状态见信号控制。`;
+  }
+  renderSelectionPreview();
+}
+
+const watchKey = target => target ? `${target.kind}:${target.id}` : '';
+
+function watchTarget() {
+  if (!selection || !frame?.state) return undefined;
+  const found = selection.kind === 'vehicle' ? frame.state.vehicles.find(v=>v.id===selection.id) :
+    selection.kind === 'link' && frame.geometry?.links.find(link=>link.id===selection.id);
+  if (!found) return undefined;
+  return {kind:selection.kind,id:selection.id,title:selection.kind==='link' ?
+    (found.label || `道路 ${found.id}`) : `车辆 ${found.id}`};
+}
+
+function updateWatchButton() {
+  const button = element('watch-object'), target = watchTarget();
+  const active = watched.has(watchKey(target));
+  button.hidden = !target;
+  button.textContent = active ? '取消跟踪' : '加入跟踪';
+  button.setAttribute('aria-pressed', String(active));
+}
+
+function showWatch(open) {
+  const panel=element('watch-panel');
+  panel.hidden=!open;
+  element('watch-open').setAttribute('aria-expanded',String(open));
+  if (open) { watchMode='alerts'; renderWatch(); }
+}
+
+function forgetWatch(key) {
+  watched.delete(key);
+  watchRows.get(key)?.row.remove();
+  watchRows.delete(key);
+  updateWatchButton();
+  renderWatch();
+  drawMap();
+}
+
+function nextWatchNumber() {
+  const used = new Set([...watched.values()].map(item=>item.number));
+  let number=1;
+  while(used.has(number))number++;
+  return number;
+}
+
+element('watch-object').onclick=()=>{
+  const target=watchTarget(), key=watchKey(target);
+  if(!target)return;
+  if(watched.has(key)){forgetWatch(key);return;}
+  watched.set(key,{...target,number:nextWatchNumber(),compare:false});
+  updateWatchButton();
+  if(element('watch-panel').hidden)showWatch(true);
+  else renderWatch();
+  drawMap();
+};
+element('watch-open').onclick=()=>showWatch(element('watch-panel').hidden);
+element('watch-close').onclick=()=>{showWatch(false);element('watch-open').focus();};
+for(const view of ['alerts','all','compare']){
+  element(`watch-${view}`).onclick=()=>{watchMode=view;renderWatch();};
+}
+
+function trackSamples() {
+  const at=Number(element('timeline').value);
+  return replayFrames ? replayFrames.slice(Math.max(0,at-OBJECT_HISTORY_LIMIT+1),at+1) : watchFrames;
+}
+
+// A watch hint is an observed vehicle still standing near a stop line while
+// that lane was green at every sampled simulation boundary. It is not a
+// diagnosis of spillback, and gaps or paused repositioning invalidate it.
+function observedGreenStops(samples) {
+  const window=samples.slice(-(greenWatchSteps+1));
+  if(window.length!==greenWatchSteps+1 || window.some((f,i)=>!f.state ||
+      (i>0 && f.state.step!==window[i-1].state.step+1) ||
+      f.events?.some(event=>event.action==='move_vehicle' && event.step===f.state.step))) return [];
+  const green=window.map(f=>new Set((f.signals??[]).flatMap(c=>c.phases.filter(p=>p.color==='G')
+    .flatMap(p=>p.approaches.map(a=>`${a.link_id}/${a.lane_id}`)))));
+  const slots=window.map(f=>new Map(f.state.vehicles.filter(isApproachStop).map(v=>[v.id,v])));
+  return [...slots.at(-1).values()].filter(v=>window.every((_,i)=>{
+    const past=slots[i].get(v.id);
+    return past?.link_id===v.link_id && past.lane_id===v.lane_id && past.cell_id===v.cell_id &&
+      green[i].has(`${v.link_id}/${v.lane_id}`);
+  }));
+}
+
+function watchIncidents(samples, current) {
+  if (!current?.state) return [];
+  const blocked=new Map((current.signals??[]).flatMap(c=>c.phases.flatMap(p=>
+    p.approaches.filter(a=>a.downstream_entry_blocked===true)
+      .map(a=>[`${a.link_id}/${a.lane_id}`,a]))));
+  const incidents=observedGreenStops(samples).map(vehicle=>({vehicle,reason:'green_wait'}));
+  const byVehicle=new Map(incidents.map(incident=>[incident.vehicle.id,incident]));
+  for(const vehicle of current.state.vehicles.filter(isApproachStop)){
+    const approach=blocked.get(`${vehicle.link_id}/${vehicle.lane_id}`);
+    if(approach)byVehicle.set(vehicle.id,{vehicle,reason:'downstream',approach});
+  }
+  return [...byVehicle.values()];
+}
+
+function traceLink(kind,id) {
+  const step=frame?.state?.step ?? frame?.trace_last_step;
+  if (replayFrames || !frame?.trace_available || !Number.isInteger(frame.run_id) || !Number.isInteger(step))return null;
+  const params=new URLSearchParams({kind,run:frame.run_id,to_step:step});
+  if(id!==undefined)params.set('id',id);
+  return '/api/trace.csv?'+params.toString();
+}
+
+function makeWatchRow(key, item) {
+  const row=document.createElement('li'), compare=document.createElement('label'), check=document.createElement('input');
+  const label=document.createElement('span'), locate=document.createElement('button'), state=document.createElement('span');
+  const remove=document.createElement('button');
+  const alerts=document.createElement('div'), trace=document.createElement('a');
+  alerts.className='watch-lane-alerts';
+  trace.className='button-link watch-trace';
+  trace.textContent=item.kind==='vehicle'?'车辆全程 CSV':'本路段全程 CSV';
+  trace.download='';
+  check.type='checkbox';
+  check.setAttribute('aria-label',`对比道路 ${item.title}`);
+  compare.append(check,label);
+  locate.type=remove.type='button';
+  locate.className='watch-locate';
+  remove.className='watch-remove';
+  remove.textContent='移除';
+  remove.setAttribute('aria-label',`移除跟踪 ${item.title}`);
+  locate.textContent=`#${item.number} · ${item.title}`;
+  locate.onclick=()=>locateObject({kind:item.kind,id:item.id});
+  remove.onclick=()=>forgetWatch(key);
+  check.onchange=()=>{item.compare=check.checked;renderWatch();};
+  state.className='watch-state';
+  row.append(compare,locate,state,trace,remove,alerts);
+  element('watch-list').append(row);
+  return {row,compare,check,label,locate,state,alerts,trace};
+}
+
+function drawWatchComparison(items,samples) {
+  const svg=element('watch-chart'), summary=element('watch-chart-summary');
+  svg.replaceChildren();
+  svg.hidden=items.length<2;
+  if(items.length<2){
+    summary.textContent='勾选至少两条已跟踪道路（最多四条）。';
+    return;
+  }
+  const metric=frame?.state?.units ? selectedSpeedUnit() : {label:'道路格/步',factor:1};
+  const data=items.map(item=>samples.map(({state})=>{
+    const vehicles=state.vehicles.filter(v=>!v.in_cross&&v.link_id===item.id);
+    return {step:state.step,speed:vehicles.length ? vehicles.reduce((sum,v)=>sum+
+      (state.units?v.speed_mps:v.speed),0)*metric.factor/vehicles.length : NaN};
+  }));
+  const valid=data.flat().filter(p=>Number.isFinite(p.speed));
+  svg.hidden=!valid.length;
+  if(!valid.length){summary.textContent='还没有可对比的车辆速度样本。';return;}
+  const lo=samples[0].state.step, hi=samples.at(-1).state.step;
+  const peak=Math.max(1,...valid.map(p=>p.speed)), tickStep=Math.ceil(peak/3);
+  const max=tickStep*3, w=Math.max(150,svg.clientWidth), left=31,right=w-10;
+  svg.setAttribute('viewBox',`0 0 ${w} 112`);
+  const xy=({step,speed})=>[lo===hi?(left+right)/2:left+(right-left)*(step-lo)/(hi-lo),80-62*speed/max];
+  const node=(tag,attrs,text)=>{
+    const o=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))o.setAttribute(k,v);
+    if(text!==undefined)o.textContent=text;
+    svg.append(o);
+  };
+  const label=(x,y,text,align='start')=>node('text',{x,y,'text-anchor':align,class:'chart-label'},text);
+  label(3,10,`速度（${metric.label}）`);
+  for(let i=0;i<=3;i++){
+    const y=80-i*62/3;
+    node('path',{d:`M${left} ${y}H${right}`,class:'chart-axis',opacity:i===0?1:.4});
+    label(left-4,y+3,i*tickStep,'end');
+  }
+  label(left,94,lo);
+  if(lo!==hi)label(right,94,hi,'end');
+  label((left+right)/2,108,'仿真步','middle');
+  data.forEach((series,i)=>{
+    let line='', linked=false;
+    for(const p of series){
+      if(!Number.isFinite(p.speed)){linked=false;continue;}
+      line+=`${linked?'L':'M'}${xy(p).join(' ')} `;linked=true;
+    }
+    node('path',{d:line,stroke:compareColors[i],class:'watch-line'});
+    for(const [index,p] of series.entries()) {
+      if(!Number.isFinite(p.speed) || (Number.isFinite(series[index-1]?.speed) && Number.isFinite(series[index+1]?.speed)))continue;
+      const [cx,cy]=xy(p);node('circle',{cx,cy,r:2,fill:compareColors[i]});
+    }
+  });
+  svg.setAttribute('aria-label',`${items.map(i=>i.title).join('、')}，第 ${lo} 至 ${hi} 步平均速度，单位 ${metric.label}`);
+  summary.textContent=`第 ${lo}–${hi} 步 · 同一速度刻度 · 空路段或无采样处不连线`;
+}
+
+function renderWatch() {
+  const token=frame ? `${frame.scenario}/${frame.run_id}` : undefined;
+  if(watchRun!==token){
+    watched.clear();watchRows.clear();watchRun=token;
+    element('watch-list').replaceChildren();
+  }
+  updateWatchButton();
+  const state=frame?.state, samples=trackSamples();
+  const hints=watched.size && state ? watchIncidents(samples,frame) : [];
+  const rows=[...watched.entries()].map(([key,item])=>{
+    const vehicle=item.kind==='vehicle' && state?.vehicles.find(v=>v.id===item.id);
+    const matches=hints.filter(({vehicle:v})=>item.kind==='vehicle' ? v.id===item.id : v.link_id===item.id);
+    return {key,item,vehicle,matches};
+  });
+  const count=rows.filter(r=>r.matches.length).length;
+  element('watch-open').textContent=`跟踪 ${watched.size}${count?` · 异常 ${count}`:''}`;
+  if(element('watch-panel').hidden)return;
+  element('watch-count').textContent=`${watched.size} 个 · ${count} 个观测提示`;
+  const networkTrace=traceLink('network');
+  element('watch-network-export').hidden=!networkTrace;
+  if(networkTrace)element('watch-network-export').href=networkTrace;
+  for(const view of ['alerts','all','compare'])element(`watch-${view}`).setAttribute('aria-pressed',String(view===watchMode));
+  const compared=rows.map(r=>r.item).filter(item=>item.kind==='link'&&item.compare);
+  for(const {key,item,vehicle,matches} of rows){
+    const row=watchRows.get(key) ?? makeWatchRow(key,item);
+    watchRows.set(key,row);
+    const departed = Boolean(state && item.kind==='vehicle' && !vehicle);
+    row.row.hidden = watchMode==='alerts' ? !matches.length && !departed : watchMode==='compare' && item.kind!=='link';
+    row.compare.hidden=watchMode!=='compare';
+    row.check.checked=item.compare;
+    row.check.disabled=!item.compare && compared.length>=compareColors.length;
+    row.label.textContent=item.compare?'●':'';
+    row.label.style.color=compareColors[compared.indexOf(item)] ?? '';
+    row.locate.disabled=!state || item.kind==='vehicle'&&!vehicle;
+    row.state.dataset.alert=String(matches.length>0);
+    const trace=traceLink(item.kind==='vehicle'?'vehicle':'road',item.id);
+    row.trace.hidden=!trace;
+    if(trace)row.trace.href=trace;
+    row.state.textContent=matches.length ? `${new Set(matches.map(m=>m.vehicle.lane_id)).size} 条车道有提示` :
+       !state ? '当前已停止' : departed ? '已离网' :
+       vehicle ? (vehicle.speed===0?'停车 · 未判为异常':'行驶中') : '无当前异常提示';
+    const lanes = new Map();
+    for(const match of matches){
+      const lane=match.vehicle.lane_id;
+      if(!lanes.has(lane) || match.reason==='downstream')lanes.set(lane,match);
+    }
+    const digest=JSON.stringify([...lanes].map(([lane,m])=>[lane,m.vehicle.link_id,m.reason,m.approach?.exit_link_id]));
+    if(row.alertKey!==digest){
+      row.alertKey=digest;
+      row.alerts.replaceChildren(...[...lanes].map(([lane,m])=>{
+        const button=document.createElement('button');
+        button.type='button';
+        button.textContent=`车道 ${lane} · ${m.reason==='downstream' ? '下游堵满' : '绿灯亮了仍未放行'}`;
+        button.title=m.reason==='downstream' ? `引擎确认：下游道路 ${m.approach.exit_link_id} 的对应出口车道入口格全部占用` :
+          `该车在入口末端连续绿灯静止至少 ${greenWatchSteps} 步，原因未确认`;
+        button.onclick=()=>locateObject({kind:item.kind,id:item.id,
+          laneFocus:{link_id:m.vehicle.link_id,lane_id:lane,reason:m.reason}});
+        return button;
+      }));
+    }
+  }
+  element('watch-hint').textContent=!rows.length ? '先选中车辆或道路，再点「加入跟踪」。' :
+    watchMode==='alerts' ? (count?'点具体车道定位。下游堵满需要引擎的出口占用证据。': '已跟踪对象暂无异常提示，仍可切到「全部」定位或导出。') :
+    watchMode==='compare' ? '勾选道路做同轴对比，不会改变主图的当前选中对象。' : '';
+  element('watch-comparison').hidden=watchMode!=='compare' || !compared.length;
+  if(watchMode==='compare' && compared.length)drawWatchComparison(compared,samples);
+}
+
+function setDrawer(which, open) {
+  if (which === 'map' && replayFrames) return;
+  element(`${which}-drawer`).hidden = !open;
+  element(`${which}-drawer-toggle`).setAttribute('aria-expanded', String(open));
+}
+
+function inspectObject(target) {
+  selection = target;
+  setDrawer('detail', Boolean(target) || detailsPinned);
+  renderSelection();
+  if (frame) { renderSignals(); renderControls(); }
+  drawMap();
+}
+
+function locateObject(target) {
+  inspectObject(target);
+  if (!target) return;
+  // A deliberate locate action may move the camera. Merely opening a drawer cannot.
+  requestAnimationFrame(() => {
+    if (selection !== target || !frame?.state) return;
+    const points = target.kind === 'vehicle' ? frame.state.vehicles.filter(v => v.id === target.id).map(v => [v.x,v.y]) :
+      target.kind === 'link' ? frame.geometry.links.find(link => link.id === target.id)?.points :
+      frame.geometry.junctions.filter(j => j.id === target.id).map(j => [j.x,j.y]);
+    if (!points?.length) {
+      element('map-edit-status').textContent = '该对象当前不在沙盘中。';
+      return;
+    }
+    const [x,y] = points[Math.floor((points.length - 1) / 2)];
+    const [endX,endY] = points[Math.ceil((points.length - 1) / 2)];
+    if (![x,y,endX,endY].every(Number.isFinite)) return;
+    drawMap();
+    if (!mapToScreen) return;
+    const [px,py] = mapToScreen((x+endX)/2,(y+endY)/2);
+    viewport.x += map.clientWidth / 2 - px;
+    viewport.y += map.clientHeight / 2 - py;
+    drawMap();
+    element('map-title').scrollIntoView({block:'nearest'});
+  });
+}
+element('selection-locate').onclick = () => locateObject(selection);
+
+function setupDrawers() {
+  for (const which of ['map','detail']) {
+    const toggle = element(`${which}-drawer-toggle`);
+    const close = element(`${which}-drawer-close`);
+    const drawer = element(`${which}-drawer`);
+    const dismiss = () => {
+      if (which === 'detail') {
+        detailsPinned = false;
+        element('detail-pin').setAttribute('aria-pressed','false');
+        element('detail-pin').textContent = '固定';
+        inspectObject(undefined);
+      } else setDrawer(which,false);
+      if (!toggle.closest('[hidden]')) toggle.focus();
+      else map.focus();
+    };
+    close.onclick = dismiss;
+    toggle.onclick = () => {
+      if (drawer.hidden) setDrawer(which,true);
+      else dismiss();
+    };
+    drawer.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); dismiss(); }
+    });
+  }
+  element('detail-pin').onclick = () => {
+    detailsPinned = !detailsPinned;
+    element('detail-pin').setAttribute('aria-pressed',String(detailsPinned));
+    element('detail-pin').textContent = detailsPinned ? '取消固定' : '固定';
+  };
+  if (!replayFrames) {
+    element('map-import-slot').append(element('import-panel'));
+    const showHash = () => {
+      if (['#import-panel','#berlin-import'].includes(location.hash)) {
+        setDrawer('map',true);
+        requestAnimationFrame(() => element(location.hash.slice(1))?.scrollIntoView({block:'nearest'}));
+      }
+    };
+    element('berlin-edit-link').addEventListener('click',()=>setDrawer('map',true));
+    window.addEventListener('hashchange',showHash);
+    showHash();
   }
 }
 
@@ -298,7 +1054,7 @@ function renderSelection() {
 function renderQueueHotspot(state) {
   const counts = new Map();
   for (const v of state?.vehicles ?? []) {
-    if (v.speed === 0 && !v.in_cross && v.remaining_cells >= 0 && v.remaining_cells < 60) {
+    if (isApproachStop(v)) {
       counts.set(v.link_id, (counts.get(v.link_id) ?? 0) + 1);
     }
   }
@@ -314,11 +1070,66 @@ function renderQueueHotspot(state) {
 
 element('queue-locate').onclick = () => {
   if (queueHotspot === undefined) return;
-  selection = {kind:'link', id:queueHotspot};
-  viewport = {zoom:1,x:0,y:0};
-  renderSelection();
-  drawMap();
-  element('map-title').scrollIntoView({block:'nearest'});
+  locateObject({kind:'link', id:queueHotspot});
+};
+
+function renderEvents() {
+  const toggle = element('events-toggle');
+  const expanded = toggle.getAttribute('aria-expanded') === 'true';
+  const live = frame?.events ?? [];
+  const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
+  const keys = new Set(['load','load_job','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_resume','policy_phase',
+    'demand','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
+  const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
+  const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
+  if (key === eventRenderKey) return;
+  eventRenderKey = key;
+  element('event-empty').hidden = rows.length > 0;
+  element('events').replaceChildren(...rows.map(event => {
+    const row = document.createElement('li');
+    const receipt = event.receipt ?? {};
+    const step = event.step == null ? '' : ` · 第 ${event.step} 步`;
+    let action = actionLabels[event.action] ?? event.action;
+    let target;
+    if (event.action === 'move_vehicle' && receipt.vehicle_id != null) {
+      target = {kind:'vehicle', id:receipt.vehicle_id};
+      action = `车辆 ${receipt.vehicle_id} 已移至道路 ${receipt.link_id}`;
+    } else if (receipt.cross_id != null) {
+      target = {kind:'junction', id:receipt.cross_id};
+      action += ` · 路口 ${receipt.cross_id}`;
+    } else if (receipt.link_id != null) {
+      target = {kind:'link', id:receipt.link_id};
+      action += ` · 道路 ${receipt.link_id}`;
+    }
+    row.classList.toggle('event-warning', event.action === 'error');
+    const caption = `${action}${step}${event.message ? ' · ' + event.message : ''}`;
+    if (target && frame?.state && event.run_id != null && event.run_id === frame.run_id) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = caption;
+      button.onclick = () => locateObject(target);
+      row.append(button);
+    } else row.textContent = caption;
+    return row;
+  }));
+}
+
+element('events-toggle').onclick = async event => {
+  const toggle = event.currentTarget;
+  const open = toggle.getAttribute('aria-expanded') !== 'true';
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.textContent = open ? '收起记录' : '展开记录';
+  toggle.closest('.event-panel').classList.toggle('is-expanded',open);
+  renderEvents();
+  if (!open || replayFrames || eventHistoryRequest) return;
+  eventHistoryRequest = true;
+  try {
+    const history = await readResponse(await fetch('/api/events?after=0', {signal:AbortSignal.timeout(5000)}));
+    eventHistory = history.events;
+    renderEvents();
+  } catch {
+    // The recent records already present in the snapshot remain visible.
+  } finally { eventHistoryRequest = false; }
 };
 
 function render() {
@@ -352,8 +1163,16 @@ function render() {
   }
   element('tick').textContent = state?.step ?? '—';
   element('active').textContent = state?.active_vehicles ?? '—';
+  element('status-step').textContent = element('tick').textContent;
+  element('status-active').textContent = element('active').textContent;
   element('stationary').textContent = state ? metrics.stationary : '—';
-  element('speed').textContent = state?.active_vehicles ? metrics.mean_speed.toFixed(1) : '—';
+  const speedDisplay = selectedSpeedUnit();
+  const hasRoadOnly = state?.vehicles?.length > 0 && state.vehicles.every(v=>!v.in_cross);
+  element('speed-label').textContent = state?.units ? `平均速度（${speedDisplay.label}）` :
+    hasRoadOnly ? '平均速度（道路格/步）' : '平均速度';
+  element('speed').textContent = state?.units
+    ? Number.isFinite(metrics.mean_speed_mps) ? (metrics.mean_speed_mps*speedDisplay.factor).toFixed(1) : '—'
+    : hasRoadOnly ? metrics.mean_speed.toFixed(1) : '—';
   element('queue').textContent = state ? metrics.approach_queue : '—';
   element('generated').textContent = state ? metrics.generated ?? state.generated_vehicles ?? '—' : '—';
   element('exited').textContent = state ? metrics.exited : '—';
@@ -368,16 +1187,8 @@ function render() {
   renderDemand();
   renderControls();
   renderQueueHotspot(state);
-  element('event-empty').hidden = events.length > 0;
-  element('events').replaceChildren(...events.slice().reverse().map(event => {
-    const row = document.createElement('li');
-    const step = event.step == null ? '' : ` · 第 ${event.step} 步`;
-    const receipt = event.action === 'move_vehicle' && event.receipt
-      ? ` · 车辆 ${event.receipt.vehicle_id} → 道路 ${event.receipt.link_id}，车道 ${event.receipt.lane_id}`
-      : event.receipt?.command_id != null ? ` · 指令 ${event.receipt.command_id} 已接受` : '';
-    row.textContent = `${actionLabels[event.action] ?? event.action}${step}${receipt}${event.message ? ` · ${event.message}` : ''}`;
-    return row;
-  }));
+  renderEvents();
+  renderWatch();
   renderSelection();
   drawMap();
   drawTrend();
@@ -511,8 +1322,17 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   const {length, width} = vehicleDimensions(lanePixels);
   const stopped = vehicle.speed === 0;
   ctx.save();
+  // Road markings can leave a dash pattern on the shared canvas context.
+  ctx.setLineDash([]);
   ctx.translate(...center);
   if (preview) ctx.globalAlpha = .75;
+  if (selected) {
+    ctx.beginPath();
+    ctx.arc(0,0,Math.max(8,length*.65),0,2*Math.PI);
+    ctx.strokeStyle='#79d4ff';
+    ctx.lineWidth=2;
+    ctx.stroke();
+  }
   ctx.rotate(pose?.heading ?? 0);
   if (image?.complete && image.naturalWidth && length >= 7) {
     ctx.drawImage(image, -length / 2, -width / 2, length, width);
@@ -548,12 +1368,106 @@ function signalBar(point, endpoint, previous, lanePixels) {
   return [[x - uy * span, y + ux * span], [x + uy * span, y - ux * span]];
 }
 
+function drawCoordinateGrid(width,height,scale,ySign) {
+  const factor = frame.state.units?.meters_per_coordinate ?? 1;
+  const unit = frame.state.units ? 'm' : '坐标单位';
+  const requested = Number(element('map-grid-spacing').value);
+  if (!(requested>0 && scale>0 && factor>0)) return;
+  const gap = requested * Math.max(1,Math.ceil(29*factor/(scale*requested)));
+  const [x0,y0] = mapProjection(0,0).map(v=>v*factor);
+  const [x1,y1] = mapProjection(width,height).map(v=>v*factor);
+  const paint = (px,py,value,isX) => {
+    ctx.beginPath();
+    if (isX) { ctx.moveTo(px,0); ctx.lineTo(px,height); }
+    else { ctx.moveTo(0,py); ctx.lineTo(width,py); }
+    ctx.lineWidth = value===0 ? 1.5 : 1;
+    ctx.strokeStyle = value===0 ? 'rgba(134,221,255,.67)' : 'rgba(119,198,247,.32)';
+    ctx.stroke();
+    const label = String(value);
+    if ((isX && px>30 && px+ctx.measureText(label).width+4<width) || (!isX && py>=24 && py<height-24)) {
+      const x=isX?px+3:4, y=isX?13:py-3;
+      ctx.strokeStyle='#112434'; ctx.lineWidth=3;
+      ctx.strokeText(label,x,y);
+      ctx.fillText(label,x,y);
+    }
+  };
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font='11px "Segoe UI", sans-serif';
+  ctx.fillStyle='#d2efff';
+  const lead = start => Math.ceil(start/gap)*gap;
+  for(let x=lead(x0);x<=x1;x+=gap)paint(mapToScreen(x/factor,0)[0],0,x,true);
+  for(let y=lead(Math.min(y0,y1));y<=Math.max(y0,y1);y+=gap)paint(0,mapToScreen(0,y/factor)[1],y,false);
+  ctx.restore();
+  const note = element('map-grid-note');
+  note.hidden = false;
+  const label = `局部网格 · ${gap} ${unit} · X 向右、Y 向${ySign===1?'下':'上'}` +
+    (gap!==requested?`（缩小视图：设定间距 ${requested} ${unit}）`:'');
+  if(note.textContent!==label)note.textContent=label;
+}
+
+function drawWatchBadges(roads,at,width,height) {
+  if (!watched.size) return;
+  const vehicles = new Map(frame.state.vehicles.map(v=>[v.id,v]));
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font='bold 10px "Segoe UI", sans-serif';
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  const occupied=[];
+  for(const item of watched.values()){
+    const vehicle = item.kind==='vehicle' && vehicles.get(item.id);
+    const road = item.kind==='link' && roads.get(item.id);
+    const anchor = vehicle && Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ? at(vehicle.x,vehicle.y) :
+      road ? [
+        (road.line[0][0]+road.line.at(-1)[0]+road.edge[0][0]+road.edge.at(-1)[0])/4,
+        (road.line[0][1]+road.line.at(-1)[1]+road.edge[0][1]+road.edge.at(-1)[1])/4
+      ] : null;
+    if (!anchor) continue;
+    const [px,py]=anchor,x=px+9,y=py-10;
+    if(x<9 || y<9 || x>=width-9 || y>=height-9 ||
+      occupied.some(([ax,ay])=>Math.hypot(ax-x,ay-y)<16)) continue;
+    occupied.push([x,y]);
+    const text=String(item.number),half=Math.max(8,ctx.measureText(text).width/2+3);
+    ctx.beginPath();
+    ctx.roundRect(x-half,y-7,half*2,14,4);
+    ctx.fillStyle='#18394f'; ctx.fill();
+    ctx.strokeStyle='#78c9f1'; ctx.lineWidth=1; ctx.stroke();
+    ctx.fillStyle='#edfbff'; ctx.fillText(text,x,y);
+  }
+  ctx.restore();
+}
+
+function syncCoordinateGrid() {
+  const enabled = Boolean(frame?.state);
+  const toggle = element('map-grid-toggle'), spacing = element('map-grid-spacing');
+  toggle.disabled = !enabled;
+  spacing.disabled = !enabled || !gridVisible;
+  const unit = frame?.state?.units ? ' m' : ' 单位';
+  if (spacing.dataset.unit !== unit) {
+    spacing.dataset.unit = unit;
+    for (const option of spacing.options) option.textContent=option.value+unit;
+  }
+}
+element('map-grid-toggle').onclick = () => {
+  gridVisible=!gridVisible;
+  element('map-grid-toggle').setAttribute('aria-pressed',String(gridVisible));
+  syncCoordinateGrid();
+  drawMap();
+};
+element('map-grid-spacing').onchange = drawMap;
+
 function drawMap() {
+  syncCoordinateGrid();
   const {width, height} = prepareCanvas(map, ctx);
   hitTargets = [];
   mapProjection = undefined;
-  for (let x = 20; x < width; x += 24) {
-    for (let y = 20; y < height; y += 24) circle(x, y, .8, '#2a4053');
+  mapToScreen = undefined;
+  element('map-grid-note').hidden = true;
+  if (!gridVisible) {
+    for (let x = 20; x < width; x += 24) {
+      for (let y = 20; y < height; y += 24) circle(x, y, .8, '#2a4053');
+    }
   }
   const geometry = frame?.geometry;
   if (!frame?.state || !geometry?.links.length) return;
@@ -570,13 +1484,19 @@ function drawMap() {
       maxY = Math.max(maxY, y);
     }
   }
-  const scale = viewport.zoom * Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
-                                         Math.max(1, height - 52) / (maxY - minY + 2 * margin));
+  if (!width || !height) return;
+  mapFitScale ??= Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
+                           Math.max(1, height - 52) / (maxY - minY + 2 * margin));
+  const scale = viewport.zoom * mapFitScale;
   const lanePixels = scale * laneWidth;
+  const zoomIndicator = element('zoom-level');
+  zoomIndicator.textContent = `${Math.round(viewport.zoom * 100)}%`;
+  zoomIndicator.title = `相对全图视角 · 每车道约 ${lanePixels.toFixed(1)} 屏幕像素`;
   const ySign = frame.berlin_trial ? 1 : -1;
   const stripeSign = -ySign;
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
+  mapToScreen = at;
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
@@ -615,10 +1535,10 @@ function drawMap() {
       radius: Math.max(5, ...((edges ?? []).map(p => Math.hypot(p[0] - center[0], p[1] - center[1]))))});
   }
   for (const {link, line, edge} of roads.values()) {
-    fillPolygon([...line, ...edge.slice().reverse()], '#344453');
     const active = selected('link', link.id);
-    stroke(line, active ? 1.6 : .75, active ? '#6bc4ff' : '#9eabac');
-    stroke(edge, active ? 1.6 : .75, active ? '#6bc4ff' : '#788d9e');
+    fillPolygon([...line, ...edge.slice().reverse()], active ? '#215e80' : '#344453');
+    stroke(line, active ? 2.6 : .75, active ? '#79d4ff' : '#9eabac');
+    stroke(edge, active ? 2.6 : .75, active ? '#79d4ff' : '#788d9e');
     if (lanePixels >= 2.5) {
       for (let lane = 1; lane < link.lanes; lane++) {
         stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, '#8496a6', [lanePixels * 1.6, lanePixels * 1.3]);
@@ -628,6 +1548,15 @@ function drawMap() {
       radius: link.lanes * lanePixels / 2});
   }
 
+  if (gridVisible) drawCoordinateGrid(width,height,scale,ySign);
+  const laneFocus=selection?.laneFocus, road=laneFocus && roads.get(laneFocus.link_id);
+  if (road && laneFocus.lane_id >= 0 && laneFocus.lane_id < road.link.lanes) {
+    const near=roadStripe(road.line,stripeSign*laneFocus.lane_id*lanePixels);
+    const far=roadStripe(road.line,stripeSign*(laneFocus.lane_id+1)*lanePixels);
+    fillPolygon([...near,...far.slice().reverse()],'rgba(255,191,99,.24)');
+    stroke(near,2,'#ffc071');
+    stroke(far,2,'#ffc071');
+  }
   for (const vehicle of frame.state.vehicles) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
     const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
@@ -647,6 +1576,7 @@ function drawMap() {
     stroke(bar, thickness + 1, '#152731');
     stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
   }
+  drawWatchBadges(roads,at,width,height);
 }
 
 function segmentDistance(x, y, a, b) {
@@ -659,11 +1589,10 @@ function segmentDistance(x, y, a, b) {
 map.addEventListener('click', event => {
   if (suppressClick) return;
   const x = event.offsetX, y = event.offsetY;
-  selection = hitTargets.findLast(target => target.center ?
+  const target = hitTargets.findLast(target => target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
     target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
-  renderSelection();
-  drawMap();
+  inspectObject(target);
 });
 function pointOnMap(event) {
   const bounds = map.getBoundingClientRect();
@@ -714,8 +1643,7 @@ map.addEventListener('pointerup', async event => {
   drag = undefined;
   if (!vehicle || !preview || !mapProjection) return;
   const [x, y] = mapProjection(...pointOnMap(event));
-  selection = vehicle;
-  drawMap();
+  inspectObject(vehicle);
   const snapshot = boundary ?? await paused;
   const status = element('map-edit-status');
   if (!snapshot || snapshot.scenario !== scenario) {
@@ -741,7 +1669,12 @@ for (const event of ['pointercancel', 'lostpointercapture']) {
 }
 function zoomMap(multiplier, x = map.clientWidth / 2, y = map.clientHeight / 2) {
   if (!frame?.state || drag) return;
-  const zoom = Math.min(12, Math.max(.5, viewport.zoom * multiplier));
+  if (!mapFitScale) drawMap();
+  if (!mapFitScale) return;
+  const laneWidth = frame.geometry.lane_width ?? 10;
+  const maxZoom = Math.max(12, 40 / (mapFitScale * laneWidth));
+  const zoom = Math.min(maxZoom, Math.max(.35, viewport.zoom * multiplier));
+  if (zoom === viewport.zoom) return;
   const ratio = zoom / viewport.zoom;
   const dx = x - map.clientWidth / 2;
   const dy = y - map.clientHeight / 2;
@@ -759,7 +1692,13 @@ element('zoom-out').onclick = () => zoomMap(1 / 1.75);
 
 new ResizeObserver(drawMap).observe(map);
 new ResizeObserver(drawTrend).observe(trend);
-element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; drawMap(); };
+new ResizeObserver(renderObjectSpeedPlot).observe(element('selection-speed-plot'));
+new ResizeObserver(()=>{
+  if (!element('watch-panel').hidden && watchMode==='compare' && !element('watch-comparison').hidden) {
+    drawWatchComparison([...watched.values()].filter(item=>item.kind==='link'&&item.compare),trackSamples());
+  }
+}).observe(element('watch-chart'));
+element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
 element('load').onclick = () => {
   const seedInput = element('seed');
   if (!seedInput.reportValidity()) return;
@@ -791,25 +1730,62 @@ async function apiPost(path, data, timeout = 30000) {
 
 function setupObservationExport() {
   const kind = element('observation-kind');
-  kind.onchange = () => { element('observation-id-row').hidden = kind.value === 'metrics'; };
-  element('observation-form').onsubmit = event => {
+  const range = element('observation-limit-steps');
+  const start = element('observation-from'), end = element('observation-to'), id = element('observation-id');
+  const message = element('observation-feedback');
+  const note = text => {message.textContent=text;message.hidden=!text;};
+  const help = {
+    metrics:'查看每个记录步的在网车辆、停车和流量等总体指标。',
+    vehicles:'查看各记录步的车辆位置、车道和速度，可指定车辆 UID。',
+    signals:'查看各记录步的控制器相位和信号状态，可指定路口 ID。',
+  };
+  kind.onchange = () => {
+    id.disabled = element('observation-id-row').hidden = kind.value === 'metrics';
+    id.value='';
+    element('observation-id-label').textContent = kind.value === 'vehicles' ? '车辆 UID（选填）' : '路口 ID（选填）';
+    element('observation-kind-help').textContent=help[kind.value];
+    note('');
+  };
+  range.onchange = () => {
+    start.disabled = end.disabled = element('observation-step-range').hidden = !range.checked;
+    note('');
+  };
+  element('observation-form').onsubmit = async event => {
     event.preventDefault();
-    const start = element('observation-from');
-    const end = element('observation-to');
-    const id = element('observation-id');
-    if (start.value !== '' && end.value !== '' && end.valueAsNumber < start.valueAsNumber) {
-      feedback('结束步必须大于或等于起始步。');
+    if (observationDownloading) return;
+    if (range.checked && start.value !== '' && end.value !== '' && end.valueAsNumber < start.valueAsNumber) {
+      note('结束步必须大于或等于起始步。');
+      end.focus();
       return;
     }
-    feedback('');
     const params = new URLSearchParams({kind: kind.value});
-    if (start.value !== '') params.set('from_step', start.value);
-    if (end.value !== '') params.set('to_step', end.value);
-    if (kind.value !== 'metrics' && id.value !== '') params.set('id', id.value);
-    const link = document.createElement('a');
-    link.href = '/api/observations.csv?' + params.toString();
-    link.download = `traffic-${kind.value}.csv`;
-    link.click();
+    if (range.checked && start.value !== '') params.set('from_step', start.value);
+    if (range.checked && end.value !== '') params.set('to_step', end.value);
+    if (!id.disabled && id.value !== '') params.set('id', id.value);
+    observationDownloading=true;
+    renderControls();
+    note('正在准备 CSV…');
+    try {
+      const response = await fetch('/api/observations.csv?' + params.toString(),{signal:AbortSignal.timeout(20000)});
+      if (!response.ok) await readResponse(response);
+      const csv = await response.text();
+      if (!csv.trimEnd().includes('\n')) {
+        note('没有匹配的记录。请扩大仿真步范围，或检查对象编号。');
+        return;
+      }
+      const blob = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+      const link = document.createElement('a');
+      link.href = blob;
+      link.download = `traffic-${params.get('kind')}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(blob),1000);
+      note('');
+    } catch (error) {
+      note('导出失败：' + error.message);
+    } finally {
+      observationDownloading=false;
+      renderControls();
+    }
   };
 }
 
@@ -1175,7 +2151,7 @@ function setupExperimentAgent() {
         draft: validatedDraft, variant_id: variant.value, seed: Number(seed.value), confirmed: true,
       });
       online = true;
-      selection = undefined;
+      inspectObject(undefined);
       acceptFrame(result);
       confirm.checked = false;
       message.textContent = '实验已载入。可在沙盘中运行或单步推进。';
@@ -1198,8 +2174,50 @@ function setupExperimentAgent() {
     .catch(() => { element('agent-status').textContent = '模型设置暂不可用'; });
 }
 
+setupDrawers();
+
+function setupLiveReplay() {
+  const opener = element('open-replay');
+  const viewer = element('replay-viewer');
+  const replayDocument = element('replay-document');
+  const close = () => { if (viewer.open) viewer.close(); };
+  opener.addEventListener('click', event => {
+    if (opener.getAttribute('aria-disabled') === 'true') {
+      event.preventDefault();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !viewer.showModal) return;
+    event.preventDefault();
+    if (viewer.open) return;
+    viewer.showModal();
+    const url = new URL(opener.href);
+    url.searchParams.set('embedded', '1');
+    replayDocument.src = url.href;
+  });
+  element('replay-exit').addEventListener('click', close);
+  viewer.addEventListener('close', () => {
+    replayDocument.removeAttribute('src');
+    if (opener.getAttribute('aria-disabled') !== 'true') opener.focus({preventScroll:true});
+  });
+  window.addEventListener('message', event => {
+    if (event.origin === location.origin && event.source === replayDocument.contentWindow &&
+        event.data === 'simengpi:exit-replay') close();
+  });
+}
+
 if (replayFrames) {
+  if (['http:', 'https:'].includes(location.protocol) && location.pathname === '/api/replay.html') {
+    const embedded = window.parent !== window && new URLSearchParams(location.search).get('embedded') === '1';
+    element('replay-return-direct').hidden = embedded;
+    if (embedded) document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        window.parent.postMessage('simengpi:exit-replay', location.origin);
+      }
+    });
+  }
   element('live-controls').hidden = true;
+  element('vehicle-help').hidden = true;
   element('demand-panel').hidden = true;
   element('experiment-panel').hidden = true;
   element('import-panel').hidden = true;
@@ -1244,6 +2262,7 @@ if (replayFrames) {
   };
   show();
 } else {
+  setupLiveReplay();
   setupExperimentAgent();
   setupRoadnetImport();
   setupOsmImport();

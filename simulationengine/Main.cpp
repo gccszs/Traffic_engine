@@ -185,6 +185,9 @@ std::string HandleOpe(std::string msg, std::string addition)
             boost::json::array actions;
             for (int action : c->Get_External_Phase_Actions(simu_time)) actions.push_back(action);
             item["actions"] = std::move(actions);
+            boost::json::array configurable;
+            for (int action : c->Get_External_Phase_Actions(simu_time, true)) configurable.push_back(action);
+            item["configurable_phases"] = std::move(configurable);
             boost::json::array phases;
             for (int j = 0; j < MAX_PHASE_NUMBER; ++j) {
                 auto* phase = c->Get_Phase(j);
@@ -192,6 +195,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 boost::json::object light;
                 light["id"] = phase->Get_Phase_ID();
                 light["color"] = std::string(1, phase->Get_Current_Color());
+                light["direction"] = phase->Direction;
                 boost::json::array approaches;
                 for (int link_id : phase->Connect_Link_Array) {
                     if (link_id < 0 || link_id >= G_Link_Number || !Link_Array[link_id]) continue;
@@ -204,8 +208,34 @@ std::string HandleOpe(std::string msg, std::string addition)
                         approach["link_id"] = link_id;
                         approach["lane_id"] = lane_id;
                         const auto* link = Link_Array[link_id];
-                        approach["exit_link_id"] = phase->Direction == 0 ? link->Next_Left_Link :
+                        const int exit_link = phase->Direction == 0 ? link->Next_Left_Link :
                             (phase->Direction == 1 ? link->Next_Straight_Link : link->Next_Right_Link);
+                        approach["exit_link_id"] = exit_link;
+                        boost::json::array exits;
+                        bool all_occupied = true, complete = true;
+                        if (exit_link >= 0 && exit_link < G_Link_Number && Link_Array[exit_link]) {
+                            for (int k = 0; k < MAX_CROSS_LANE_NUMBER; ++k) {
+                                const auto* connection = Cross_Lane_Array[i][k];
+                                if (!connection || connection->Start_Link_ID != link_id ||
+                                    connection->Start_Lane_ID != lane_id || connection->End_Link_ID != exit_link)
+                                    continue;
+                                const int out = connection->End_Lane_ID;
+                                const auto* downstream = out >= 0 && out < Link_Array[exit_link]->Lane_Number ?
+                                    Lane_Array[exit_link][out] : nullptr;
+                                if (!downstream || downstream->Cell_Number <= 0 || !downstream->Lane_Cell[0]) {
+                                    complete = false;
+                                    continue;
+                                }
+                                const bool occupied = downstream->Lane_Cell[0]->IsVehInCell();
+                                all_occupied = all_occupied && occupied;
+                                exits.push_back(boost::json::object{
+                                    {"lane_id", out}, {"entry_occupied", occupied}});
+                            }
+                        }
+                        if (complete && !exits.empty()) {
+                            approach["downstream_entry_blocked"] = all_occupied;
+                            approach["exit_lanes"] = std::move(exits);
+                        }
                         approach["x"] = cell->Cell_Center->x;
                         approach["y"] = cell->Cell_Center->y;
                         approaches.push_back(std::move(approach));
@@ -256,6 +286,16 @@ std::string HandleOpe(std::string msg, std::string addition)
         state["at_step_boundary"] = g_at_step_boundary;
         state["moving_model"] = std::string(1, Car_Moving_Model_Type);
         state["following_model"] = std::string(1, Car_Following_Model_Type);
+        // The F model integrates at one simulated second per step. Road and
+        // junction speeds count different cells, so they need separate scales.
+        const bool calibrated = Car_Moving_Model_Type == 'F' && Meter_Per_Cell > 0 && Pixel_Per_Cell > 0;
+        const double meters_per_coordinate = calibrated ? double(Meter_Per_Cell) / Pixel_Per_Cell : 0.0;
+        const double cross_cell_m = CELL_LENGTH_IN_CROSS * meters_per_coordinate;
+        if (calibrated) {
+            state["units"] = boost::json::object{{"step_seconds", 1.0},
+                {"road_cell_m", Meter_Per_Cell}, {"cross_cell_m", cross_cell_m},
+                {"meters_per_coordinate", meters_per_coordinate}};
+        }
         state["pending_commands"] = g_pending_models.size() + g_pending_signals.size();
         boost::json::array vehicles;
         int64_t active = 0;
@@ -267,6 +307,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             boost::json::object item;
             item["id"] = info.veh_id;
             item["speed"] = v->Cur_Spd;
+            if (calibrated) item["speed_mps"] = v->Cur_Spd * (v->is_in_cross ? cross_cell_m : Meter_Per_Cell);
             item["in_cross"] = v->is_in_cross;
             item["link_id"] = v->Link_Loc;
             item["destination_link_id"] = v->End_Link_ID;

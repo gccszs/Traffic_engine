@@ -10,10 +10,18 @@
 <body>
   <header class="masthead">
     <div class="brand"><span class="product">SimEngPI</span><h1>交通仿真沙盘</h1></div>
-    <span id="status" role="status">正在连接引擎</span>
+    <div class="status-strip" aria-label="运行状态">
+      <span>步 <strong id="status-step">—</strong></span>
+      <span>在网 <strong id="status-active">—</strong></span>
+      <span title="拥堵判定尚未启用">异常路段 <strong>—</strong></span>
+      <span id="recording-status">未录制</span>
+      <label class="units-control">速度单位<select id="speed-unit"><option value="kmh">km/h</option><option value="mph">mph</option><option value="mps">m/s</option></select></label>
+      <span id="status" role="status">正在连接引擎</span>
+    </div>
   </header>
   <main>
     <section id="live-controls" class="toolbar panel" aria-label="仿真控制">
+      <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false">地图</button>
       <label>场景<select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
       <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
       <button id="load">载入场景</button>
@@ -24,23 +32,52 @@
       <label>播放速率<select id="rate"><option value="1">1 步/秒</option><option value="2">2 步/秒</option><option value="4">4 步/秒</option><option value="8">8 步/秒</option></select></label>
       <label>跟驰模型<select id="model"><option value="G">Gipps</option><option value="D">IDM</option><option value="I">IDM（旧版变体）</option></select></label>
       <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
-      <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
-      <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">导出观测数据</a>
-      <a class="button-link" href="#experiment-panel">实验方案</a>
-      <a class="button-link" href="#import-panel">导入路网</a>
-    </section>
-    <section id="replay-controls" class="toolbar panel" aria-label="回放控制" hidden>
-      <button id="replay-play" class="primary">播放</button>
-      <label class="timeline">仿真步<input id="timeline" type="range" min="0" value="0"></label>
+      <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
+      <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>
     </section>
     <p id="feedback" role="alert" hidden></p>
-    <section class="panel dashboard" aria-labelledby="dashboard-title">
+    <div class="workspace">
+      <aside id="map-drawer" class="panel work-drawer" aria-labelledby="map-drawer-title" hidden>
+        <div class="drawer-head"><h2 id="map-drawer-title">地图与导出</h2><button id="map-drawer-close" type="button">收起</button></div>
+        <div class="drawer-content">
+          <section class="drawer-export" aria-labelledby="drawer-export-title">
+            <h3 id="drawer-export-title">导出本次仿真</h3>
+            <p class="muted">回放用来重看过程，CSV 用来对照或分析已记录的数据。</p>
+            <div class="drawer-actions">
+              <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
+              <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">下载总体指标 CSV</a>
+            </div>
+            <details id="observation-panel">
+              <summary>自定义 CSV 导出</summary>
+              <form id="observation-form">
+                <p class="muted">只筛选下载内容，不影响地图、仿真或录制。</p>
+                <label>要导出的数据<select id="observation-kind" aria-describedby="observation-kind-help"><option value="metrics">总体指标</option><option value="vehicles">车辆状态</option><option value="signals">路口信号</option></select></label>
+                <p id="observation-kind-help" class="muted">查看每个记录步的在网车辆、停车和流量等总体指标。</p>
+                <label class="observation-option"><input id="observation-limit-steps" type="checkbox">只导出指定仿真步</label>
+                <div id="observation-step-range" class="observation-steps" hidden>
+                  <label>起始步<input id="observation-from" type="number" min="0" step="1" placeholder="最早一步" disabled></label>
+                  <label>结束步<input id="observation-to" type="number" min="0" step="1" placeholder="最新一步" disabled></label>
+                </div>
+                <label id="observation-id-row" hidden><span id="observation-id-label">对象 ID（选填）</span><input id="observation-id" type="number" min="0" step="1" placeholder="留空导出全部" disabled></label>
+                <button type="submit">下载筛选后的 CSV</button>
+                <p id="observation-feedback" role="status" hidden></p>
+              </form>
+            </details>
+          </section>
+          <a class="button-link" href="#experiment-panel">实验方案</a>
+          <div id="map-import-slot"></div>
+        </div>
+      </aside>
+      <div class="workspace-monitor">
+      <details id="metrics-panel" class="panel dashboard">
+        <summary>完整指标与趋势</summary>
+        <h2 id="dashboard-title" class="visually-hidden">仿真指标</h2>
       <h2 id="dashboard-title">仿真指标</h2>
         <dl class="metrics">
           <div><dt>仿真步</dt><dd id="tick">—</dd></div>
           <div><dt>在网车辆</dt><dd id="active">—</dd></div>
           <div><dt>静止车辆</dt><dd id="stationary">—</dd></div>
-          <div><dt>平均速度（引擎单位）</dt><dd id="speed">—</dd></div>
+          <div><dt id="speed-label">平均速度</dt><dd id="speed">—</dd></div>
           <div><dt>路段末端静止车辆</dt><dd id="queue">—</dd></div>
           <div><dt>累计生成车辆</dt><dd id="generated">—</dd></div>
           <div><dt>累计离网车辆</dt><dd id="exited">—</dd></div>
@@ -48,22 +85,7 @@
           <div><dt>累计停车延误（辆·步）</dt><dd id="delay">—</dd></div>
           <div><dt>车辆守恒差</dt><dd id="conservation">—</dd></div>
         </dl>
-    </section>
-    <div class="workspace">
-      <div class="workspace-monitor">
-      <section class="panel map-panel" aria-labelledby="map-title">
-        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button></div></div>
-        <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span> <a id="berlin-edit-link" href="#berlin-import">查看或修改试跑规则</a></p>
-        <details id="junction-repair-note" class="junction-repair-note" hidden>
-          <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
-        </details>
-        <div class="map"><canvas id="map" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
-          <p id="map-edit-status" class="map-edit-status" role="status"></p>
-          <p id="map-message" hidden>载入场景后开始仿真</p>
-        </div>
-      </section>
-      <div class="workspace-observations">
-        <section class="panel trend-panel" aria-labelledby="trend-title">
+        <section class="trend-panel" aria-labelledby="trend-title">
           <div class="panel-head"><h2 id="trend-title">运行观测</h2><div class="legend"><i></i>在网 <i></i>静止</div></div>
           <div class="queue-observation">
             <span>排队最多的路段</span><strong id="queue-hotspot">未载入场景</strong>
@@ -72,31 +94,106 @@
           <div class="trend"><canvas id="trend" role="img" aria-label="最近观测帧的在网和静止车辆数量"></canvas><p id="trend-empty">载入场景后显示观测数据</p></div>
           <p id="trend-range"></p>
         </section>
+      </details>
+      <section class="panel map-panel" aria-labelledby="map-title">
+        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+          <div class="map-grid-tools">
+            <button id="map-grid-toggle" type="button" aria-pressed="false">坐标网格</button>
+            <label><span class="visually-hidden">网格间距</span><select id="map-grid-spacing" disabled>
+              <option value="5">5</option><option value="10">10</option><option value="20" selected>20</option>
+              <option value="50">50</option><option value="100">100</option><option value="200">200</option>
+            </select></label>
+          </div>
+        </div></div>
+        <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span> <a id="berlin-edit-link" href="#berlin-import">查看或修改试跑规则</a></p>
+        <details id="junction-repair-note" class="junction-repair-note" hidden>
+          <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
+        </details>
+        <div class="map"><canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
+          <div class="map-corner-notes">
+            <div id="map-selection-note" class="map-selection-note" aria-label="地图选中对象" hidden>
+              <strong id="map-selection-name"></strong>
+              <span id="map-selection-meta"></span>
+            </div>
+            <p id="map-grid-note" class="map-grid-note" hidden></p>
+          </div>
+          <p id="map-edit-status" class="map-edit-status" role="status"></p>
+          <p id="map-message" hidden>载入场景后开始仿真</p>
+        </div>
+      </section>
+        <section id="replay-controls" class="toolbar panel" aria-label="回放控制" hidden>
+          <button id="replay-play" class="primary" type="button">播放</button>
+          <label class="timeline">回放时间轴<input id="timeline" type="range" min="0" value="0"></label>
+        </section>
         <section class="panel detail event-panel" aria-labelledby="event-title">
-          <h2 id="event-title">控制记录</h2>
+          <div class="event-head"><h2 id="event-title">控制记录</h2><div class="watch-actions">
+            <button id="events-toggle" type="button" aria-expanded="false" aria-controls="events">展开记录</button>
+            <button id="watch-open" type="button" aria-controls="watch-panel" aria-expanded="false">跟踪 0</button>
+          </div></div>
           <p id="event-empty">运行、暂停或调整参数后，操作会记录在这里。</p>
           <ol id="events" aria-label="最近控制操作"></ol>
         </section>
+        <section id="watch-panel" class="panel watch-panel" aria-labelledby="watch-title" hidden>
+          <div class="event-head">
+            <h2 id="watch-title">对象跟踪 <small id="watch-count"></small></h2>
+            <div class="watch-actions">
+              <button id="watch-alerts" type="button" aria-pressed="true">异常</button>
+              <button id="watch-all" type="button" aria-pressed="false">全部</button>
+              <button id="watch-compare" type="button" aria-pressed="false">道路对比</button>
+              <button id="watch-close" type="button">收起</button>
+            </div>
+          </div>
+          <div class="watch-body">
+            <p id="watch-hint"></p>
+            <a id="watch-network-export" class="button-link" hidden>导出本轮路网统计 CSV</a>
+            <ul id="watch-list" aria-label="关注对象"></ul>
+            <figure id="watch-comparison" hidden>
+              <figcaption>路段平均速度 · 同一仿真时间轴</figcaption>
+              <svg id="watch-chart" role="img" aria-label="道路速度对比"></svg>
+              <p id="watch-chart-summary"></p>
+            </figure>
+          </div>
+        </section>
       </div>
-      </div>
-      <aside aria-label="对象和仿真控制">
-        <section class="panel detail"><h2>对象详情</h2><p id="selection">点击地图上的车辆、道路或路口。</p><p class="muted" id="vehicle-drag-hint">路口内外的车辆都可拖到有空位的车道。运行时拖动会自动暂停，放好后可继续运行。</p></section>
+      <aside id="detail-drawer" class="panel work-drawer" aria-labelledby="detail-drawer-title" hidden>
+        <div class="drawer-head"><h2 id="detail-drawer-title">详情与控制</h2><div class="drawer-actions"><button id="detail-pin" type="button" aria-pressed="false">固定</button><button id="detail-drawer-close" type="button">收起</button></div></div>
+        <div class="drawer-content detail-stack">
+        <section class="panel detail object-card" aria-labelledby="object-detail-title">
+          <h2 id="object-detail-title">对象详情</h2>
+          <p id="selection">点击地图上的车辆、道路或路口。</p>
+          <p id="selection-lane-alert" class="selection-lane-alert" hidden></p>
+          <button id="watch-object" type="button" aria-pressed="false" hidden>加入跟踪</button>
+          <figure id="selection-preview" class="object-chart selection-preview" hidden>
+            <figcaption>选中对象 · 局部路网</figcaption>
+            <svg id="selection-preview-map" viewBox="0 0 220 94" role="img" aria-label="选中对象缩略图"></svg>
+            <p id="selection-preview-position"></p>
+            <p id="selection-preview-origin" class="muted"></p>
+            <button id="selection-locate" type="button">在主图定位</button>
+          </figure>
+          <dl id="selection-metrics" class="object-metrics" hidden></dl>
+          <figure id="selection-lanes" class="object-chart" hidden>
+            <figcaption>各车道车辆 <span class="chart-key"><i></i>在道 <i></i>末端静止</span></figcaption>
+            <ol id="selection-lane-bars" class="lane-bars" aria-label="分车道车辆数"></ol>
+          </figure>
+          <figure id="selection-speed" class="object-chart" hidden>
+            <figcaption id="selection-speed-title">速度趋势</figcaption>
+            <svg id="selection-speed-plot" role="img" aria-label="速度趋势" viewBox="0 0 240 112"></svg>
+            <dl id="selection-speed-stats" class="object-metrics speed-stats" hidden></dl>
+            <p id="selection-speed-range"></p>
+            <p id="selection-speed-units"></p>
+          </figure>
+          <details id="vehicle-help">
+            <summary>车辆摆放说明</summary>
+            <p class="muted" id="vehicle-drag-hint">路口内外的车辆都可拖到有空位的车道。运行时拖动会自动暂停，放好后可继续运行。</p>
+          </details>
+        </section>
         <section id="demand-panel" class="panel detail"><h2>入口需求</h2>
           <p id="demand-hint">场景推进一仿真步后可查看入口。</p>
           <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
             <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
         </section>
         <section class="panel detail"><h2>信号控制</h2><div id="signals"></div></section>
-        <details id="observation-panel" class="panel detail">
-          <summary>筛选观测数据</summary>
-          <form id="observation-form">
-            <label>记录<select id="observation-kind"><option value="metrics">总体指标</option><option value="vehicles">车辆</option><option value="signals">信号</option></select></label>
-            <label>起始步<input id="observation-from" type="number" min="0" step="1"></label>
-            <label>结束步<input id="observation-to" type="number" min="0" step="1"></label>
-            <label id="observation-id-row" hidden>对象 ID<input id="observation-id" type="number" min="0" step="1"></label>
-            <button>下载 CSV</button>
-          </form>
-        </details>
+        </div>
       </aside>
     </div>
     <section id="experiment-panel" class="panel experiment" aria-labelledby="experiment-title">
@@ -183,5 +280,14 @@
       </div>
     </section>
   </main>
+  <a id="replay-return-direct" class="button-link" href="/#live-controls" hidden>返回实时仿真</a>
+  <dialog id="replay-viewer" aria-labelledby="replay-viewer-title">
+    <header class="replay-viewer-bar">
+      <button id="replay-exit" type="button" autofocus>← 返回实时仿真</button>
+      <h2 id="replay-viewer-title">录制回放</h2>
+      <span>回放不会改变实时仿真</span>
+    </header>
+    <iframe id="replay-document" title="仿真录制回放"></iframe>
+  </dialog>
 </body>
 </html>

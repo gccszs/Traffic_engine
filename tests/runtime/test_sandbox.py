@@ -2,7 +2,8 @@
 
 from http.client import HTTPResponse
 from http.server import ThreadingHTTPServer
-from io import BytesIO
+from io import BytesIO, StringIO
+import csv
 import json
 import math
 import os
@@ -300,6 +301,80 @@ class SandboxIntegration(unittest.TestCase):
             self.assertEqual(road_path.read_bytes(), original)
             self.command('stop')
 
+    def test_berlin_reports_physical_speed_for_road_and_crossing_cells(self):
+        self.command('run_berlin', flow='quick', reviewed=[], allow_unmarked_left=False)
+        self.command('pause')
+        road_seen = cross_seen = False
+        for _ in range(50):
+            frame = self.command('step', count=1)
+            state = frame['state']
+            self.assertEqual(state['units'], {'step_seconds':1, 'road_cell_m':1,
+                                              'cross_cell_m':8, 'meters_per_coordinate':1})
+            for vehicle in state['vehicles']:
+                scale = 8 if vehicle['in_cross'] else 1
+                self.assertAlmostEqual(vehicle['speed_mps'], vehicle['speed'] * scale)
+                road_seen |= not vehicle['in_cross'] and vehicle['speed'] > 0
+                cross_seen |= vehicle['in_cross'] and vehicle['speed'] > 0
+            if road_seen and cross_seen:
+                self.assertAlmostEqual(frame['metrics']['mean_speed_mps'],
+                                       sum(v['speed_mps'] for v in state['vehicles']) / len(state['vehicles']))
+                break
+        self.assertTrue(road_seen and cross_seen)
+        self.assertIn(b'speed_mps', self.read('/api/observations.csv?kind=vehicles'))
+        self.assertIn(b'mean_speed_mps', self.read('/api/observations.csv?kind=metrics'))
+
+    def test_full_run_trace_survives_rolling_replay_and_vehicle_exit(self):
+        self.command('load', scenario='straight', seed=723)
+        early = self.command('step', count=10)
+        first_id = early['state']['vehicles'][0]['id']
+        self.command('step', count=100)
+        late = self.command('step', count=100)
+        run = late['run_id']
+        self.assertFalse(any(v['id']==first_id for v in late['state']['vehicles']))
+        self.command('stop')
+        def trace(kind, limit, item=None):
+            url = f'/api/trace.csv?run={run}&kind={kind}&to_step={limit}'
+            if item is not None:
+                url += f'&id={item}'
+            return list(csv.DictReader(StringIO(self.read(url).decode())))
+        network = trace('network', 200)
+        self.assertEqual((network[0]['step'], network[-1]['step'], len(network)), ('0','200',201))
+        road = trace('road', 210, 0)
+        self.assertEqual((road[0]['step'], road[-1]['step']), ('0','210'))
+        vehicle = trace('vehicle', 210, first_id)
+        self.assertTrue(vehicle)
+        self.assertLessEqual(int(vehicle[0]['step']), 10)
+        self.assertTrue(all(int(row['id'])==first_id for row in vehicle))
+        self.assertLess(int(vehicle[-1]['step']),210)
+        self.assertIn('speed_mps',vehicle[0])
+        self.assertEqual((vehicle[0]['lifecycle'],vehicle[-1]['lifecycle']), ('entered','exited'))
+
+    def test_native_downstream_occupancy_uses_real_entry_lanes(self):
+        self.command('run_berlin', flow='quick', reviewed=[], allow_unmarked_left=False)
+        self.command('pause')
+        known = blocked = 0
+        for _ in range(60):
+            frame = self.command('step',count=1)
+            occupied = {(v['link_id'],v['lane_id']) for v in frame['state']['vehicles']
+                        if not v['in_cross'] and v['cell_id']==0}
+            for controller in frame['signals']:
+                for phase in controller['phases']:
+                    for approach in phase['approaches']:
+                        if 'exit_lanes' not in approach:
+                            continue
+                        known += 1
+                        lanes = approach['exit_lanes']
+                        self.assertTrue(lanes)
+                        for lane in lanes:
+                            self.assertEqual(lane['entry_occupied'],
+                                (approach['exit_link_id'],lane['lane_id']) in occupied)
+                        self.assertEqual(approach['downstream_entry_blocked'], all(lane['entry_occupied'] for lane in lanes))
+                        blocked += approach['downstream_entry_blocked']
+            if blocked:
+                break
+        self.assertGreater(known,0)
+        self.assertGreater(blocked,0)
+
     def test_berlin_trial_quick_and_optional_review(self):
         status, preview = self.request('/api/roadnet/berlin')
         self.assertEqual(status, 200)
@@ -440,6 +515,44 @@ class SandboxIntegration(unittest.TestCase):
         stopped = self.command("stop")
         self.assertEqual(stopped["mode"], "stopped")
         self.assertIsNone(stopped["state"])
+
+    def test_custom_fixed_plan_and_live_signal_intervention(self):
+        initial = self.command("load", scenario="junction")
+        run = initial["run_id"]
+        initial = self.command("step", count=1)
+        ids = initial["signals"][0]["configurable_phases"]
+        self.assertGreater(len(ids), 1)
+        target, next_phase, *remaining = list(reversed(ids))
+        plan = [[phase, 11] for phase in (target, next_phase, *remaining)]
+        self.command("phase_plan", status=400, run_id=run, cross_id=0, plan=[[target, 1]])
+        configured = self.command("phase_plan", run_id=run, cross_id=0, plan=plan)
+        self.assertEqual(configured["signals"][0]["fixed_order"], [row[0] for row in plan])
+        self.command("run")
+        live = self.command("phase_intervene", run_id=run, cross_id=0, phase_id=target, hold_steps=17)
+        self.assertEqual(live["mode"], "running")
+        self.assertEqual(live["signals"][0]["manual_override"]["phase_id"], target)
+        self.assertEqual(live["events"][-1]["receipt"]["result"], "command_applied")
+        self.command("pause")
+        stages = set()
+        target_green = first_resume = after = None
+        for _ in range(90):
+            step = self.command("step", count=1)
+            controller = step["signals"][0]
+            now = step["state"]["step"]
+            stages.add(controller["stage"])
+            if controller["current_phase"] == target and target_green is None:
+                target_green = now
+            if not controller["manual_override"] and first_resume is None:
+                first_resume = now
+            if controller["current_phase"] == next_phase:
+                after = now
+                break
+        self.assertTrue({"yellow", "all_red", "green"}.issubset(stages))
+        self.assertIsNotNone(target_green)
+        self.assertIsNotNone(after)
+        self.assertGreaterEqual(first_resume - target_green, 17)
+        self.assertGreater(after, first_resume)
+        self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
     def test_map_jobs_runtime_demand_events_and_replay(self):
         endpoint = '/api/v1/map-jobs'

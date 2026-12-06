@@ -46,4 +46,7 @@ class TrafficMetrics:
                   "exit_rate_per_minute": (exits - window_exits) * 60 / (step - window_step) if step > window_step else None,
                   "stopped_vehicle_steps": self.stopped_steps,
                   "conservation_gap": state["generated_vehicles"] - exits - len(vehicles)}
+        if state.get("units"):
+            result["mean_speed_mps"] = (sum(v["speed_mps"] for v in vehicles) / len(vehicles)
+                                        if vehicles else None)
         return result, demand
