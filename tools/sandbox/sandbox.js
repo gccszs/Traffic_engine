@@ -12,14 +12,16 @@ const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
 if (replayFrames) element('vehicle-drag-hint').hidden = true;
-const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(name => {
+function loadVehicleArt(name) {
   const source = replayData ? replayData.asset_urls?.[name] : `/assets/${name}.webp`;
   if (!source) return null;
   const image = new Image();
   image.onload = drawMap;
   image.src = source;
   return image;
-});
+}
+const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(loadVehicleArt);
+const fleetArt = {bus: loadVehicleArt('bus'), truck: loadVehicleArt('truck')};
 let vehiclePoses = new Map();
 let observations = [];
 const OBJECT_HISTORY_LIMIT = 60;
@@ -1321,37 +1323,11 @@ function vehicleDimensions(lanePixels, type) {
   return {length: Math.max(2.5, lanePixels * length), width: Math.max(1, lanePixels * width)};
 }
 
-function drawFleetBody(type, length, width, stopped) {
-  const body = stopped ? '#e5a845' : '#4d9dd1';
-  const glass = '#223c53';
-  const left = -length / 2, top = -width / 2;
-  ctx.fillStyle = body;
-  if (type === 'bus') {
-    ctx.beginPath();
-    ctx.roundRect(left, top, length, width, width * .18);
-    ctx.fill();
-    ctx.fillStyle = glass;
-    ctx.fillRect(length * .31, top + width * .12, length * .11, width * .76);
-    for (let i = 0; i < 4; i++) {
-      const x = left + length * (.09 + i * .17);
-      ctx.fillRect(x, top + width * .08, length * .12, width * .19);
-      ctx.fillRect(x, -top - width * .27, length * .12, width * .19);
-    }
-  } else {
-    ctx.fillRect(left, top, length * .71, width);
-    ctx.fillRect(length * .26, top + width * .08, length * .24, width * .84);
-    ctx.fillStyle = stopped ? '#f6cb7c' : '#a1cce4';
-    ctx.fillRect(left + length * .05, top + width * .17, length * .61, width * .66);
-    ctx.fillStyle = glass;
-    ctx.fillRect(length * .40, top + width * .19, length * .06, width * .62);
-  }
-}
-
 function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   const pose = vehiclePoses.get(vehicle.id);
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
-  const image = vehicleArt[index];
   const type = vehicle.display_vehicle_type;
+  const image = type === 'truck' || type === 'bus' ? fleetArt[type] : vehicleArt[index];
   const {length, width} = vehicleDimensions(lanePixels, type);
   const stopped = vehicle.speed === 0;
   ctx.save();
@@ -1368,10 +1344,10 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   }
   const heading = pose?.heading ?? 0;
   ctx.rotate(heading);
-  if ((type === 'bus' || type === 'truck') && length >= 7) {
-    drawFleetBody(type, length, width, stopped);
-  } else if (type !== 'bus' && type !== 'truck' && image?.complete && image.naturalWidth && length >= 7) {
-    ctx.drawImage(image, -length / 2, -width / 2, length, width);
+  if (image?.complete && image.naturalWidth && length >= 7) {
+    const fit = Math.min(length / image.naturalWidth, width / image.naturalHeight);
+    const w = image.naturalWidth * fit, h = image.naturalHeight * fit;
+    ctx.drawImage(image, -w / 2, -h / 2, w, h);
   } else {
     ctx.fillStyle = stopped ? '#ffd070' : '#6bc4ff';
     ctx.beginPath();

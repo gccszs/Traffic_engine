@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 ASSETS = Path(__file__).resolve().parent / 'sandbox'
+VEHICLE_ASSET_NAMES = ('car-blue', 'car-gray', 'car-orange', 'bus', 'truck')
 
 
 def render_replay(frames):
@@ -13,8 +14,8 @@ def render_replay(frames):
     css = (ASSETS / 'sandbox.css').read_text(encoding='utf-8')
     script = (ASSETS / 'sandbox.js').read_text(encoding='utf-8')
     asset_urls = {
-        file.stem: 'data:image/webp;base64,' + b64encode(file.read_bytes()).decode('ascii')
-        for file in sorted((ASSETS / 'assets').glob('car-*.webp'))
+        name: 'data:image/webp;base64,' + b64encode((ASSETS / 'assets' / f'{name}.webp').read_bytes()).decode('ascii')
+        for name in VEHICLE_ASSET_NAMES
     }
     data = json.dumps({'version': 1, 'frames': list(frames), 'asset_urls': asset_urls},
                       ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')

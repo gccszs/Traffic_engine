@@ -27,7 +27,7 @@ from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, segments, selection as osm_selection
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
-from replay import render_replay
+from replay import VEHICLE_ASSET_NAMES, render_replay
 from roadnet import compile_roadnet, load, repair_junction_gates
 from run_archive import RunArchive, TRACE_FIELDS
 from traffic_metrics import TrafficMetrics
@@ -44,7 +44,7 @@ STATIC = {
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
-       for name in ("car-blue", "car-gray", "car-orange")},
+       for name in VEHICLE_ASSET_NAMES},
 }
 OBSERVATION_FIELDS = {
     'metrics': ('active_vehicles', 'generated', 'exited', 'mean_speed', 'stationary',

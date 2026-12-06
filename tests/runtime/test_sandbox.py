@@ -1,5 +1,6 @@
 """Exercise HTTP handlers and the real engine. Pass --tcp to use loopback TCP."""
 
+from base64 import b64decode
 from http.client import HTTPResponse
 from http.server import ThreadingHTTPServer
 from io import BytesIO, StringIO
@@ -360,9 +361,14 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(set(seen.values()), {"car", "bus", "truck"})
         replay = self.read("/api/replay.html")
         encoded = replay.split(b'id="replay-data">', 1)[1].split(b'</script>', 1)[0]
-        replay_types = {vehicle["display_vehicle_type"] for entry in json.loads(encoded)["frames"]
+        replay_data = json.loads(encoded)
+        replay_types = {vehicle["display_vehicle_type"] for entry in replay_data["frames"]
                         for vehicle in entry["state"]["vehicles"]}
         self.assertEqual(replay_types, {"car", "bus", "truck"})
+        for kind in ("bus", "truck"):
+            sprite = self.read(f"/assets/{kind}.webp")
+            self.assertEqual(sprite[:4], b"RIFF")
+            self.assertEqual(sprite, b64decode(replay_data["asset_urls"][kind].split(",", 1)[1]))
         truck = next(ident for ident, kind in seen.items() if kind == "truck")
         path = f'/api/trace.csv?run={frame["run_id"]}&kind=vehicle&to_step=80&id={truck}'
         trace = list(csv.DictReader(StringIO(self.read(path).decode('utf-8-sig'))))
