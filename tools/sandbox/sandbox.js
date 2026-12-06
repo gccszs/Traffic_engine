@@ -616,7 +616,10 @@ function renderSelectionPreview() {
   const background=links.filter(l=>l!==link).map(l=>road(l,false)).filter(Boolean);
   const highlight=link&&road(link,true);
   if(highlight)background.push(highlight);
-  if(pin){const [cx,cy]=at(pin);background.push(shape('circle',{cx,cy,r:4.5,class:'mini-dot'}));}
+  if(pin){
+    const [cx,cy]=at(pin);
+    background.push(shape('circle',{cx,cy,r:4.5,class:vehicle?'mini-dot vehicle-coordinate':'mini-dot'}));
+  }
   const mark = pin ?? points[Math.floor(points.length/2)];
   const [px,py] = at(mark);
   const factor = frame.state.units?.meters_per_coordinate ?? 1;
@@ -624,7 +627,7 @@ function renderSelectionPreview() {
   const format = v => (Math.abs(v)<.05 ? 0 : v).toFixed(1);
   const originX = cx-110/scale, originY = cy-ySign*47/scale;
   element('selection-preview-position').textContent =
-    `缩略图内（${unit}）：X ${format(px/scale*factor)} · Y ${format(py/scale*factor)}`;
+    `${vehicle?'红点 · ':''}缩略图内（${unit}）：X ${format(px/scale*factor)} · Y ${format(py/scale*factor)}`;
   element('selection-preview-origin').textContent =
     `左上为原点，对应本地 X ${format(originX*factor)} · Y ${format(originY*factor)}。X 向右，Y 向下。`;
   svg.replaceChildren(...background);
@@ -1450,6 +1453,22 @@ function drawWatchBadges(roads,at,width,height) {
   ctx.restore();
 }
 
+function drawVehicleCoordinates(points) {
+  if (!points.length) return;
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineWidth = 1.7;
+  ctx.strokeStyle = '#fff2ef';
+  ctx.fillStyle = '#ff343f';
+  for (const [x,y] of points) {
+    ctx.beginPath();
+    ctx.arc(x,y,3.3,0,2*Math.PI);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function syncCoordinateGrid() {
   const enabled = Boolean(frame?.state);
   const toggle = element('map-grid-toggle'), spacing = element('map-grid-spacing');
@@ -1569,11 +1588,14 @@ function drawMap() {
     stroke(near,2,'#ffc071');
     stroke(far,2,'#ffc071');
   }
+  const coordinates = [];
   for (const vehicle of frame.state.vehicles) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
+    const confirmed = at(vehicle.x, vehicle.y);
+    const inspected = selected('vehicle', vehicle.id);
+    if (inspected || watched.has(`vehicle:${vehicle.id}`)) coordinates.push(confirmed);
     const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
-    drawVehicle(vehicle, moving ? drag.preview : at(vehicle.x, vehicle.y),
-                moving || selected('vehicle', vehicle.id), lanePixels, Boolean(moving));
+    drawVehicle(vehicle, moving ? drag.preview : confirmed, moving || inspected, lanePixels, Boolean(moving));
   }
   const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
   const marked = new Set();
@@ -1589,6 +1611,7 @@ function drawMap() {
     stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
   }
   drawWatchBadges(roads,at,width,height);
+  drawVehicleCoordinates(coordinates);
 }
 
 function segmentDistance(x, y, a, b) {

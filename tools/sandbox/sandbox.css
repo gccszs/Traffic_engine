@@ -235,6 +235,7 @@ aside { display: grid; gap: 12px; }
 .selection-preview .mini-road { fill:none; stroke:#475a70; stroke-width:3; stroke-linecap:round; }
 .selection-preview .mini-active { fill:none; stroke:#79d4ff; stroke-width:5; stroke-linecap:round; }
 .selection-preview .mini-dot { fill:#79d4ff; stroke:#e9f8ff; stroke-width:1.5; }
+.selection-preview .mini-dot.vehicle-coordinate { fill:#ff343f; stroke:#fff2ef; }
 .selection-preview button { margin-top:4px; min-height:28px; padding:3px 8px; font-size:.75rem; }
 .object-chart .chart-series { fill:none; stroke:#7bc7ff; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
 .object-chart .chart-point { fill:#7bc7ff; }
