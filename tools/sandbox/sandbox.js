@@ -22,6 +22,9 @@ function loadVehicleArt(name) {
 }
 const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(loadVehicleArt);
 const fleetArt = {bus: loadVehicleArt('bus'), truck: loadVehicleArt('truck')};
+// Visible sprite bounds at alpha >= 32, in the original teaching WebPs.
+// Crop at draw time so the original files are identical in live and replay.
+const fleetCrop = {bus:[54,205,1674,488], truck:[65,132,1661,627]};
 let vehiclePoses = new Map();
 let observations = [];
 const OBJECT_HISTORY_LIMIT = 60;
@@ -1331,26 +1334,25 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
   const type = vehicle.display_vehicle_type;
   const image = type === 'truck' || type === 'bus' ? fleetArt[type] : vehicleArt[index];
-  const {length, width} = vehicleDimensions(lanePixels, type);
+  const nominal = vehicleDimensions(lanePixels, type);
+  const ready = image?.complete && image.naturalWidth && image.naturalHeight && nominal.length >= 7;
+  let length = nominal.length, width = nominal.width, source;
+  if (ready) {
+    source = fleetCrop[type] ?? [0,0,image.naturalWidth,image.naturalHeight];
+    const fit = Math.min(length / source[2], width / source[3]);
+    length = source[2] * fit;
+    width = source[3] * fit;
+  }
   const stopped = vehicle.speed === 0;
   ctx.save();
   // Road markings can leave a dash pattern on the shared canvas context.
   ctx.setLineDash([]);
   ctx.translate(...center);
   if (preview) ctx.globalAlpha = .75;
-  if (selected) {
-    ctx.beginPath();
-    ctx.arc(0,0,Math.max(8,length*.65),0,2*Math.PI);
-    ctx.strokeStyle='#79d4ff';
-    ctx.lineWidth=2;
-    ctx.stroke();
-  }
   const heading = pose?.heading ?? 0;
   ctx.rotate(heading);
-  if (image?.complete && image.naturalWidth && length >= 7) {
-    const fit = Math.min(length / image.naturalWidth, width / image.naturalHeight);
-    const w = image.naturalWidth * fit, h = image.naturalHeight * fit;
-    ctx.drawImage(image, -w / 2, -h / 2, w, h);
+  if (source) {
+    ctx.drawImage(image, ...source, -length / 2, -width / 2, length, width);
   } else {
     ctx.fillStyle = stopped ? '#ffd070' : '#6bc4ff';
     ctx.beginPath();
@@ -1358,16 +1360,16 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
     ctx.fill();
   }
   if (selected || (stopped && length >= 7)) {
-    const pad = selected ? 2 : .6;
+    const pad = selected ? 1.5 : .6;
     ctx.beginPath();
     ctx.roundRect(-length / 2 - pad, -width / 2 - pad, length + 2 * pad, width + 2 * pad, width * .3);
-    ctx.strokeStyle = selected ? '#fff' : '#ffd070';
+    ctx.strokeStyle = selected ? '#8adeff' : '#ffd070';
     ctx.lineWidth = selected ? 1.25 : .8;
     ctx.stroke();
   }
   ctx.restore();
   if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id,
-    center, heading, halfLength: Math.max(5, length / 2 + 2), halfWidth: Math.max(4, width / 2 + 2)});
+    center, heading, halfLength: Math.max(4, length / 2 + 1.5), halfWidth: Math.max(3, width / 2 + 1.5)});
 }
 
 function signalBar(point, endpoint, previous, lanePixels) {
