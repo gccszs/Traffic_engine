@@ -16,6 +16,7 @@ public:
 	Struct_Shortest_Path* Get_Veh_SPI() override;
 	CMultiDestOrigin* GetClassType(void) override;
 	int* Get_Veh_Link_Time() override;
+	void Set_Trial_Destinations(int straight, int left, int left_percent);
 
 private:
 	std::map<int, float> End_Links;

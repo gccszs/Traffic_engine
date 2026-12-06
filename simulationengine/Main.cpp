@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include "MultiDestOrigin.h"
 #include <mutex>
@@ -268,6 +269,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             item["speed"] = v->Cur_Spd;
             item["in_cross"] = v->is_in_cross;
             item["link_id"] = v->Link_Loc;
+            item["destination_link_id"] = v->End_Link_ID;
             item["lane_id"] = v->Lane_Loc;
             item["cell_id"] = v->Cell_Loc;
             item["cross_id"] = v->cross_id;
@@ -309,6 +311,147 @@ std::string HandleOpe(std::string msg, std::string addition)
         }
         state["editable_origins"] = std::move(origins);
         SendOpeMsg(boost::json::serialize(state), "handleope");
+    }
+    else if (ope == "movevehicle") {
+        const auto vehicle_id = ope_args.at("VehicleID").as_int64();
+        const auto expected = ope_args.at("ExpectedStep").as_int64();
+        const auto x = boost::json::value_to<double>(ope_args.at("X"));
+        const auto y = boost::json::value_to<double>(ope_args.at("Y"));
+        const auto reject = [](const char* reason) {
+            SendOpeMsg(boost::json::serialize(boost::json::object{
+                {"result", "vehicle_move_rejected"}, {"reason", reason}}), "handleope");
+        };
+        if (!g_at_step_boundary || !SimOpe::IsBlocked() || expected != simu_time) {
+            reject("stale"); return "err";
+        }
+        if (!std::isfinite(x) || !std::isfinite(y) || vehicle_id < 0) {
+            reject("invalid"); return "err";
+        }
+        CVeh* vehicle = nullptr;
+        for (const auto& info : g_all_vehs) {
+            if (info.is_in_network && info.veh_id == vehicle_id) { vehicle = info.p_veh; break; }
+        }
+        if (!vehicle) { reject("not_on_road"); return "err"; }
+        if (SimPlugin::GetPluginTakeOverState()) { reject("plugin"); return "err"; }
+
+        const int old_link = vehicle->Link_Loc, old_lane = vehicle->Lane_Loc, old_cell = vehicle->Cell_Loc;
+        const bool from_cross = vehicle->is_in_cross;
+        auto* origin = [&]() -> CCell* {
+            if (from_cross) {
+                const auto cross = vehicle->cross_id, lane_id = vehicle->cross_lane_id, cell = vehicle->cross_cell_id;
+                if (cross < 0 || cross >= G_Cross_Number || lane_id < 0 || lane_id >= MAX_CROSS_LANE_NUMBER)
+                    return nullptr;
+                const auto* lane = Cross_Lane_Array[cross][lane_id];
+                return lane && cell >= 0 && cell < lane->Cell_Number ? lane->Cross_Lane_Cell[cell] : nullptr;
+            }
+            if (old_link < 0 || old_link >= G_Link_Number || !Link_Array[old_link] ||
+                old_lane < 0 || old_lane >= Link_Array[old_link]->Lane_Number) return nullptr;
+            const auto* lane = Lane_Array[old_link][old_lane];
+            return lane && old_cell >= 0 && old_cell < lane->Cell_Number ? lane->Lane_Cell[old_cell] : nullptr;
+        }();
+        if (!origin || origin->GetVehFromCell() != vehicle) { reject("invalid"); return "err"; }
+
+        // Resolve against actual native cells, including curves and divided roads.
+        const double across = .5 * LANE_WIDTH;
+        const double along = .5 * std::max(1, Pixel_Per_Cell);
+        double best = across * across + along * along;
+        int target_link = -1, target_lane = -1, target_cell = -1;
+        for (int i = 0; i < G_Link_Number; ++i) {
+            if (!Link_Array[i]) continue;
+            for (int j = 0; j < Link_Array[i]->Lane_Number; ++j) {
+                auto* lane = Lane_Array[i][j];
+                if (!lane) continue;
+                for (int k = 0; k < lane->Cell_Number; ++k) {
+                    auto* cell = lane->Lane_Cell[k];
+                    if (!cell || !cell->Cell_Center) continue;
+                    const double dx = x - cell->Cell_Center->x, dy = y - cell->Cell_Center->y;
+                    const double distance = dx * dx + dy * dy;
+                    if (distance >= best) continue;
+                    best = distance;
+                    target_link = i; target_lane = j; target_cell = k;
+                }
+            }
+        }
+        if (target_link < 0) { reject("off_road"); return "err"; }
+        auto* lane = Lane_Array[target_link][target_lane];
+        auto* dest = lane->Lane_Cell[target_cell];
+        const int gap = std::max(1, (VEHICLE_LENGTH + std::max(1, Meter_Per_Cell) - 1) /
+                                    std::max(1, Meter_Per_Cell));
+        for (int k = std::max(0, target_cell - gap + 1); k < std::min(lane->Cell_Number, target_cell + gap); ++k) {
+            auto* other = lane->Lane_Cell[k];
+            if (other && other->IsVehInCell() && other->GetVehFromCell() != vehicle) {
+                reject("occupied"); return "err";
+            }
+        }
+        const bool reroute = from_cross || target_link != old_link;
+        const auto* route = reroute ? Get_Shortest_Path(target_link, vehicle->End_Link_ID) : nullptr;
+        if (reroute && !route) { reject("no_route"); return "err"; }
+
+        if (origin != dest) {
+            origin->PutVehInCell(nullptr);
+            dest->PutVehInCell(vehicle);
+            vehicle->is_in_cross = false;
+            vehicle->cross_id = vehicle->cross_lane_id = vehicle->cross_cell_id = -1;
+            vehicle->Cross_Move_Check_Time = -1;
+            vehicle->Link_Loc = target_link;
+            vehicle->Lane_Loc = target_lane;
+            vehicle->Cell_Loc = vehicle->Last_Cell_Loc = target_cell;
+            vehicle->Cur_Spd = vehicle->Last_Spd = 0;
+            vehicle->Veh_State = 0;
+            vehicle->Waiting_Time = 0;
+            vehicle->Receive_Guidance = -1;
+            vehicle->Detected_Flag = -1;
+            vehicle->Simutime_Passing_Detector_Middle = -1;
+            vehicle->Re_Route_Flag = false;
+            if (route) {
+                std::copy_n(route->Shortest_Path, MAX_ROUTE_LENGTH, vehicle->Current_Route_Array);
+                vehicle->Current_Link_Index = 0;
+                vehicle->Current_Route_Dist = route->Shortest_Path_Dist;
+            }
+            vehicle->Clear_Dest_Lane_Array();
+            vehicle->Set_Dest_Lane(target_link);
+            vehicle->Set_On_Link_Max_Speed(target_link);
+            ++g_state_version;
+        }
+        SendOpeMsg(boost::json::serialize(boost::json::object{
+            {"result", "vehicle_moved"}, {"vehicle_id", vehicle_id}, {"effective_step", simu_time},
+            {"version", g_state_version}, {"link_id", target_link}, {"lane_id", target_lane},
+            {"cell_id", target_cell}}), "handleope");
+    }
+    else if (ope == "settrialleft") {
+        const auto expected = ope_args.at("ExpectedStep").as_int64();
+        const auto percent = ope_args.at("LeftPercent").as_int64();
+        const auto& ids = ope_args.at("LinkIDs").as_array();
+        if (!g_at_step_boundary || !SimOpe::IsBlocked() || expected != simu_time ||
+            ids.empty() || ids.size() > 4 || percent < 0 || percent >= 100 ||
+            SimPlugin::GetPluginTakeOverState())
+            throw std::invalid_argument("Invalid trial route update or stale simulation boundary");
+        struct TrialRoute { CMultiDestOrigin* origin; int straight; int left; };
+        std::vector<TrialRoute> routes;
+        for (const auto& id : ids) {
+            const auto index = id.as_int64();
+            if (index < 0 || index >= G_Link_Number || !Link_Array[index])
+                throw std::invalid_argument("Invalid trial origin");
+            const auto* link = Link_Array[index];
+            auto* origin = link->Is_Origin && link->Origin_Number == 1 ?
+                dynamic_cast<CMultiDestOrigin*>(link->Origin_Array[0]) : nullptr;
+            const int straight = link->Next_Straight_Link, left = link->Next_Left_Link;
+            auto exit_link = [](int i) {
+                return i >= 0 && i < G_Link_Number && Link_Array[i] && Link_Array[i]->Is_Dest;
+            };
+            if (!origin || origin->Is_Real || origin->Online_Flag || straight == left ||
+                !exit_link(straight) || !exit_link(left) ||
+                !Get_Shortest_Path(static_cast<int>(index), straight) ||
+                !Get_Shortest_Path(static_cast<int>(index), left) ||
+                std::any_of(routes.begin(), routes.end(), [origin](const auto& route) { return route.origin == origin; }))
+                throw std::invalid_argument("Trial routes require distinct reachable boundary exits");
+            routes.push_back({origin, straight, left});
+        }
+        for (const auto& route : routes)
+            route.origin->Set_Trial_Destinations(route.straight, route.left, static_cast<int>(percent));
+        SendOpeMsg(boost::json::serialize(boost::json::object{
+            {"result", "command_applied"}, {"command_id", g_next_command_id++},
+            {"version", ++g_state_version}, {"effective_step", simu_time}, {"left_percent", percent}}), "handleope");
     }
     else if (ope == "setdemand") {
         const auto link_id = ope_args.at("LinkID").as_int64();

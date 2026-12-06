@@ -128,6 +128,29 @@ class EngineClient:
             receipt=self._wait(lambda x:x.get('result')=='command_queued',deadline)
             return self._wait(lambda x:x.get('result')=='command_applied' and x.get('command_id')==receipt['command_id'],deadline)
 
+    def move_vehicle(self, vehicle_id, x, y, expected_step):
+        if any(type(value) is not int or value < 0 for value in (vehicle_id, expected_step)):
+            raise ValueError('vehicle_id and expected_step must be nonnegative integers')
+        if any(type(value) not in (int, float) or abs(value) > 1e9 or not math.isfinite(value)
+               for value in (x, y)):
+            raise ValueError('Invalid map coordinates')
+        reasons = {
+            'stale': '仿真状态已变化，请暂停后重新拖动车辆。',
+            'invalid': '车辆或地图坐标无效。',
+            'not_on_road': '车辆已离开当前路网，请选择另一辆。',
+            'plugin': '车辆由插件接管，不能手动拖动。',
+            'off_road': '请将车辆放到道路车道上，不能放在路口内部或路外。',
+            'occupied': '目标车道位置已有车辆，或与其他车辆距离太近。',
+            'no_route': '从这个路段无法到达车辆的原目的地，请换一个位置。',
+        }
+        with self.lock:
+            self._send('movevehicle', {'VehicleID':vehicle_id, 'X':x, 'Y':y, 'ExpectedStep':expected_step})
+            receipt = self._wait(lambda e: e.get('result') in ('vehicle_moved', 'vehicle_move_rejected'),
+                                 time.monotonic() + self.timeout, waiting_for='movevehicle')
+            if receipt['result'] == 'vehicle_move_rejected':
+                raise EngineError(reasons.get(receipt.get('reason'), '引擎拒绝了这次车辆摆放。'))
+            return receipt
+
     def set_demand(self, link_id, vehicles_per_minute, expected_step):
         if type(link_id) is not int or link_id < 0 or type(expected_step) is not int or expected_step < 0:
             raise ValueError('link_id and expected_step must be nonnegative integers')
@@ -137,6 +160,13 @@ class EngineClient:
             self._send('setdemand', {'LinkID':link_id, 'VehiclesPerMinute':vehicles_per_minute,
                                      'ExpectedStep':expected_step})
             return self._wait(lambda x:x.get('result')=='command_applied',time.monotonic()+self.timeout)
+
+    def set_trial_left(self, link_ids, left_percent, expected_step):
+        with self.lock:
+            self._send('settrialleft', {'LinkIDs': link_ids, 'LeftPercent': left_percent,
+                                        'ExpectedStep': expected_step})
+            return self._wait(lambda x: x.get('result') == 'command_applied',
+                              time.monotonic() + self.timeout, waiting_for='settrialleft')
 
     def get_signals(self):
         with self.lock:

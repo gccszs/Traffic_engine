@@ -92,6 +92,47 @@ void CLink::Enlarge_Curve_Link(Struct_BaseLine& sb)
 
 	start_old_p[0] = Start_Object->Object_Coodinate;
 	end_old_p[1] = End_Object->Object_Coodinate;
+	// A straight baseline can use inset gates while the topology still points
+	// to the centre of a junction. Use those gates for actual lane/cell endpoints.
+	if (!Is_Curve && anchors == 2 && (Start_Object->Object_Type == 'C' || End_Object->Object_Type == 'C'))
+	{
+		const auto start = Start_Object->Object_Coodinate;
+		const auto end = End_Object->Object_Coodinate;
+		const double dx = end.x - start.x, dy = end.y - start.y;
+		const double length2 = dx * dx + dy * dy;
+		const auto offset = [&](int point) {
+			return (pts[point] - start.x) * dx + (pts[point + 1] - start.y) * dy;
+		};
+		const auto collinear = [&](int point) {
+			return fabs((pts[point] - start.x) * dy - (pts[point + 1] - start.y) * dx) < 1e-6;
+		};
+		const int first = offset(0) <= offset(2) ? 0 : 2, last = 2 - first;
+		const double a = offset(first), b = offset(last);
+		if (a >= 0 && b <= length2 && a < b && collinear(first) && collinear(last) &&
+			(Start_Object->Object_Type == 'C' || a == 0) &&
+			(End_Object->Object_Type == 'C' || b == length2) && (a > 0 || b < length2))
+		{
+			const double length = sqrt(length2), nx = -dy / length, ny = dx / length;
+			const auto station = [&](int point, double lateral) {
+				Cpoint p;
+				p.x = pts[point] + lateral * nx;
+				p.y = pts[point + 1] + lateral * ny;
+				return p;
+			};
+			Leftest_Line_Start = station(first, 0);
+			Leftest_Line_End = station(last, 0);
+			for (int lane = 0; lane < Lane_Number; ++lane)
+			{
+				Lane_Start_Point[lane] = station(first, (lane + 1) * LANE_WIDTH);
+				Lane_End_Point[lane] = station(last, (lane + 1) * LANE_WIDTH);
+				Lane_Middle_Start_Point[lane] = station(first, (lane + .5) * LANE_WIDTH);
+				Lane_Middle_End_Point[lane] = station(last, (lane + .5) * LANE_WIDTH);
+			}
+			Rightest_Line_Start = station(first, Lane_Number * LANE_WIDTH);
+			Rightest_Line_End = station(last, Lane_Number * LANE_WIDTH);
+			return;
+		}
+	}
 	//	Leftest_Line_Start = start_old_p[0];
 	//	Leftest_Line_End = end_old_p[1];
 	if (Start_Object->Object_Type == 'M' || End_Object->Object_Type == 'M')

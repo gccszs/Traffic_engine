@@ -7,6 +7,7 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from osm_roadnet import compile_segment
 from roadnet import RoadnetError, compile_roadnet
 
 
@@ -43,9 +44,27 @@ class MapJobs:
                 else:
                     status.update(status="compiled", artifacts={
                         name: f"/api/v1/map-jobs/{job_id}/artifacts/{name}" for name in sorted(ARTIFACTS)})
+                    report = json.loads((stage / 'manifest.json').read_text(encoding='utf-8')).get('junction_repair')
+                    if report is not None:
+                        status['provenance']['junction_repair'] = report
             else:
                 status["issues"].append({"message": "No map generation provider is configured"})
             (stage / "job.json").write_text(json.dumps(status, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            os.replace(stage, self.root / job_id)
+        return status
+
+    def submit_osm(self, bounds, segment, reverse, verify):
+        job_id = uuid4().hex
+        self.root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=self.root, prefix='stage-') as temp:
+            stage = Path(temp) / 'job'
+            stage.mkdir()
+            provenance = compile_segment(segment, bounds, stage, reverse=reverse)
+            verify(stage)
+            status = {'api_version': '1', 'job_id': job_id, 'status': 'compiled', 'issues': [],
+                      'provenance': provenance, 'artifacts': {
+                          name: f'/api/v1/map-jobs/{job_id}/artifacts/{name}' for name in sorted(ARTIFACTS)}}
+            (stage / 'job.json').write_text(json.dumps(status, ensure_ascii=False, allow_nan=False), encoding='utf-8')
             os.replace(stage, self.root / job_id)
         return status
 

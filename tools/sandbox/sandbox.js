@@ -6,10 +6,11 @@ const trendCtx = trend.getContext('2d');
 const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运行中', error: '引擎异常'};
 const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
+if (replayFrames) element('vehicle-drag-hint').hidden = true;
 const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(name => {
   const source = replayData ? replayData.asset_urls?.[name] : `/assets/${name}.webp`;
   if (!source) return null;
@@ -20,6 +21,7 @@ const vehicleArt = ['car-blue', 'car-gray', 'car-orange'].map(name => {
 });
 let vehiclePoses = new Map();
 let observations = [];
+let observationEpoch = 0;
 let frame;
 let pending = false;
 let online = false;
@@ -29,7 +31,11 @@ let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
 let drag;
+let mapProjection;
 let suppressClick = false;
+let syncBerlinControls = () => {};
+let repairReportKey;
+let queueHotspot;
 
 function feedback(message) {
   element('feedback').textContent = message;
@@ -42,18 +48,56 @@ async function readResponse(response) {
   return data;
 }
 
+function showLoadedScenario(value) {
+  const selector = element('scenario');
+  if (value === 'berlin-trial' && ![...selector.options].some(option => option.value === value)) {
+    const option = new Option('柏林 Mitte 试跑', value);
+    option.disabled = true;
+    selector.add(option);
+  }
+  if (typeof value === 'string' && value.startsWith('job-')) {
+    for (const option of Array.from(selector.options)) {
+      if (option.value.startsWith('job-') && option.value !== value) option.remove();
+    }
+    if (![...selector.options].some(option => option.value === value)) selector.add(new Option('已导入路网', value));
+  }
+  if ([...selector.options].some(option => option.value === value)) selector.value = value;
+}
+
 function acceptFrame(value) {
   if (frame && value.revision < frame.revision) return;
-  if (!frame || frame.scenario !== value.scenario || value.state?.step < frame.state?.step ||
-      (!frame.state && value.state)) {
+  const reset = !frame || frame.scenario !== value.scenario || value.state?.step < frame.state?.step ||
+      Boolean(frame.state) !== Boolean(value.state);
+  if (reset) {
+    observationEpoch++;
     viewport = {zoom: 1, x: 0, y: 0};
     observations = [];
     vehiclePoses.clear();
   }
+  if (!frame || frame.scenario !== value.scenario) showLoadedScenario(value.scenario);
   updateVehiclePoses(value);
   if (value.state) addObservation(observations, value);
   frame = value;
   render();
+  if (reset && !replayFrames && value.state?.step > 0) restoreTrend(value, observationEpoch);
+}
+
+async function restoreTrend(initial, epoch) {
+  try {
+    const query = new URLSearchParams({kind:'metrics', fields:'active_vehicles,stationary',
+      from_step:String(Math.max(0, initial.state.step - 180)), to_step:String(initial.state.step)});
+    const history = await readResponse(await fetch('/api/observations?' + query, {signal:AbortSignal.timeout(5000)}));
+    if (epoch !== observationEpoch || !frame?.state || history.scenario !== frame.scenario ||
+        history.seed !== frame.state.seed) return;
+    const samples = new Map(history.rows.filter(row => row.revision <= initial.revision &&
+      row.step <= initial.state.step && Number.isFinite(row.active_vehicles) && Number.isFinite(row.stationary))
+      .map(row => [row.step, {step:row.step, active:row.active_vehicles, stationary:row.stationary}]));
+    for (const sample of observations) samples.set(sample.step, sample);
+    observations = [...samples.values()].sort((a,b)=>a.step-b.step).slice(-90);
+    drawTrend();
+  } catch {
+    // Live samples remain available when no prior observations can be loaded.
+  }
 }
 
 function addObservation(samples, value) {
@@ -64,7 +108,7 @@ function addObservation(samples, value) {
   if (samples.length > 90) samples.shift();
 }
 
-function linkHeading(vehicle, links) {
+function linkHeading(vehicle, links, ySign) {
   const points = links.get(vehicle.link_id)?.points ?? [];
   let nearest = Infinity;
   let heading;
@@ -74,21 +118,22 @@ function linkHeading(vehicle, links) {
     const distance = segmentDistance(vehicle.x, vehicle.y, points[i - 1], points[i]);
     if (distance >= nearest) continue;
     nearest = distance;
-    heading = Math.atan2(y0 - y1, x1 - x0);
+    heading = Math.atan2(ySign * (y1 - y0), x1 - x0);
   }
   return heading;
 }
 
 function updateVehiclePoses(value) {
   const next = new Map();
+  const ySign = value.berlin_trial ? 1 : -1;
   const links = new Map((value.geometry?.links ?? []).map(link => [link.id, link]));
   for (const vehicle of value.state?.vehicles ?? []) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
     const previous = vehiclePoses.get(vehicle.id);
     const dx = vehicle.x - previous?.x;
-    const dy = previous?.y - vehicle.y;
+    const dy = ySign * (vehicle.y - previous?.y);
     const moved = Math.hypot(dx, dy) > .01;
-    const direction = linkHeading(vehicle, links);
+    const direction = linkHeading(vehicle, links, ySign);
     const heading = vehicle.in_cross
       ? (moved ? Math.atan2(dy, dx) : previous?.heading ?? direction)
       : (direction ?? (moved ? Math.atan2(dy, dx) : previous?.heading));
@@ -101,13 +146,14 @@ async function command(action, data = {}) {
   if (pending) return;
   pending = true;
   feedback('');
+  if (['run', 'stop', 'load', 'load_job', 'run_berlin'].includes(action)) element('map-edit-status').textContent = '';
   renderControls();
   try {
     const result = await readResponse(await fetch('/api/command', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, ...data}), signal: AbortSignal.timeout(30000),
     }));
-    if (action === 'load' || action === 'load_job' || action === 'stop') selection = undefined;
+    if (['load', 'load_job', 'run_berlin', 'stop'].includes(action)) selection = undefined;
     online = true;
     acceptFrame(result);
     return true;
@@ -144,7 +190,8 @@ function renderControls() {
   element('status').dataset.mode = replayFrames ? 'replay' : online ? frame?.mode ?? '' : 'offline';
   const running = frame?.mode === 'running';
   const loaded = !replayFrames && online && Boolean(frame?.state) && frame.mode !== 'error';
-  element('load').disabled = pending || !online;
+  element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
+  syncBerlinControls();
   element('run').disabled = pending || !loaded || running;
   element('pause').disabled = pending || !loaded || !running;
   element('step').disabled = pending || !loaded || running;
@@ -246,8 +293,63 @@ function renderSelection() {
   }
 }
 
+// Match the existing engine observation: stopped outside the junction and
+// within the last 60 cells of a directed road segment (not queue length in metres).
+function renderQueueHotspot(state) {
+  const counts = new Map();
+  for (const v of state?.vehicles ?? []) {
+    if (v.speed === 0 && !v.in_cross && v.remaining_cells >= 0 && v.remaining_cells < 60) {
+      counts.set(v.link_id, (counts.get(v.link_id) ?? 0) + 1);
+    }
+  }
+  const peak = [...counts].sort(([aId,a],[bId,b])=>b-a || aId-bId)[0];
+  const link = peak && frame.geometry?.links.find(row=>row.id === peak[0]);
+  queueHotspot = link ? link.id : undefined;
+  const label = element('queue-hotspot');
+  label.textContent = !state ? '未载入场景' : !peak ? '暂无路段末端静止车辆' :
+    `${link?.label ?? '道路 ' + peak[0]} · ${peak[1]} 辆`;
+  label.title = '按各路段末端 60 个仿真单元内的静止车辆计数';
+  element('queue-locate').hidden = queueHotspot === undefined;
+}
+
+element('queue-locate').onclick = () => {
+  if (queueHotspot === undefined) return;
+  selection = {kind:'link', id:queueHotspot};
+  viewport = {zoom:1,x:0,y:0};
+  renderSelection();
+  drawMap();
+  element('map-title').scrollIntoView({block:'nearest'});
+};
+
 function render() {
   const {state, metrics, events} = frame;
+  const trial = frame.berlin_trial;
+  element('berlin-map-note').hidden = !trial;
+  element('berlin-edit-link').hidden = Boolean(replayFrames);
+  if (trial) element('berlin-map-summary').textContent = '柏林试跑 · 正交示意路网 · 车道连接和配时为演示 · 缺标左转：' +
+    (trial.allow_unmarked_left ? '试跑允许（推断）' : '试跑默认禁用');
+  const report = frame.geometry?.junction_repair;
+  const repairNote = element('junction-repair-note');
+  const repairedIds = [...new Set(report?.modified.map(item => item.junction_id) ?? [])];
+  const repaired = repairedIds.length, skipped = report?.skipped.length ?? 0;
+  repairNote.hidden = !state || !(repaired || skipped);
+  const reportKey = JSON.stringify(report);
+  if (reportKey !== repairReportKey) {
+    repairReportKey = reportKey;
+    element('junction-repair-summary').textContent = [
+      repaired ? `已自动整理 ${repaired} 个路口的车道端点和停止线（仿真推断）` : '',
+      skipped ? `${skipped} 个路口未调整` : '',
+    ].filter(Boolean).join(' · ');
+    const labels = {unsupported_topology:'不是受支持的四臂路口', unsupported_geometry:'曲线、共享基线或几何不明确',
+      insufficient_approach_length:'车道长度不足'};
+    const items = [...repairedIds.map(id => `路口 ${id}：已根据相邻行车道宽度推算停止线位置`),
+      ...(report?.skipped ?? []).map(item => `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
+    element('junction-repair-list').replaceChildren(...items.map(text => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    }));
+  }
   element('tick').textContent = state?.step ?? '—';
   element('active').textContent = state?.active_vehicles ?? '—';
   element('stationary').textContent = state ? metrics.stationary : '—';
@@ -258,17 +360,21 @@ function render() {
   element('flow').textContent = state && metrics.exit_rate_per_minute != null ? metrics.exit_rate_per_minute.toFixed(1) : '—';
   element('delay').textContent = state ? metrics.stopped_vehicle_steps : '—';
   element('conservation').textContent = state ? metrics.conservation_gap ?? '—' : '—';
-  element('map-count').textContent = frame.geometry
+  element('map-count').textContent = state && frame.geometry
     ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个路口` : '';
   element('map-message').hidden = Boolean(state);
   if (frame.error) feedback(frame.error);
   renderSignals();
   renderDemand();
   renderControls();
+  renderQueueHotspot(state);
+  element('event-empty').hidden = events.length > 0;
   element('events').replaceChildren(...events.slice().reverse().map(event => {
     const row = document.createElement('li');
     const step = event.step == null ? '' : ` · 第 ${event.step} 步`;
-    const receipt = event.receipt ? ` · 指令 ${event.receipt.command_id} 已接受` : '';
+    const receipt = event.action === 'move_vehicle' && event.receipt
+      ? ` · 车辆 ${event.receipt.vehicle_id} → 道路 ${event.receipt.link_id}，车道 ${event.receipt.lane_id}`
+      : event.receipt?.command_id != null ? ` · 指令 ${event.receipt.command_id} 已接受` : '';
     row.textContent = `${actionLabels[event.action] ?? event.action}${step}${receipt}${event.message ? ` · ${event.message}` : ''}`;
     return row;
   }));
@@ -291,14 +397,17 @@ function prepareCanvas(canvas, context) {
 
 function drawTrend() {
   const {width, height} = prepareCanvas(trend, trendCtx);
-  element('trend-empty').hidden = observations.length > 0;
+  const empty = element('trend-empty');
+  empty.hidden = observations.length > 0;
+  empty.textContent = frame?.state ? '运行后显示观测走势' : '载入场景后显示观测数据';
   if (!observations.length || width <= 52 || height <= 28) {
     element('trend-range').textContent = '';
     return;
   }
   const first = observations[0].step;
   const last = observations.at(-1).step;
-  element('trend-range').textContent = `仿真步 ${first}–${last} · ${observations.length} 个观测帧`;
+  element('trend-range').textContent = first === last ? `第 ${first} 步 · 现有 1 个观测帧` :
+    `仿真步 ${first}–${last} · ${observations.length} 个观测帧`;
   const maximum = Math.ceil(Math.max(...observations.map(sample => sample.active), 4) / 4) * 4;
   const left = 41, right = width - 16, top = 8, bottom = height - 12;
   trendCtx.font = '11px "Segoe UI", sans-serif';
@@ -349,56 +458,109 @@ function circle(x, y, radius, color) {
   ctx.fill();
 }
 
-function roadKey(points) {
-  const ends = [points[0].join(','), points.at(-1).join(',')];
-  return ends.sort().join('|');
+// Baselines are the left edge of a directed carriageway, not its center.
+// In screen coordinates the engine's left normal is (dy, -dx).
+function roadStripe(points, offset) {
+  return points.map(([x, y], index) => {
+    const normal = (a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const length = Math.hypot(dx, dy);
+      return length ? [dy / length, -dx / length] : [0, 0];
+    };
+    const before = index ? normal(points[index - 1], points[index]) : null;
+    const after = index + 1 < points.length ? normal(points[index], points[index + 1]) : null;
+    const a = before ?? after, b = after ?? before;
+    const divisor = 1 + a[0] * b[0] + a[1] * b[1];
+    const miter = divisor > .25 ? [(a[0] + b[0]) / divisor, (a[1] + b[1]) / divisor] : b;
+    return [x + offset * miter[0], y + offset * miter[1]];
+  });
 }
 
-function drawVehicle(vehicle, center, selected) {
+function convexHull(points) {
+  const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const half = sorted => {
+    const hull = [];
+    for (const p of sorted) {
+      while (hull.length > 1 && turn(hull.at(-2), hull.at(-1), p) <= 0) hull.pop();
+      hull.push(p);
+    }
+    return hull.slice(0, -1);
+  };
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return [...half(sorted), ...half(sorted.reverse())];
+}
+
+function fillPolygon(points, color) {
+  if (points.length < 3) return;
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  points.slice(1).forEach(point => ctx.lineTo(...point));
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function vehicleDimensions(lanePixels) {
+  return {length: Math.max(2.5, lanePixels * .60), width: Math.max(1, lanePixels * .27)};
+}
+
+function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   const pose = vehiclePoses.get(vehicle.id);
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
   const image = vehicleArt[index];
-  const length = 18 * Math.sqrt(Math.min(5, Math.max(.75, viewport.zoom)));
-  const width = length / 2;
+  const {length, width} = vehicleDimensions(lanePixels);
   const stopped = vehicle.speed === 0;
   ctx.save();
   ctx.translate(...center);
+  if (preview) ctx.globalAlpha = .75;
   ctx.rotate(pose?.heading ?? 0);
-  if (selected || stopped) {
-    ctx.beginPath();
-    ctx.roundRect(-length / 2 - 2, -width / 2 - 2, length + 4, width + 4, 3);
-    ctx.strokeStyle = selected ? '#fff' : '#ffd070';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-  if (image?.complete && image.naturalWidth) {
+  if (image?.complete && image.naturalWidth && length >= 7) {
     ctx.drawImage(image, -length / 2, -width / 2, length, width);
   } else {
+    ctx.fillStyle = stopped ? '#ffd070' : '#6bc4ff';
     ctx.beginPath();
-    ctx.roundRect(-length / 2, -width / 2, length, width, 3);
-    ctx.fillStyle = ['#6bc4ff', '#bbc7d0', '#f4a365'][index] ?? '#6bc4ff';
+    ctx.roundRect(-length / 2, -width / 2, length, width, width * .22);
     ctx.fill();
-    ctx.fillStyle = '#28425a';
-    ctx.fillRect(-length * .24, -width * .34, length * .5, width * .68);
-    ctx.fillStyle = '#dbe8f1';
-    ctx.fillRect(length * .29, -width * .16, length * .08, width * .32);
-    ctx.fillStyle = '#ea6a62';
-    ctx.fillRect(-length * .43, -width * .22, length * .08, width * .44);
+  }
+  if (selected || (stopped && length >= 7)) {
+    const pad = selected ? 2 : .6;
+    ctx.beginPath();
+    ctx.roundRect(-length / 2 - pad, -width / 2 - pad, length + 2 * pad, width + 2 * pad, width * .3);
+    ctx.strokeStyle = selected ? '#fff' : '#ffd070';
+    ctx.lineWidth = selected ? 1.25 : .8;
+    ctx.stroke();
   }
   ctx.restore();
-  hitTargets.push({kind: 'vehicle', id: vehicle.id, center, radius: length / 2 + 2});
+  if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id,
+    center, radius: Math.max(6, length / 2 + 2)});
+}
+
+function signalBar(point, endpoint, previous, lanePixels) {
+  const dx = endpoint[0] - previous[0], dy = endpoint[1] - previous[1];
+  const length = Math.hypot(dx, dy);
+  if (!length) return null;
+  const ux = dx / length, uy = dy / length;
+  // The engine supplies the center of the last approach cell. Place the
+  // marker just across the stop line, clear of waiting vehicle bodies.
+  const gap = Math.min(4, lanePixels * .18);
+  const span = Math.min(7, lanePixels * .30);
+  const x = point[0] + ux * gap, y = point[1] + uy * gap;
+  return [[x - uy * span, y + ux * span], [x + uy * span, y - ux * span]];
 }
 
 function drawMap() {
   const {width, height} = prepareCanvas(map, ctx);
   hitTargets = [];
+  mapProjection = undefined;
   for (let x = 20; x < width; x += 24) {
     for (let y = 20; y < height; y += 24) circle(x, y, .8, '#2a4053');
   }
-  if (!frame?.state || !frame.geometry?.links.length) return;
-  const {junctions} = frame.geometry;
-  const links = frame.geometry.links.filter(link => link.points.length >= 2);
+  const geometry = frame?.geometry;
+  if (!frame?.state || !geometry?.links.length) return;
+  const links = geometry.links.filter(link => link.points.length >= 2);
   if (!links.length) return;
+  const laneWidth = geometry.lane_width ?? 10;
+  const margin = Math.max(...links.map(link => link.lanes)) * laneWidth;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const link of links) {
     for (const [x, y] of link.points) {
@@ -408,53 +570,82 @@ function drawMap() {
       maxY = Math.max(maxY, y);
     }
   }
-  const scale = viewport.zoom * Math.min(Math.max(1, width - 84) / Math.max(maxX - minX, 1),
-                                         Math.max(1, height - 84) / Math.max(maxY - minY, 1));
+  const scale = viewport.zoom * Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
+                                         Math.max(1, height - 52) / (maxY - minY + 2 * margin));
+  const lanePixels = scale * laneWidth;
+  const ySign = frame.berlin_trial ? 1 : -1;
+  const stripeSign = -ySign;
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
-                         height / 2 + viewport.y - (y - (minY + maxY) / 2) * scale];
+                       height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
+  mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
+                            ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
-  const roadCounts = new Map();
+  const approaches = frame.signals.flatMap(junction => junction.phases.flatMap(phase =>
+    phase.approaches.map(approach => ({...approach, color: phase.color}))));
+  const stopByLink = new Map(approaches.map(approach => [approach.link_id, [approach.x, approach.y]]));
+  const roads = new Map();
+  const junctionEdges = new Map();
   for (const link of links) {
-    const key = roadKey(link.points);
-    roadCounts.set(key, (roadCounts.get(key) ?? 0) + 1);
-  }
-  ctx.lineJoin = 'round';
-  for (const link of links) {
-    let line = link.points.map(point => at(...point));
-    let roadWidth = 16 + 6 * link.lanes;
-    if (roadCounts.get(roadKey(link.points)) === 2 && line.length === 2) {
-      roadWidth /= 2;
-      const dx = line[1][0] - line[0][0], dy = line[1][1] - line[0][1];
-      const length = Math.hypot(dx, dy);
-      if (length) line = line.map(([x, y]) => [x + dy * roadWidth / (2 * length), y - dx * roadWidth / (2 * length)]);
+    const points = link.points.filter((p, i, all) => !i || p[0] !== all[i - 1][0] || p[1] !== all[i - 1][1]);
+    if (points.length < 2) continue;
+    // Old offline replays do not store directed endpoint metadata. Use the
+    // captured approach, when available, to recover its direction.
+    const stop = stopByLink.get(link.id);
+    if (!('end_junction' in link) && stop &&
+        Math.hypot(stop[0] - points[0][0], stop[1] - points[0][1]) <
+        Math.hypot(stop[0] - points.at(-1)[0], stop[1] - points.at(-1)[1])) points.reverse();
+    const line = points.map(point => at(...point));
+    const edge = roadStripe(line, stripeSign * link.lanes * lanePixels);
+    roads.set(link.id, {link, line, edge});
+    for (const [junction, i] of [[link.start_junction, 0], [link.end_junction, line.length - 1]]) {
+      if (junction == null) continue;
+      if (!junctionEdges.has(junction)) junctionEdges.set(junction, []);
+      junctionEdges.get(junction).push(line[i], edge[i]);
     }
-    stroke(line, roadWidth + 6, '#101821');
-    stroke(line, roadWidth + 2, selected('link', link.id) ? '#6bc4ff' : '#7c8d99');
-    stroke(line, roadWidth, '#344453');
-    if (link.lanes > 1) stroke(line, 1, '#a0aebb', [8, 9]);
-    hitTargets.push({kind: 'link', id: link.id, line, radius: roadWidth / 2});
   }
-  for (const junction of junctions) {
+
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  for (const junction of geometry.junctions) {
     const center = at(junction.x, junction.y);
-    const radius = Math.max(16, junction.radius * scale);
-    if (selected('junction', junction.id)) circle(...center, radius + 2, '#6bc4ff');
-    circle(...center, radius, '#344453');
-    hitTargets.push({kind: 'junction', id: junction.id, center, radius});
+    const edges = junctionEdges.get(junction.id);
+    if (edges?.length >= 3) fillPolygon(convexHull([...edges, center]), selected('junction', junction.id) ? '#53758a' : '#344453');
+    else if (junction.radius > 0) circle(...center, junction.radius * scale, '#344453');
+    hitTargets.push({kind: 'junction', id: junction.id, center,
+      radius: Math.max(5, ...((edges ?? []).map(p => Math.hypot(p[0] - center[0], p[1] - center[1]))))});
   }
-  const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff6e6d'};
-  for (const signal of frame.signals) {
-    for (const phase of signal.phases) {
-      for (const approach of phase.approaches) {
-        const point = at(approach.x, approach.y);
-        circle(...point, 5, '#102225');
-        circle(...point, 3.5, lightColors[phase.color] ?? '#a9a9a9');
+  for (const {link, line, edge} of roads.values()) {
+    fillPolygon([...line, ...edge.slice().reverse()], '#344453');
+    const active = selected('link', link.id);
+    stroke(line, active ? 1.6 : .75, active ? '#6bc4ff' : '#9eabac');
+    stroke(edge, active ? 1.6 : .75, active ? '#6bc4ff' : '#788d9e');
+    if (lanePixels >= 2.5) {
+      for (let lane = 1; lane < link.lanes; lane++) {
+        stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, '#8496a6', [lanePixels * 1.6, lanePixels * 1.3]);
       }
     }
+    hitTargets.push({kind: 'link', id: link.id, line: roadStripe(line, stripeSign * link.lanes * lanePixels / 2),
+      radius: link.lanes * lanePixels / 2});
   }
+
   for (const vehicle of frame.state.vehicles) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
-    const center = at(vehicle.x, vehicle.y);
-    drawVehicle(vehicle, center, selected('vehicle', vehicle.id));
+    const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
+    drawVehicle(vehicle, moving ? drag.preview : at(vehicle.x, vehicle.y),
+                moving || selected('vehicle', vehicle.id), lanePixels, Boolean(moving));
+  }
+  const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
+  const marked = new Set();
+  for (const approach of approaches) {
+    const road = roads.get(approach.link_id);
+    const key = `${approach.link_id}:${approach.lane_id}`;
+    if (!road || marked.has(key) || !Number.isFinite(approach.x) || !Number.isFinite(approach.y)) continue;
+    marked.add(key);
+    const bar = signalBar(at(approach.x, approach.y), road.line.at(-1), road.line.at(-2), lanePixels);
+    if (!bar) continue;
+    const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
+    stroke(bar, thickness + 1, '#152731');
+    stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
   }
 }
 
@@ -474,34 +665,97 @@ map.addEventListener('click', event => {
   renderSelection();
   drawMap();
 });
+function pointOnMap(event) {
+  const bounds = map.getBoundingClientRect();
+  return [event.clientX - bounds.left, event.clientY - bounds.top];
+}
+
+function vehicleAt(point) {
+  let nearest, distance = Infinity;
+  for (const target of hitTargets) {
+    if (target.kind !== 'vehicle') continue;
+    const d = Math.hypot(point[0] - target.center[0], point[1] - target.center[1]);
+    if (d <= target.radius && d < distance) { nearest = target; distance = d; }
+  }
+  return nearest;
+}
+
 map.addEventListener('pointerdown', event => {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || !event.isPrimary || drag) return;
   suppressClick = false;
-  drag = {x: event.clientX, y: event.clientY, mapX: viewport.x, mapY: viewport.y};
+  const vehicle = !replayFrames && online && !pending && ['paused', 'running'].includes(frame?.mode)
+    ? vehicleAt(pointOnMap(event)) : undefined;
+  drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
+          mapX: viewport.x, mapY: viewport.y, vehicle, scenario: frame?.scenario,
+          boundary: frame?.mode === 'paused' ? frame : undefined};
   map.setPointerCapture(event.pointerId);
 });
 map.addEventListener('pointermove', event => {
-  if (!drag) return;
+  if (!drag || drag.pointer !== event.pointerId) return;
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
   if (Math.hypot(dx, dy) < 4 && !suppressClick) return;
   suppressClick = true;
-  viewport.x = drag.mapX + dx;
-  viewport.y = drag.mapY + dy;
+  if (drag.vehicle) {
+    const active = drag;
+    active.preview = pointOnMap(event);
+    if (!active.boundary && !active.paused) {
+      element('map-edit-status').textContent = '正在暂停，松手后将车辆放到目标车道。';
+      active.paused = command('pause').then(ok => ok && frame?.mode === 'paused' ? frame : undefined);
+    }
+  } else {
+    viewport.x = drag.mapX + dx;
+    viewport.y = drag.mapY + dy;
+  }
   drawMap();
 });
-for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  map.addEventListener(event, () => { drag = undefined; });
+map.addEventListener('pointerup', async event => {
+  if (!drag || drag.pointer !== event.pointerId) return;
+  const {vehicle, preview, boundary, paused, scenario} = drag;
+  drag = undefined;
+  if (!vehicle || !preview || !mapProjection) return;
+  const [x, y] = mapProjection(...pointOnMap(event));
+  selection = vehicle;
+  drawMap();
+  const snapshot = boundary ?? await paused;
+  const status = element('map-edit-status');
+  if (!snapshot || snapshot.scenario !== scenario) {
+    status.textContent = '未能暂停当前场景，请重新拖动。';
+    return;
+  }
+  if (!snapshot.state?.vehicles.some(item => item.id === vehicle.id)) {
+    status.textContent = '这辆车已离开，请选择另一辆。';
+    return;
+  }
+  const moved = await command('move_vehicle', {vehicle_id: vehicle.id, x, y,
+    expected_step: snapshot.state.step, expected_revision: snapshot.revision});
+  status.textContent = moved ? `车辆 ${vehicle.id} 已放到目标车道。仿真保持暂停。` :
+    element('feedback').textContent || '仿真状态正在更新，请重新拖动。';
+});
+for (const event of ['pointercancel', 'lostpointercapture']) {
+  map.addEventListener(event, pointer => {
+    if (drag?.pointer !== pointer.pointerId) return;
+    drag = undefined;
+    element('map-edit-status').textContent = '';
+    drawMap();
+  });
 }
+function zoomMap(multiplier, x = map.clientWidth / 2, y = map.clientHeight / 2) {
+  if (!frame?.state || drag) return;
+  const zoom = Math.min(12, Math.max(.5, viewport.zoom * multiplier));
+  const ratio = zoom / viewport.zoom;
+  const dx = x - map.clientWidth / 2;
+  const dy = y - map.clientHeight / 2;
+  viewport = {zoom, x: dx - (dx - viewport.x) * ratio, y: dy - (dy - viewport.y) * ratio};
+  drawMap();
+}
+
 map.addEventListener('wheel', event => {
   if (!frame?.state) return;
   event.preventDefault();
-  const zoom = Math.min(8, Math.max(.5, viewport.zoom * Math.exp(-event.deltaY * .001)));
-  const ratio = zoom / viewport.zoom;
-  const dx = event.offsetX - map.clientWidth / 2;
-  const dy = event.offsetY - map.clientHeight / 2;
-  viewport = {zoom, x: dx - (dx - viewport.x) * ratio, y: dy - (dy - viewport.y) * ratio};
-  drawMap();
+  zoomMap(Math.exp(-event.deltaY * .001), event.offsetX, event.offsetY);
 }, {passive: false});
+element('zoom-in').onclick = () => zoomMap(1.75);
+element('zoom-out').onclick = () => zoomMap(1 / 1.75);
 
 new ResizeObserver(drawMap).observe(map);
 new ResizeObserver(drawTrend).observe(trend);
@@ -509,9 +763,11 @@ element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; drawMap()
 element('load').onclick = () => {
   const seedInput = element('seed');
   if (!seedInput.reportValidity()) return;
-  const data = {scenario: element('scenario').value};
+  const scenario = element('scenario').value;
+  const imported = scenario.startsWith('job-');
+  const data = imported ? {job_id: scenario.slice(4)} : {scenario};
   if (seedInput.value !== '') data.seed = seedInput.valueAsNumber;
-  command('load', data);
+  command(imported ? 'load_job' : 'load', data);
 };
 for (const action of ['run', 'pause', 'stop']) element(action).onclick = () => command(action);
 element('step').onclick = () => command('step', {count: 1});
@@ -613,6 +869,201 @@ function setupRoadnetImport() {
       load.disabled = false;
     }
   };
+}
+
+function setupOsmImport() {
+  const source = element('osm-selection'), fetchButton = element('osm-fetch');
+  const result = element('osm-result'), picker = element('osm-segment');
+  const direction = element('osm-reverse'), loadButton = element('osm-load');
+  const message = element('osm-feedback'), canvas = element('osm-preview');
+  let preview;
+  const paint = () => {
+    const context = canvas.getContext('2d');
+    const {width, height} = prepareCanvas(canvas, context);
+    const selected = preview?.segments.find(item => item.id === picker.value);
+    if (!selected) return;
+    const points = preview.segments.flatMap(item => item.points);
+    const minX = Math.min(...points.map(p => p[0])), minY = Math.min(...points.map(p => p[1]));
+    const maxX = Math.max(...points.map(p => p[0])), maxY = Math.max(...points.map(p => p[1]));
+    const scale = Math.min(Math.max(1, width-32)/Math.max(1, maxX-minX),
+                           Math.max(1, height-32)/Math.max(1, maxY-minY));
+    const at = ([x,y]) => [width/2+(x-(minX+maxX)/2)*scale, height/2-(y-(minY+maxY)/2)*scale];
+    for (const route of [...preview.segments.filter(item => item !== selected), selected]) {
+      const active = route === selected;
+      context.beginPath();
+      context.moveTo(...at(route.points[0]));
+      route.points.slice(1).forEach(p => context.lineTo(...at(p)));
+      context.strokeStyle = active ? '#6bc4ff' : '#526779';
+      context.lineWidth = active ? 4 : 1.25;
+      context.stroke();
+    }
+    const ends = [selected.points[0], selected.points.at(-1)];
+    if (direction.checked) ends.reverse();
+    for (const [i, point] of ends.entries()) {
+      const [x, y] = at(point);
+      context.beginPath();
+      context.arc(x, y, 4, 0, 2*Math.PI);
+      context.fillStyle = i ? '#ffd070' : '#a7ed6a';
+      context.fill();
+    }
+  };
+  const showSelected = () => {
+    const item = preview?.segments.find(route => route.id === picker.value);
+    if (!item) return;
+    direction.disabled = !item.reverse_allowed;
+    if (direction.disabled) direction.checked = false;
+    element('osm-summary').textContent = item.length_m + ' 米 · ' +
+      Math.round(item.speed_mps * 3.6) + ' 千米/小时' + (item.speed_assumption ? '（仿真假设）' : '（地图限速）') +
+      ' · 单车道，默认每分钟 12 辆';
+    paint();
+  };
+  source.oninput = () => { preview = undefined; result.hidden = true; message.textContent = ''; };
+  picker.onchange = showSelected;
+  direction.onchange = paint;
+  new ResizeObserver(paint).observe(canvas);
+  element('osm-form').onsubmit = async event => {
+    event.preventDefault();
+    preview = undefined;
+    result.hidden = true;
+    fetchButton.disabled = source.disabled = true;
+    message.textContent = '正在截取 OpenStreetMap 道路…';
+    try {
+      preview = await apiPost('/api/roadnet/osm/preview', {selection: source.value.trim()}, 30000);
+      if (!preview.segments.length) {
+        message.textContent = '未找到可导入的 100–4000 米连续路段，请调整范围。';
+        return;
+      }
+      picker.replaceChildren(...preview.segments.map(item => new Option(item.name + ' · ' + item.length_m + ' 米', item.id)));
+      direction.checked = false;
+      result.hidden = false;
+      message.textContent = '亮线是当前选中路段。';
+      showSelected();
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      fetchButton.disabled = source.disabled = false;
+    }
+  };
+  loadButton.onclick = async () => {
+    if (!preview || pending) return;
+    loadButton.disabled = fetchButton.disabled = source.disabled = picker.disabled = true;
+    message.textContent = '正在用真实引擎验证选中路段…';
+    try {
+      const job = await apiPost('/api/roadnet/osm/compile',
+        {preview_id:preview.preview_id, segment_id:picker.value, reverse:direction.checked});
+      if (await command('load_job', {job_id: job.job_id})) {
+        message.textContent = '现实路段已载入并暂停，点击运行开始。';
+        element('live-controls').scrollIntoView({behavior:'smooth'});
+      } else message.textContent = element('feedback').textContent;
+    } catch (error) { message.textContent = error.message; }
+    finally { loadButton.disabled = fetchButton.disabled = source.disabled = picker.disabled = false; }
+  };
+}
+
+function setupBerlinImport() {
+  const flow = element('berlin-flow'), left = element('berlin-left'), details = element('berlin-details');
+  const start = element('berlin-start'), apply = element('berlin-apply');
+  const message = element('berlin-feedback'), badge = element('berlin-review-state');
+  const checks = [...document.querySelectorAll('.berlin-check')];
+  const inputs = checks.map(label => label.querySelector('input'));
+  const choseAllow = () => left.value === 'allow';
+  let data, busy = false, policy;
+  const drawSourceMap = () => {
+    const map = element('berlin-source-map'), [lon0,lat0] = data.center;
+    const ratio = Math.cos(lat0*Math.PI/180);
+    const project = ([lon,lat]) => [(lon-lon0)*ratio, lat0-lat];
+    const projected = data.approaches.map(item => item.geometry.map(project));
+    const scale = Math.min(137/Math.max(...projected.flat().map(p => Math.abs(p[0]))),
+                           67/Math.max(...projected.flat().map(p => Math.abs(p[1]))));
+    const node = (tag, attrs, content) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.entries(attrs).forEach(([key,value]) => el.setAttribute(key, value));
+      if (content) el.textContent = content;
+      return el;
+    };
+    map.replaceChildren(...projected.flatMap((points,i) => {
+      const pixels = points.map(([x,y]) => [160+x*scale,90+y*scale]);
+      const [x,y] = pixels[0];
+      return [node('polyline', {points:pixels.map(point => point.join(',')).join(' ')}),
+              node('text', {x,y:y+(y<90 ? -7 : 15)}, data.approaches[i].side)];
+    }), node('circle', {cx:160,cy:90,r:3}));
+  };
+  syncBerlinControls = () => {
+    const trial = frame?.berlin_trial;
+    if (trial && policy !== trial.allow_unmarked_left) {
+      policy = trial.allow_unmarked_left;
+      left.value = policy ? 'allow' : 'deny';
+    }
+    if (!trial) policy = undefined;
+    const review = flow.value === 'review';
+    const locked = pending || busy || !online;
+    flow.disabled = left.disabled = busy || pending;
+    checks.forEach(label => { label.hidden = !review; });
+    inputs.forEach(input => { input.disabled = locked; });
+    start.textContent = review ? '确认后试跑' : '用当前规则试跑';
+    start.disabled = locked || !data || (review && inputs.some(input => !input.checked));
+    apply.hidden = !trial;
+    apply.disabled = locked || !frame?.state || choseAllow() === trial?.allow_unmarked_left;
+    badge.hidden = !trial;
+    badge.textContent = trial?.flow === 'review' ? '已审核 · 演示配置' : '未审核 · 演示配置';
+  };
+  flow.onchange = () => {
+    inputs.forEach(input => { input.checked = false; });
+    details.open ||= flow.value === 'review';
+    syncBerlinControls();
+  };
+  details.addEventListener('toggle', () => {
+    if (!details.open && flow.value === 'review' && inputs.some(input => !input.checked)) details.open = true;
+  });
+  left.onchange = () => {
+    inputs.find(input => input.value === 'turns').checked = false;
+    syncBerlinControls();
+  };
+  inputs.forEach(input => { input.onchange = syncBerlinControls; });
+  start.onclick = async () => {
+    busy = true;
+    message.textContent = '正在编译路口并启动引擎…';
+    try {
+      const ok = await command('run_berlin', {flow:flow.value, allow_unmarked_left:choseAllow(),
+        reviewed:flow.value === 'review' ? inputs.filter(input => input.checked).map(input => input.value) : []});
+      message.textContent = ok ? '柏林路口正在试跑。可在此修改规则，无需重启。' : element('feedback').textContent;
+      if (ok) element('live-controls').scrollIntoView({behavior:'smooth'});
+    } finally {
+      busy = false;
+      syncBerlinControls();
+    }
+  };
+  apply.onclick = async () => {
+    busy = true;
+    try {
+      const ok = await command('berlin_left_policy', {allow_unmarked_left:choseAllow()});
+      const affected = frame?.berlin_trial?.approaches.filter(item => item.left_source === 'not_mapped').length;
+      message.textContent = ok ? (affected ? '规则已更新，只影响之后生成的车辆。'
+        : '规则已更新。当前四个入口都有左转标注，没有车流因此改变。') : element('feedback').textContent;
+    } finally {
+      busy = false;
+      syncBerlinControls();
+    }
+  };
+  fetch('/api/roadnet/berlin', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(value => {
+    data = value;
+    drawSourceMap();
+    const mapped = data.approaches.filter(item => item.left_source === 'mapped').length;
+    element('berlin-coverage').textContent = `${mapped} / ${data.approaches.length} 个主入口有左转标注。已标左转在试跑中保留。`;
+    element('berlin-approaches').replaceChildren(...data.approaches.map(item => {
+      const li = document.createElement('li'), link = document.createElement('a');
+      link.href = 'https://www.openstreetmap.org/way/' + item.way_id;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = `${item.side} · ${item.tags.name}`;
+      const labels = {left:'左转', through:'直行', right:'右转', none:'未指定'};
+      const turn = item.tags['turn:lanes']?.split('|').map(lane =>
+        lane.split(';').map(value => labels[value] ?? value).join('或')).join(' / ');
+      li.append(link, ` · 地图车道数 ${item.tags.lanes ?? '未标'} · ${turn ?? '地图未标车道转向'}`);
+      return li;
+    }));
+    syncBerlinControls();
+  }).catch(error => { message.textContent = '未能加载柏林路口资料。' + error.message; });
 }
 
 function setupExperimentAgent() {
@@ -795,6 +1246,9 @@ if (replayFrames) {
 } else {
   setupExperimentAgent();
   setupRoadnetImport();
+  setupOsmImport();
+  setupBerlinImport();
+  element('scenario').addEventListener('change', renderControls);
   setupObservationExport();
   fetch('/api/scenarios', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(({legacy}) => {
     if (!legacy?.length) return;
@@ -802,6 +1256,7 @@ if (replayFrames) {
     group.label = '旧版教学实验场景';
     for (const item of legacy) group.append(new Option(item.title, `legacy-${item.id}`));
     element('scenario').append(group);
+    if (frame) showLoadedScenario(frame.scenario);
   }).catch(() => {});
   renderControls();
   poll();

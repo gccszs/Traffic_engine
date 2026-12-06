@@ -10,19 +10,24 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 import threading
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 import xml.etree.ElementTree as ET
 
 from ai_lab import AiLab
+from berlin_junction import LEFT_WEIGHT, REVIEW_ITEMS, compile_berlin, describe as describe_berlin
 from engine_client import EngineClient, EngineError
 from decision_provider import JevProvider
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
+from osm_roadnet import fetch_ways, segments, selection as osm_selection
+from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
 from replay import render_replay
-from roadnet import compile_roadnet, load
+from roadnet import compile_roadnet, load, repair_junction_gates
 from traffic_metrics import TrafficMetrics
 
 
@@ -64,14 +69,39 @@ def load_geometry(scenario):
                                      for point in path.findtext("Points").strip().rstrip(',').split(",")]
         for path in road.findall("Baseline")
     }
+    nodes = {(kind, int(node.findtext("Object_ID"))):
+             (float(node.findtext("x")), float(node.findtext("y")))
+             for kind, tag in (("M", "MarginalPoint"), ("C", "Cross"))
+             for node in road.findall(tag)}
+
+    def endpoint(link, name):
+        end = link.find(name)
+        return end.findtext("Object_Type"), int(end.findtext("Object_ID"))
+
+    def distance2(a, b):
+        return sum((x - y) ** 2 for x, y in zip(a, b))
+
+    links = []
+    for link in road.findall("Link"):
+        start, end = endpoint(link, "Link_Start"), endpoint(link, "Link_End")
+        points = baselines[int(link.findtext("Path_ID"))]
+        # A legacy baseline can be shared by traffic in opposite directions.
+        start_xy, end_xy = nodes[start], nodes[end]
+        forward = distance2(points[0], start_xy) + distance2(points[-1], end_xy)
+        backward = distance2(points[-1], start_xy) + distance2(points[0], end_xy)
+        links.append({"id": int(link.findtext("Object_ID")),
+                      "label": link.findtext("Object_Label"),
+                      "lanes": int(link.findtext("Lane_Number")),
+                      "points": points[::-1] if backward < forward else points,
+                      "start_junction": start[1] if start[0] == "C" else None,
+                      "end_junction": end[1] if end[0] == "C" else None})
     return {
-        "links": [{"id": int(link.findtext("Object_ID")),
-                   "label": link.findtext("Object_Label"),
-                   "lanes": int(link.findtext("Lane_Number")),
-                   "points": baselines[int(link.findtext("Path_ID"))]}
-                  for link in road.findall("Link")],
-        "junctions": [{"id": int(cross.findtext("Cross_Id")),
-                       "x": float(cross.findtext("x")), "y": float(cross.findtext("y")),
+        # LANE_WIDTH in simulationengine/Setting.h, in engine drawing coordinates.
+        "lane_width": 10,
+        "links": links,
+        "junctions": [{"id": int(cross.findtext("Object_ID")),
+                       "x": float(cross.findtext("x")),
+                       "y": float(cross.findtext("y")),
                        "radius": float(cross.findtext("Cross_Radius"))}
                       for cross in road.findall("Cross")],
     }
@@ -83,9 +113,11 @@ class Sandbox:
         self.provider = BoundedProvider(provider) if provider else None
         self.data_dir = Path(data_dir)
         self.map_jobs = MapJobs(self.data_dir / 'map-jobs')
+        self.osm_previews = {}
         self.ai_lab = ai_lab if ai_lab is not None else AiLab.from_env()
         self.changed = threading.Condition()
         self.engine = None
+        self.map_stage = None
         self.scenario = None
         self.geometry = None
         self.state = None
@@ -95,6 +127,7 @@ class Sandbox:
         self.revision = 0
         self.error = None
         self.experiment = None
+        self.berlin_trial = None
         self.events = deque(maxlen=128)
         self.frames = deque(maxlen=180)
         self.traffic = TrafficMetrics()
@@ -231,6 +264,40 @@ class Sandbox:
             self.ai_lab = lab
         return lab.status()
 
+    def preview_osm(self, request):
+        if not isinstance(request, dict) or set(request) != {'selection'}:
+            raise ValueError('需要地图范围或 OpenStreetMap 链接。')
+        bounds = osm_selection(request['selection'])
+        candidates = segments(bounds, fetch_ways(bounds))
+        preview_id = uuid4().hex
+        with self.changed:
+            self.osm_previews[preview_id] = bounds, candidates
+            if len(self.osm_previews) > 8:
+                del self.osm_previews[next(iter(self.osm_previews))]
+        return {'preview_id': preview_id, 'bounds': bounds, 'segments': candidates}
+
+    def compile_osm(self, request):
+        if (not isinstance(request, dict) or set(request) != {'preview_id', 'segment_id', 'reverse'}
+                or not isinstance(request['preview_id'], str) or not isinstance(request['segment_id'], str)
+                or type(request['reverse']) is not bool):
+            raise ValueError('请选择预览中的道路与方向。')
+        with self.changed:
+            preview = self.osm_previews.get(request['preview_id'])
+        if not preview:
+            raise ValueError('地图预览已过期，请重新截取。')
+        bounds, candidates = preview
+        chosen = next((row for row in candidates if row['id'] == request['segment_id']), None)
+        if not chosen:
+            raise ValueError('所选路段不在这个范围内。')
+
+        def prove_native(scenario):
+            with EngineClient(self.exe, scenario, seed=723) as engine:
+                state = engine.step(3)
+                if state['step'] != 3 or not state['vehicles']:
+                    raise EngineError('实际引擎无法运行该截取路段，请选择另一条道路。')
+
+        return self.map_jobs.submit_osm(bounds, chosen, request['reverse'], prove_native)
+
     def inspect_roadnet(self, request):
         if not isinstance(request, dict) or set(request) not in ({'text'}, {'data_base64'}):
             raise ValueError('Expected road network file text or base64 bytes')
@@ -311,7 +378,7 @@ class Sandbox:
         return {"revision": self.revision, "scenario": self.scenario, "mode": self.mode,
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
-                "experiment": self.experiment,
+                "experiment": self.experiment, "berlin_trial": self.berlin_trial,
                 "signals": self.signals, "error": self.error,
                 "events": list(self.events)[-12:], "metrics": self.metrics}
 
@@ -326,8 +393,11 @@ class Sandbox:
         fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
                   "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "policy": {"policy"},
                   "load_job": {"job_id"},
+                  "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
+                  "berlin_left_policy": {"allow_unmarked_left"},
                   "demand": {"link_id", "vehicles_per_minute", "expected_step"},
-                  "phase": {"cross_id", "phase_id", "expected_step"}}
+                  "phase": {"cross_id", "phase_id", "expected_step"},
+                  "move_vehicle": {"vehicle_id", "x", "y", "expected_step", "expected_revision"}}
         optional = {"seed"} if action in ('load', 'load_job') else set()
         if action not in fields or set(request) - {"action"} - optional != fields[action]:
             raise ValueError("Invalid action or fields")
@@ -343,6 +413,31 @@ class Sandbox:
             return self._view()
 
     def _command(self, action, request):
+        if action == 'run_berlin':
+            flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
+            if (flow not in ('quick', 'review') or type(allow) is not bool or not isinstance(reviewed, list)
+                    or not all(isinstance(item, str) for item in reviewed)
+                    or sorted(reviewed) != (sorted(REVIEW_ITEMS) if flow == 'review' else [])):
+                raise ValueError('请选择快速试跑，或在审核模式下确认全部三类推断。')
+            scenario = self.data_dir / 'scenarios' / 'berlin-trial' / uuid4().hex
+            provenance = compile_berlin(scenario, allow)
+            self._load('berlin-trial', scenario, 2026)
+            self.berlin_trial = {**provenance, 'flow': flow, 'reviewed': reviewed}
+            self.mode = 'running'
+            return
+        if action == 'berlin_left_policy':
+            allow = request['allow_unmarked_left']
+            if type(allow) is not bool:
+                raise ValueError('请选择缺标左转的试跑规则。')
+            if self.berlin_trial is None or self.engine is None or self.state is None:
+                raise ValueError('请先启动柏林路口试跑。')
+            unknown = [a['origin_link'] for a in self.berlin_trial['approaches'] if a['left_source'] == 'not_mapped']
+            receipt = {}
+            if unknown and allow != self.berlin_trial['allow_unmarked_left']:
+                receipt = self.engine.set_trial_left(unknown, LEFT_WEIGHT if allow else 0, self.state['step'])
+                self._refresh()
+            self.berlin_trial = {**self.berlin_trial, 'allow_unmarked_left': allow}
+            return {**receipt, 'affected_approaches': len(unknown), 'allow_unmarked_left': allow}
         if action in ('load', 'load_job'):
             if action == 'load_job':
                 job_id = request['job_id']
@@ -404,6 +499,15 @@ class Sandbox:
                 receipt = self.engine.set_following(request["model"], self.state["step"])
                 self._refresh()
                 return receipt
+            elif action == 'move_vehicle':
+                if self.mode != 'paused':
+                    raise EngineError('请先暂停仿真，再拖动车辆。')
+                if type(request['expected_revision']) is not int or request['expected_revision'] != self.revision:
+                    raise EngineError('仿真状态已变化，请重新拖动车辆。')
+                receipt = self.engine.move_vehicle(request['vehicle_id'], request['x'], request['y'],
+                                                   request['expected_step'])
+                self._refresh()
+                return receipt
             elif action == 'demand':
                 if self.mode != 'paused':
                     raise EngineError('Pause before editing demand')
@@ -420,11 +524,24 @@ class Sandbox:
         return None
 
     def _load(self, name, scenario, seed, *, variant=None):
-        geometry = load_geometry(scenario)
         timeout = 60 if os.name == 'posix' and os.environ.get('SIMENGPI_WINE') else 15
-        engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
+        stage, engine = None, None
         traffic = TrafficMetrics()
         try:
+            report_path = scenario / 'manifest.json'
+            compiled = json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else {}
+            road = ET.parse(scenario / 'road.xml')
+            report = repair_junction_gates(road.getroot())
+            if report['modified']:
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                stage = TemporaryDirectory(prefix='junction-repair-', dir=self.data_dir)
+                prepared = Path(stage.name)
+                road.write(prepared / 'road.xml', encoding='utf-8', xml_declaration=True)
+                copyfile(scenario / 'od.xml', prepared / 'od.xml')
+                scenario = prepared
+            geometry = load_geometry(scenario)
+            geometry['junction_repair'] = report if report['modified'] else compiled.get('junction_repair', report)
+            engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
             state, signals = self._snapshot(engine)
             if variant:
                 engine.set_following(variant['model'], state['step'])
@@ -432,9 +549,13 @@ class Sandbox:
             metrics, demand = traffic.read(state, signals)
             self._stop()
         except Exception:
-            engine.close()
+            if engine:
+                engine.close()
+            if stage:
+                stage.cleanup()
             raise
         self.engine = engine
+        self.map_stage = stage
         self.state, self.signals = state, signals
         self.scenario, self.geometry = name, geometry
         self.mode, self.error = 'paused', None
@@ -447,9 +568,13 @@ class Sandbox:
         if self.engine:
             self.engine.close()
             self.engine = None
+        if self.map_stage:
+            self.map_stage.cleanup()
+            self.map_stage = None
         self.state, self.signals = None, []
         self.metrics = {}
         self.experiment = None
+        self.berlin_trial = None
         self.mode, self.error = "stopped", None
 
     def close(self):
@@ -491,6 +616,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Use the loopback server URL"})
         elif path == "/api/state":
             self.send_json(200, sandbox.view())
+        elif path == '/api/roadnet/berlin':
+            self.send_json(200, describe_berlin())
         elif path == '/api/scenarios':
             self.send_json(200, {'legacy': legacy_scenarios()})
         elif path == '/api/ai/status':
@@ -558,7 +685,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         if path not in ('/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
-                        '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect'):
+                        '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
+                        '/api/roadnet/osm/preview', '/api/roadnet/osm/compile'):
             self.send_json(404, {"error": "Unknown endpoint"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -581,6 +709,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = sandbox.ai_lab.suggest(request)
             elif path == '/api/ai/prepare':
                 result = sandbox.prepare_experiment(request)
+            elif path == '/api/roadnet/osm/preview':
+                result = sandbox.preview_osm(request)
+            elif path == '/api/roadnet/osm/compile':
+                result = sandbox.compile_osm(request)
             elif path == '/api/roadnet/inspect':
                 result = sandbox.inspect_roadnet(request)
             else:
@@ -610,6 +742,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=ROOT / "build/x64/Release/SimulationEngine.exe")
     parser.add_argument('--jev', action='store_true', help='Allow the explicitly selected Jev strategy to call the cloud')
     parser.add_argument('--open-browser', action='store_true', help='Open the system browser after startup')
+    parser.add_argument('--demo-berlin', action='store_true', help='Start the bundled Berlin intersection trial')
     args = parser.parse_args()
     if args.public_port is not None and (not args.container or not 1 <= args.public_port <= 65535):
         parser.error('--public-port requires --container and a port from 1 to 65535')
@@ -627,7 +760,8 @@ def main():
         sandbox = Sandbox(args.exe, provider=JevProvider() if args.jev else None)
         server.sandbox = sandbox
         try:
-            sandbox.command({"action": "load", "scenario": "straight"})
+            sandbox.command({'action':'run_berlin', 'flow':'quick', 'reviewed':[], 'allow_unmarked_left':False}
+                            if args.demo_berlin else {'action':'load', 'scenario':'straight'})
             url = f"http://127.0.0.1:{server.server_port}/"
             print(f"Traffic sandbox: {url}", flush=True)
             if args.open_browser:

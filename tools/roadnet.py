@@ -2,6 +2,7 @@
 No API calls, network access or model-generated executable code are involved.
 """
 import argparse
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -15,6 +16,7 @@ MIXED_PROFILE = 'legacy-f-mixed-v1'
 NETWORK_PROFILES = (JUNCTION_PROFILE, RAMP_PROFILE, MIXED_PROFILE)
 COORDINATES = {'crs':'local_cartesian','unit':'m','x_axis':'east','y_axis':'north'}
 RUNTIME = {'Car_Moving_Model_Type':'F','Meter_Per_Cell':1,'Pixel_Per_Cell':1,'step_seconds':1}
+NATIVE_LANE_WIDTH = 10
 
 class RoadnetError(ValueError):
     pass
@@ -96,6 +98,100 @@ def row(parent, tag, **values):
     for key, value in values.items():
         child(node, key, value)
     return node
+
+
+def repair_junction_gates(road):
+    """Repair only unambiguous collapsed approaches; never infer connectivity."""
+    nodes, junctions, usage, incident = {}, {}, Counter(), defaultdict(list)
+    for tag, kind in (('MarginalPoint', 'M'), ('Cross', 'C')):
+        for element in road.findall(tag):
+            key = (kind, int(element.findtext('Object_ID')))
+            nodes[key] = (int(element.findtext('x')), int(element.findtext('y')))
+            if kind == 'C':
+                junctions[key] = element
+    baselines = {int(e.findtext('Path_ID')): e for e in road.findall('Baseline')}
+    for link in road.findall('Link'):
+        ends = tuple((link.findtext(f'{tag}/Object_Type'), int(link.findtext(f'{tag}/Object_ID')))
+                     for tag in ('Link_Start', 'Link_End'))
+        path_id = int(link.findtext('Path_ID'))
+        usage[path_id] += 1
+        for index, key in enumerate(ends):
+            if key in junctions:
+                incident[key].append((path_id, ends[1-index], index,
+                                      int(link.findtext('Lane_Number')), link.findtext('Is_Curve')))
+    repaired, skipped, preserved, updates = [], [], [], {}
+    for key, junction in junctions.items():
+        links = incident[key]
+        if junction.findtext('Cross_Type') != '0' or len(links) != 8:
+            skipped.append({'junction_id': key[1], 'reason':'unsupported_topology'})
+            continue
+        cx, cy = nodes[key]
+        arms, edits, valid = defaultdict(list), [], True
+        for path_id, other, end, lanes, curve in links:
+            if usage[path_id] != 1 or curve != '0' or other not in nodes or path_id not in baselines:
+                valid = False
+                break
+            ox, oy = nodes[other]
+            dx, dy = ox-cx, oy-cy
+            if (dx == 0) == (dy == 0):
+                valid = False
+                break
+            direction = ((dx > 0)-(dx < 0), (dy > 0)-(dy < 0))
+            arms[direction].append((end, lanes))
+            baseline = baselines[path_id]
+            if baseline.findtext('Point_Count') != '2':
+                valid = False
+                break
+            points = [tuple(map(int, value.split())) for value in baseline.findtext('Points').strip().rstrip(',').split(',')]
+            if len(points) != 2 or any(len(p) != 2 for p in points):
+                valid = False
+                break
+            u, v = direction
+            distances = [(x-cx)*u + (y-cy)*v for x,y in points]
+            if (min(distances) < 0 or max(distances) > abs(dx)+abs(dy) or distances[0] == distances[1]
+                    or any((x-cx)*v != (y-cy)*u for x,y in points)):
+                valid = False
+                break
+            index = 0 if distances[0] < distances[1] else 1
+            edits.append((path_id, index, distances[index], direction, points))
+        if not valid or len(arms) != 4 or any(sorted(end for end, _ in arm) != [0, 1] for arm in arms.values()):
+            skipped.append({'junction_id':key[1], 'reason':'unsupported_geometry'})
+            continue
+        if all(distance > 0 for _, _, distance, _, _ in edits):
+            preserved.append(key[1])
+            continue
+        widths = {arm:max(lanes for _, lanes in members) * NATIVE_LANE_WIDTH for arm,members in arms.items()}
+        for path_id, index, distance, (u,v), points in edits:
+            if distance:
+                continue
+            setback = max(widths[v,u], widths[-v,-u]) + 5
+            gate = (cx+u*setback, cy+v*setback)
+            edits_key = path_id, index
+            updates[edits_key] = (key[1], gate, points)
+    # Check both ends together. Skip an entire junction if one of its repaired
+    # arms would become too short, including back-to-back short junctions.
+    rejected = set()
+    for path_id, index in updates:
+        entries = [updates.get((path_id, i)) for i in (0, 1)]
+        original = updates[path_id,index][2]
+        points = [entry[1] if entry else original[i] for i,entry in enumerate(entries)]
+        delta = tuple(b-a for a,b in zip(*points))
+        original_delta = tuple(b-a for a,b in zip(*original))
+        if math.hypot(*delta) < 2*NATIVE_LANE_WIDTH or sum(a*b for a,b in zip(delta, original_delta)) <= 0:
+            rejected.update(entry[0] for entry in entries if entry)
+    for key in sorted(rejected):
+        skipped.append({'junction_id':key, 'reason':'insufficient_approach_length'})
+    for path_id in sorted({path_id for path_id, _ in updates}):
+        entries = [updates.get((path_id, index)) for index in (0, 1)]
+        original = next(entry[2] for entry in entries if entry)
+        points = original.copy()
+        for i,entry in enumerate(entries):
+            if entry and entry[0] not in rejected:
+                points[i] = entry[1]
+                repaired.append({'junction_id':entry[0], 'path_id':path_id, 'point':entry[1]})
+        if points != original:
+            baselines[path_id].find('Points').text = ','.join(f'{x} {y}' for x,y in points)
+    return {'modified': repaired, 'preserved': preserved, 'skipped': skipped}
 
 
 def cardinal_layout(doc):
@@ -259,6 +355,7 @@ def compile_cardinal(doc, output):
                 'signal_phases':phase_maps, 'runtime_requirements':RUNTIME,
                 'warnings':['Metered T-node merge with legacy intersection cells and fixed timing. No calibrated gap-acceptance model.' if ramps else
                             'Cardinal, bidirectional, three-lane links with legacy signal timing. No geographic projection.']}
+    manifest['junction_repair'] = repair_junction_gates(road)
     return write_compiled(output, road, od, manifest)
 
 

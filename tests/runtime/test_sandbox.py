@@ -4,6 +4,8 @@ from http.client import HTTPResponse
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 import json
+import math
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -11,6 +13,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 import xml.etree.ElementTree as ET
@@ -45,7 +48,8 @@ class SandboxIntegration(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(dir=ROOT / 'build')
         self.addCleanup(temp.cleanup)
-        sandbox = Sandbox(ROOT / "build/x64/Release/SimulationEngine.exe", data_dir=temp.name, ai_lab=AiLab())
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / "build/x64/Release/SimulationEngine.exe"))
+        sandbox = Sandbox(exe, data_dir=temp.name, ai_lab=AiLab())
         self.addCleanup(sandbox.close)
         sandbox.command({"action": "load", "scenario": "straight"})
         if not USE_TCP:
@@ -177,6 +181,225 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertTrue(frame['geometry']['links'])
                 self.assertEqual(frame['state']['step'], 0)
                 self.assertEqual(self.command('step', count=2)['state']['step'], 2)
+
+    def test_drag_moves_real_vehicle_and_rejects_invalid_state(self):
+        self.command('load', scenario='straight', seed=723)
+        frame = self.command('step', count=3)
+        car = frame['state']['vehicles'][0]
+        target = dict(vehicle_id=car['id'], x=150, y=car['y'], expected_step=frame['state']['step'],
+                      expected_revision=frame['revision'])
+        self.command('move_vehicle', status=409, **{**target, 'y': car['y'] + 150})
+        before = json.loads(self.read('/api/state'))
+        self.assertEqual(before['state']['vehicles'], frame['state']['vehicles'])
+        moved = self.command('move_vehicle', **target)
+        self.assertEqual(moved['state']['step'], frame['state']['step'])
+        self.assertEqual(moved['state']['active_vehicles'], frame['state']['active_vehicles'])
+        placed = next(v for v in moved['state']['vehicles'] if v['id'] == car['id'])
+        self.assertAlmostEqual(placed['x'], 150, delta=1)
+        self.assertEqual(placed['speed'], 0)
+        self.command('move_vehicle', status=409, **target)
+        final = self.command('step', count=3)
+        advanced = next(v for v in final['state']['vehicles'] if v['id'] == car['id'])
+        self.assertGreater(advanced['x'], placed['x'])
+        locations = [(v['link_id'], v['lane_id'], v['cell_id']) for v in final['state']['vehicles']]
+        self.assertEqual(len(locations), len(set(locations)))
+
+    def test_osm_crop_prepare_and_load_real_engine(self):
+        way = dict(type='way', id=123, tags=dict(highway='residential', name='Example Road', maxspeed='50'),
+                   geometry=[dict(lon=13.39, lat=52.516), dict(lon=13.40, lat=52.517),
+                             dict(lon=13.407, lat=52.518), dict(lon=13.42, lat=52.519)])
+        # Only the network fetch is mocked. Preview clipping, XML generation,
+        # the native engine probe and the sandbox run use production paths.
+        with patch('sandbox_server.fetch_ways', return_value=[way]):
+            code, raw = self.request('/api/roadnet/osm/preview',
+                                     json.dumps({'selection':'13.395,52.513,13.412,52.523'}).encode())
+        self.assertEqual(code, 200, raw)
+        preview = json.loads(raw)
+        road, = preview['segments']
+        self.assertEqual(road['points'][0][0], 0)
+        self.assertGreater(len(road['points']), 2)
+        code, raw = self.request('/api/roadnet/osm/compile', json.dumps(dict(
+            preview_id=preview['preview_id'], segment_id=road['id'], reverse=False)).encode())
+        self.assertEqual(code, 200, raw)
+        job = json.loads(raw)
+        self.assertEqual(job['provenance']['way_id'], 123)
+        loaded = self.command('load_job', job_id=job['job_id'], seed=723)
+        self.assertEqual(loaded['geometry']['links'][0]['points'], road['points'])
+        self.assertEqual(self.command('step', count=30)['state']['step'], 30)
+
+    def test_berlin_junction_gates_and_drag_from_intersection(self):
+        self.command('run_berlin', flow='quick', reviewed=[], allow_unmarked_left=False)
+        self.command('pause')
+        for _ in range(70):
+            frame = self.command('step', count=1)
+            cars = [v for v in frame['state']['vehicles'] if v['in_cross']]
+            if cars:
+                break
+        self.assertTrue(cars)
+        links = {link['id']: link for link in frame['geometry']['links']}
+        by_link = {}
+        for phase in frame['signals'][0]['phases']:
+            for light in phase['approaches']:
+                by_link.setdefault(light['link_id'], []).append(light)
+        self.assertEqual(sorted(map(len, by_link.values())), [3, 3, 3, 3])
+        for link_id, lights in by_link.items():
+            (ax, ay), (ex, ey) = links[link_id]['points']
+            length = math.hypot(ex - ax, ey - ay)
+            self.assertAlmostEqual(math.hypot(ex, ey), 35)
+            for light in lights:
+                px, py = light['x'] - ex, light['y'] - ey
+                self.assertAlmostEqual((px * (ex - ax) + py * (ey - ay)) / length, 0, delta=2)
+                self.assertAlmostEqual((-px * (ey - ay) + py * (ex - ax)) / length,
+                                       (light['lane_id'] + .5) * 10, delta=1)
+        car = cars[0]
+        target = links[car['destination_link_id']]
+        (ax, ay), (bx, by) = target['points']
+        length = math.hypot(bx-ax, by-ay)
+        x = (ax+bx)/2 - 25*(by-ay)/length
+        y = (ay+by)/2 + 25*(bx-ax)/length
+        args = dict(vehicle_id=car['id'], expected_step=frame['state']['step'], expected_revision=frame['revision'])
+        self.command('move_vehicle', status=409, x=0, y=0, **args)
+        unchanged = json.loads(self.read('/api/state'))
+        self.assertEqual(unchanged['state']['vehicles'], frame['state']['vehicles'])
+        placed = self.command('move_vehicle', x=x, y=y, **args)
+        vehicle = next(v for v in placed['state']['vehicles'] if v['id'] == car['id'])
+        self.assertFalse(vehicle['in_cross'])
+        self.assertEqual(vehicle['link_id'], target['id'])
+        self.assertEqual(vehicle['destination_link_id'], car['destination_link_id'])
+        self.assertEqual(placed['state']['active_vehicles'], frame['state']['active_vehicles'])
+        final = self.command('step', count=15)
+        self.assertGreater(final['state']['step'], placed['state']['step'])
+        self.assertEqual(final['metrics']['conservation_gap'], 0)
+        live = final['state']['vehicles']
+        cells = [(v['cross_id'], v['cross_lane_id'], v['cross_cell_id']) if v['in_cross']
+                 else (v['link_id'], v['lane_id'], v['cell_id']) for v in live]
+        self.assertEqual(len(live), len({(v['in_cross'], *cell) for v, cell in zip(live, cells)}))
+
+    def test_loader_repairs_existing_unmodified_xml_in_a_staged_copy(self):
+        from roadnet import compile_roadnet, load
+        with TemporaryDirectory(dir=ROOT / 'build') as tmp:
+            source = compile_roadnet(load(ROOT / 'tests/roadnet/junction.json'), Path(tmp))
+            road_path = source / 'road.xml'
+            tree = ET.parse(road_path)
+            paths = {int(b.findtext('Path_ID')):b.find('Points') for b in tree.findall('Baseline')}
+            for link in tree.findall('Link'):
+                ends_at_center = link.findtext('Link_End/Object_Type') == 'C'
+                baseline = paths[int(link.findtext('Path_ID'))]
+                points = baseline.text.split(',')
+                points[1 if ends_at_center else 0] = '0 0'
+                baseline.text = ','.join(points)
+            tree.write(road_path, encoding='utf-8')
+            original = road_path.read_bytes()
+            (source / 'manifest.json').unlink()
+            with patch.dict('sandbox_server.SCENARIOS', {'repair-fixture':source}):
+                result = self.command('load', scenario='repair-fixture', seed=723)
+            self.assertEqual(len(result['geometry']['junction_repair']['modified']), 8)
+            state = self.command('step', count=45)
+            self.assertEqual(len(state['signals']), 1)
+            self.assertEqual(state['metrics']['conservation_gap'], 0)
+            self.assertEqual(road_path.read_bytes(), original)
+            self.command('stop')
+
+    def test_berlin_trial_quick_and_optional_review(self):
+        status, preview = self.request('/api/roadnet/berlin')
+        self.assertEqual(status, 200)
+        preview = json.loads(preview)
+        self.assertEqual({a['way_id'] for a in preview['approaches']}, {202157002, 171826985, 284493291, 202156994})
+        self.assertTrue(all(a['left_source'] == 'mapped' for a in preview['approaches']))
+        def cmd(**kw):
+            status, body = self.request('/api/command', json.dumps(kw).encode())
+            return status, json.loads(body)
+        trial = dict(action='run_berlin', flow='review', allow_unmarked_left=False)
+        self.assertEqual(cmd(**trial, reviewed=['lanes'])[0], 400)
+        status, state = cmd(**{**trial, 'flow':'quick'}, reviewed=[])
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state['mode'], 'running')
+        self.assertEqual(len(state['geometry']['links']), 8)
+        cmd(action='pause')
+        status, state = cmd(action='step', count=100)
+        self.assertEqual(status, 200, state)
+        self.assertEqual(len(state['signals']), 1)
+        native_left = {a['link_id']: a['exit_link_id'] for phase in state['signals'][0]['phases']
+                       for a in phase['approaches'] if a['lane_id'] == 0}
+        self.assertEqual(native_left, {a['origin_link']:a['left_link'] for a in state['berlin_trial']['approaches']})
+        self.assertGreater(state['state']['generated_vehicles'], 0)
+        self.assertGreater(state['state']['exited_vehicles'], 0)
+        status, state = cmd(action='berlin_left_policy', allow_unmarked_left=True)
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state['state']['step'], 100)
+        self.assertEqual(state['events'][-1]['receipt']['affected_approaches'], 0)
+        status, state = cmd(**trial, reviewed=['lanes', 'turns', 'signals'])
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state['berlin_trial']['flow'], 'review')
+        self.assertEqual(state['mode'], 'running')
+
+    def test_unmarked_left_changes_only_new_routes_without_restart(self):
+        from berlin_junction import FIXTURE, describe
+        fixture = json.loads(FIXTURE.read_text(encoding='utf-8'))
+        fixture['approaches'][0]['tags'].pop('turn:lanes')
+        def cmd(**kw):
+            status, body = self.request('/api/command', json.dumps(kw).encode())
+            return status, json.loads(body)
+        with patch('berlin_junction.describe', return_value=describe(fixture)):
+            status, state = cmd(action='run_berlin', flow='quick', reviewed=[], allow_unmarked_left=False)
+        self.assertEqual(status, 200, state)
+        origin = state['berlin_trial']['approaches'][0]
+        sandbox = self.server.sandbox
+        cmd(action='pause')
+        status, before = cmd(action='step', count=35)
+        self.assertEqual(status, 200, before)
+        def by_origin(frame):
+            return {v['id']: v['destination_link_id'] for v in frame['state']['vehicles']
+                    if v['link_id'] == origin['origin_link'] and not v['in_cross']}
+        initial = by_origin(before)
+        self.assertEqual(set(initial.values()), {origin['straight_link']})
+        engine = sandbox.engine
+        cmd(action='run')
+        status, updated = cmd(action='berlin_left_policy', allow_unmarked_left=True)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated['mode'], 'running')
+        self.assertIs(engine, sandbox.engine)
+        self.assertGreaterEqual(updated['state']['step'], before['state']['step'])
+        self.assertEqual(updated['events'][-1]['receipt']['affected_approaches'], 1)
+        self.assertEqual(updated['events'][-1]['receipt']['left_percent'], 25)
+        self.assertTrue(all(initial[v] == dest for v, dest in by_origin(updated).items() if v in initial))
+        cmd(action='pause')
+        seen = {}
+        for _ in range(6):
+            status, state = cmd(action='step', count=10)
+            self.assertEqual(status, 200, state)
+            seen.update(by_origin(state))
+        self.assertIn(origin['left_link'], seen.values())
+        status, updated = cmd(action='berlin_left_policy', allow_unmarked_left=False)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated['events'][-1]['receipt']['left_percent'], 0)
+        self.assertIs(engine, sandbox.engine)
+
+    def test_legacy_signal_stops_align_with_directed_lanes(self):
+        self.command('load', scenario='legacy-three-intersection-corridor-four-lane-v1', seed=723)
+        frame = self.command('step', count=61)
+        geometry = frame['geometry']
+        links = {link['id']: link for link in geometry['links']}
+        self.assertEqual(links[0]['points'], list(reversed(links[1]['points'])))
+        self.assertEqual(links[0]['end_junction'], 0)
+        self.assertEqual(links[1]['start_junction'], 0)
+        self.assertEqual(geometry['lane_width'], 10)
+        seen = set()
+        for junction in frame['signals']:
+            for phase in junction['phases']:
+                for stop in phase['approaches']:
+                    link = links[stop['link_id']]
+                    self.assertEqual(link['end_junction'], junction['cross_id'])
+                    (x0, y0), (x1, y1) = link['points'][-2:]
+                    dx, dy = x1 - x0, y1 - y0
+                    length = math.hypot(dx, dy)
+                    px, py = stop['x'] - x1, stop['y'] - y1
+                    lateral = (-dy * px + dx * py) / length
+                    longitudinal = (dx * px + dy * py) / length
+                    self.assertAlmostEqual(lateral, (stop['lane_id'] + .5) * geometry['lane_width'], delta=1)
+                    self.assertAlmostEqual(longitudinal, 0, delta=2)
+                    seen.add((stop['link_id'], stop['lane_id']))
+        self.assertEqual(len(seen), 48)
 
     def test_controls_and_real_coordinates(self):
         self.assertIn(b"/sandbox.js", self.read("/"))

@@ -4,6 +4,7 @@
 !build/x64/Release/*.dll
 !build/docker-msvc/*.dll
 !tools/*.py
+!tools/berlin_junction.json
 !tools/sandbox/**
 !tools/legacy_presets/**
 !tests/scenarios/basic/road.xml

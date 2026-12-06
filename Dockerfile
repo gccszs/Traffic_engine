@@ -15,6 +15,7 @@ WORKDIR /app
 COPY --chown=sandbox:sandbox build/x64/Release/SimulationEngine.exe build/x64/Release/*.dll build/x64/Release/
 COPY --chown=sandbox:sandbox build/docker-msvc/*.dll build/x64/Release/
 COPY --chown=sandbox:sandbox tools/*.py tools/
+COPY --chown=sandbox:sandbox tools/berlin_junction.json tools/
 COPY --chown=sandbox:sandbox tools/sandbox tools/sandbox
 COPY --chown=sandbox:sandbox tools/legacy_presets tools/legacy_presets
 COPY --chown=sandbox:sandbox tests/scenarios/basic/road.xml tests/scenarios/basic/od.xml tests/scenarios/basic/

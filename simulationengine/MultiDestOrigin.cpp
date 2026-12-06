@@ -37,20 +37,31 @@ Struct_Shortest_Path* CMultiDestOrigin::Get_Veh_SPI()
 	return Get_Shortest_Path(Located_Link_ID, Get_End_Link());
 }
 
+void CMultiDestOrigin::Set_Trial_Destinations(int straight, int left, int left_percent)
+{
+    const float share = left_percent / 100.0f;
+    std::map<int, float> next{{straight, 1.0f - share}};
+    if (left_percent) next.emplace(left, share);
+    End_Links.swap(next);
+}
+
 int CMultiDestOrigin::Get_End_Link()
 {
 	uniform_real_distribution<float> distribution(0.0, 1.0);
 
 	float number = distribution(destination_generator());
 	float prob = 0.0;
+	int last_positive = End_Links.rbegin()->first;
 	for (auto pair : End_Links) {
+		if (pair.second <= 0.0f) continue;
+		last_positive = pair.first;
 		prob += pair.second;
 
-		if (number <= prob)
+		if (number < prob)
 			return pair.first;
 	}
 
-	return End_Links.rbegin()->first;
+	return last_positive;
 }
 //add 2022 
 int* CMultiDestOrigin::Get_Veh_Link_Time()

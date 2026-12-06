@@ -39,6 +39,26 @@ PowerShell, use `./start-sandbox.ps1` and open `http://127.0.0.1:8765/`. Use `-P
 to specify the Python executable. The standalone command is
 `python tools/sandbox_server.py`. A source checkout needs `./build.ps1` first.
 
+For the offline Berlin Mitte pilot use
+`python tools/sandbox_server.py --port 8768 --demo-berlin` and open
+`http://127.0.0.1:8768/#berlin-import`. Omitting `--demo-berlin` preserves the
+standard startup scenario. The import panel offers quick trial and optional
+three-part review. It distinguishes map tags from schematic three-lane
+geometry, generated lane connections, demo flow and demo signal timing.
+This is a single bundled junction, not a general OSM junction compiler.
+The fixture contains a small OpenStreetMap extract (© OpenStreetMap contributors,
+ODbL). All four marked left approaches are retained. For an unmarked approach,
+the default routes only newly generated vehicles straight, and an opt-in
+routes 25% of future departures left without restarting or rerouting vehicles
+already generated. The setting is not a statement of a real traffic restriction.
+
+The structured roadnet compiler and sandbox loader detect collapsed straight
+four-arm junctions and derive approach stop-line setbacks from the adjacent
+carriageway widths. They preserve existing inset endpoints and skip ambiguous,
+shared-baseline, curved, or short approaches. Results are listed in
+`junction_repair` and in the sandbox, and the source file is never overwritten.
+This does not invent signal phases, lane connections, or missing OSM geometry.
+
 The straight road loads paused. The four-arm junction, two-junction corridor,
 metered ramp, and connected ramp–urban network are available from the scenario picker. Advance one step to
 initialize controllers and editable origins. Pause before requesting a phase or
@@ -132,3 +152,13 @@ Per-check logs and a JSON report (including executable SHA-256) are written unde
 regressions. Release builds retain object debug information using `/Z7`, disable
 linker PDB generation to avoid a local PDB server failure, and emit a linker map
 alongside the executable.
+## 车辆摆放与现实路段
+
+仿真暂停时，拖动道路上的车辆至空闲车道。引擎使用实际车道元胞匹配落点，
+保持原目的地，在跨路段时重新计算路线。车辆从静止开始继续运动。
+路外、路口内部、占用位置和无法继续到原目的地的落点会被拒绝。离线回放为只读。
+
+在“导入路网”中粘贴 OpenStreetMap 链接或西、南、东、北四边的经纬度，
+截取并预览后选择一条路段，并点击“载入沙盘”。现阶段仅用真实线形建立
+一个单向单车道场景，不重建整个选区的路口、车道数量和信号。
+导入记录保存选区、OSM 道路 ID、方向、限速和仿真假设。
