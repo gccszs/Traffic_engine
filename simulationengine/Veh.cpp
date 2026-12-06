@@ -707,29 +707,31 @@ bool CVeh::Leave_Net_Or_Not(int Link_ID, int Lane_ID, int Start_Cell_ID, int End
 		Out_Veh_Number++;
 		lck.release()->unlock();
 
+#ifdef _DEBUG
 		if (DBTEST_SWITCH)
 		{
 			extern int simID;
-			VehiclePersistantStruct* vehDt = new VehiclePersistantStruct();
-			vehDt->acceleration = this->Cur_Spd - this->Last_Spd;
-			//vehDt->direction = 0;
-			//vehDt->distanceOnRoad = this->Cell_Loc;
-			//vehDt->laneID = Lane_ID;
-			vehDt->roadID = Link_Array[Lane_ID]->Road_Id;
-			vehDt->simID = m_GSimID;
-			vehDt->speed = this->Cur_Spd;
-			vehDt->stepNum = simu_time;
-			vehDt->vehicleID = this->Veh_ID;
-			vehDt->xPosition = 0;
-			vehDt->yPosition = 0;
-			//vehDt->zPosition = 0.0;
-			vehDt->inCrossFlag = 0;
-			vehDt->correctFlag = 1;//means leave from network
+			VehiclePersistantStruct vehDt{};
+			vehDt.acceleration = this->Cur_Spd - this->Last_Spd;
+			//vehDt.direction = 0;
+			//vehDt.distanceOnRoad = this->Cell_Loc;
+			//vehDt.laneID = Lane_ID;
+			vehDt.roadID = Link_Array[Link_ID]->Road_Id;
+			vehDt.simID = m_GSimID;
+			vehDt.speed = this->Cur_Spd;
+			vehDt.stepNum = simu_time;
+			vehDt.vehicleID = this->Veh_ID;
+			vehDt.xPosition = 0;
+			vehDt.yPosition = 0;
+			//vehDt.zPosition = 0.0;
+			vehDt.inCrossFlag = 0;
+			vehDt.correctFlag = 1;//means leave from network
 			//ADO::getInstance()->vehicleInBuffer(vehDt);	//	mod 18.11.05:不写入数据库
 			//TODO:输出暂时等待陈鹏飞
-			vehicleOutFun(vehDt);
+			vehicleOutFun(&vehDt);
 			//ADO::getInstance()->vehicleOutFun(vehDt);	//add 18.11.05
 		}
+#endif
 		delete this;//删除自身 防止内存泄露
 		return true;
 	}
@@ -1157,26 +1159,28 @@ int CVeh::Move_Veh_in_Cross(CVeh* p, int Cross_id, int Cross_Lane_ID, int Move_C
 	Update_Loc_And_Spd(p, SPEED_IN_CROSS);
 	Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cross_Lane_Cell[Move_Cell_ID]->PutVehInCell(p);
 	//need to add
+#ifdef _DEBUG
 	if (DBTEST_SWITCH&&Out_Put_Flag)
 	{
 		extern int simID;
-		VehiclePersistantStruct* vehDt = new VehiclePersistantStruct();
-		vehDt->acceleration = this->Cur_Spd - this->Last_Spd;
-		//vehDt->direction = 0;
-		//vehDt->distanceOnRoad = Move_Cell_ID;
-		//vehDt->laneID = Cross_id;
-		vehDt->roadID = Cross_Array[Cross_id]->Cross_id;
-		vehDt->simID = m_GSimID;
-		vehDt->speed = this->Cur_Spd;
-		vehDt->stepNum = simu_time;
-		vehDt->vehicleID = this->Veh_ID;
-		vehDt->xPosition = (double)(Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cross_Lane_Cell[Move_Cell_ID]->Cell_Center->x);
-		vehDt->yPosition = (double)(Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cross_Lane_Cell[Move_Cell_ID]->Cell_Center->y);
-		//vehDt->zPosition = 0.0;
-		vehDt->correctFlag = 0;//nothing
-		vehDt->inCrossFlag = Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Turn_Direction + 1;//1 left turn; 2 through traffic; 3 right turn;
-		vehicleOutFun(vehDt);
+		VehiclePersistantStruct vehDt{};
+		vehDt.acceleration = this->Cur_Spd - this->Last_Spd;
+		//vehDt.direction = 0;
+		//vehDt.distanceOnRoad = Move_Cell_ID;
+		//vehDt.laneID = Cross_id;
+		vehDt.roadID = Cross_Array[Cross_id]->Cross_id;
+		vehDt.simID = m_GSimID;
+		vehDt.speed = this->Cur_Spd;
+		vehDt.stepNum = simu_time;
+		vehDt.vehicleID = this->Veh_ID;
+		vehDt.xPosition = (double)(Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cross_Lane_Cell[Move_Cell_ID]->Cell_Center->x);
+		vehDt.yPosition = (double)(Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cross_Lane_Cell[Move_Cell_ID]->Cell_Center->y);
+		//vehDt.zPosition = 0.0;
+		vehDt.correctFlag = 0;//nothing
+		vehDt.inCrossFlag = Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Turn_Direction + 1;//1 left turn; 2 through traffic; 3 right turn;
+		vehicleOutFun(&vehDt);
 	}
+#endif
 	return 1;
 }
 
@@ -1224,34 +1228,36 @@ void CVeh::Update_Loc_And_Spd(CVeh* p, int New_Link_ID, int New_Lane_ID, int New
 	p->Cell_Loc = New_Cell_ID;
 	p->Cur_Spd = New_Speed;
 	//save state to database
+#ifdef _DEBUG
 	if (DBTEST_SWITCH&&Out_Put_Flag)
 	{
 		extern int simID;
-		VehiclePersistantStruct* vehDt = new VehiclePersistantStruct();
-		vehDt->acceleration = this->Cur_Spd - this->Last_Spd;
-		//vehDt->direction = 0;
-		//vehDt->distanceOnRoad = this->Cell_Loc;
-		//vehDt->laneID = New_Lane_ID;
-		vehDt->roadID = Link_Array[New_Link_ID]->Road_Id;
-		vehDt->simID = m_GSimID;
-		vehDt->speed = this->Cur_Spd;
-		vehDt->stepNum = simu_time;
-		vehDt->vehicleID = this->Veh_ID;
-		if (this->Cell_Loc >= Lane_Array[New_Link_ID][New_Lane_ID]->Cell_Number)
-		{
-			this->Cell_Loc = Lane_Array[New_Link_ID][New_Lane_ID]->Cell_Number - 1;
+		VehiclePersistantStruct vehDt{};
+		vehDt.acceleration = this->Cur_Spd - this->Last_Spd;
+		//vehDt.direction = 0;
+		//vehDt.distanceOnRoad = this->Cell_Loc;
+		//vehDt.laneID = New_Lane_ID;
+		vehDt.roadID = Link_Array[New_Link_ID]->Road_Id;
+		vehDt.simID = m_GSimID;
+		vehDt.speed = this->Cur_Spd;
+		vehDt.stepNum = simu_time;
+		vehDt.vehicleID = this->Veh_ID;
+		const auto* lane = Lane_Array[New_Link_ID][New_Lane_ID];
+		if (lane && this->Cell_Loc >= 0 && this->Cell_Loc < lane->Cell_Number) {
+			const auto* position = lane->Lane_Cell[this->Cell_Loc]->Cell_Center;
+			vehDt.xPosition = position->x;
+			vehDt.yPosition = position->y;
 		}
-		vehDt->xPosition = (double)(Lane_Array[New_Link_ID][New_Lane_ID]->Lane_Cell[this->Cell_Loc]->Cell_Center->x);
-		vehDt->yPosition = (double)(Lane_Array[New_Link_ID][New_Lane_ID]->Lane_Cell[this->Cell_Loc]->Cell_Center->y);
-		//vehDt->zPosition = 0.0;
-		vehDt->correctFlag = 0;//nothing
-		vehDt->inCrossFlag = 0;
+		//vehDt.zPosition = 0.0;
+		vehDt.correctFlag = 0;//nothing
+		vehDt.inCrossFlag = 0;
 		//ADO::getInstance()->vehicleInBuffer(vehDt);	//	mod 18.11.05:不写入数据库
 		//TODO:输出暂时等待陈鹏飞
 		//std::cout << "vehicleOutFun!\n";
-		vehicleOutFun(vehDt);
+		vehicleOutFun(&vehDt);
 		//ADO::getInstance()->vehicleOutFun(vehDt);	//add 18.11.05
 	}
+#endif
 }
 
 //used in Intersection

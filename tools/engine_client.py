@@ -40,7 +40,10 @@ class EngineClient:
             raise ValueError('seed must be an unsigned 32-bit integer')
         wine = os.environ.get('SIMENGPI_WINE') if os.name == 'posix' else None
         command = engine_command(exe, scenario, seed=seed, wine=wine)
-        self.proc = subprocess.Popen(command, bufsize=0,
+        # Native snapshot replies can be hundreds of KiB in a single line.
+        # Buffered reads avoid a byte-at-a-time FileIO.readline on Windows.
+        # Commands still flush immediately in _send.
+        self.proc = subprocess.Popen(command, bufsize=64*1024,
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read,daemon=True)
         self.reader.start()
@@ -48,11 +51,14 @@ class EngineClient:
     def _read(self):
         try:
             for raw in self.proc.stdout:
-                line = re.sub(r'\x1b\[[0-9;]*m','',raw.decode('utf8','replace')).strip()
-                self.logs.append(line)
-                if 'Send:' not in line:
+                line = raw.decode('utf8','replace').strip()
+                if '\x1b' in line:
+                    line = re.sub(r'\x1b\[[0-9;]*m','',line)
+                self.logs.append(line[:2048] + (' …' if len(line) > 2048 else ''))
+                _, separator, payload = line.partition('Send:')
+                if not separator:
                     continue
-                event = json.loads(line.split('Send:',1)[1].strip())['data']
+                event = json.loads(payload)['data']
                 if not isinstance(event,dict):raise EngineError('Expected an object event from engine')
                 self.events.put_nowait(event)
         except Exception as error:
