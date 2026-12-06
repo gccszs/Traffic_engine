@@ -25,16 +25,21 @@ from decision_provider import JevProvider
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, segments, selection as osm_selection
+from osm_neighborhood import MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
+from neighborhood_compile import prepare_gates
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
 from replay import VEHICLE_ASSET_NAMES, render_replay
 from roadnet import compile_roadnet, load, repair_junction_gates
 from run_archive import RunArchive, TRACE_FIELDS
 from traffic_metrics import TrafficMetrics
+from screenshot_roadnet import MAX_SCREENSHOT_BYTES, review_screenshot, screenshot_preview
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_PRESETS = ROOT / 'tools/legacy_presets'
+DUBOCE_BOUNDS = (-122.4238, 37.7675, -122.421, 37.7704)
+DUBOCE_EXTRACT = ROOT / 'tests/roadnet/duboce.osm.json'
 SCENARIOS = {
     "straight": ROOT / "tests/scenarios/basic",
     "junction": ROOT / "tests/signals/scenario",
@@ -43,6 +48,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
+    "/neighborhood.js": ("neighborhood.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
        for name in VEHICLE_ASSET_NAMES},
 }
@@ -94,7 +100,7 @@ def load_geometry(scenario):
         links.append({"id": int(link.findtext("Object_ID")),
                       "label": link.findtext("Object_Label"),
                       "lanes": int(link.findtext("Lane_Number")),
-                      "points": points[::-1] if backward < forward else points,
+                      "points": points[::-1] if backward < forward and link.findtext('Explicit_Layout') != '1' else points,
                       "start_junction": start[1] if start[0] == "C" else None,
                       "end_junction": end[1] if end[0] == "C" else None})
     return {
@@ -116,6 +122,8 @@ class Sandbox:
         self.data_dir = Path(data_dir)
         self.map_jobs = MapJobs(self.data_dir / 'map-jobs')
         self.osm_previews = {}
+        self.neighborhood_uploads = {}
+        self.neighborhood_previews = {}
         self.ai_lab = ai_lab if ai_lab is not None else AiLab.from_env()
         self.changed = threading.Condition()
         self.engine = None
@@ -355,6 +363,118 @@ class Sandbox:
                     raise EngineError('实际引擎无法运行该截取路段，请选择另一条道路。')
 
         return self.map_jobs.submit_osm(bounds, chosen, request['reverse'], prove_native)
+
+    def upload_neighborhood(self, request):
+        if (not isinstance(request, dict) or set(request) not in ({'filename', 'data_base64'},
+                                                               {'filename', 'data_base64', 'change_base64'})
+                or not isinstance(request['filename'], str) or not 1 <= len(request['filename']) <= 255
+                or not isinstance(request['data_base64'], str) or not isinstance(request.get('change_base64', ''), str)):
+            raise ValueError('需要文件名和 OSM 文件内容。')
+        try:
+            data = b64decode(request['data_base64'], validate=True)
+        except Base64Error as error:
+            raise ValueError('文件上传编码无效。') from error
+        elements = read_extract(data, request['filename'])
+        source = 'OpenStreetMap'
+        if 'change_base64' in request:
+            try:
+                change = b64decode(request['change_base64'], validate=True)
+            except Base64Error as error:
+                raise ValueError('OSC 上传编码无效。') from error
+            elements = apply_change(elements, change)
+            source = 'OpenStreetMap（底图 + OSC）'
+        extent, initial = extract_extent(elements)
+        upload_id = uuid4().hex
+        with self.changed:
+            self.neighborhood_uploads[upload_id] = elements, source
+            if len(self.neighborhood_uploads) > 2:
+                del self.neighborhood_uploads[next(iter(self.neighborhood_uploads))]
+        return {'upload_id': upload_id, 'extent': extent, 'selection': initial, 'overview': extract_overview(elements)}
+
+    def screenshot_neighborhood(self, request):
+        if not isinstance(request, dict) or set(request) != {'data_base64'} or not isinstance(request['data_base64'], str):
+            raise ValueError('需要截图文件。')
+        try:
+            data = b64decode(request['data_base64'], validate=True)
+        except Base64Error as error:
+            raise ValueError('截图上传编码无效。') from error
+        preview = screenshot_preview(data)
+        return self.save_neighborhood_preview(None, preview, preview['source'], review_screenshot(preview, [], []))
+
+    def review_neighborhood_screenshot(self, request):
+        if (not isinstance(request, dict) or set(request) != {'preview_id', 'reviews', 'connections'}
+                or not isinstance(request['preview_id'], str)):
+            raise ValueError('需要截图预览编号、道路审核项和连接。')
+        with self.changed:
+            entry = self.neighborhood_previews.get(request['preview_id'])
+        if entry is None or entry[0] is not None:
+            raise ValueError('截图预览已过期，请重新上传。')
+        bounds, base, source, _ = entry
+        preview = review_screenshot(base, request['reviews'], request['connections'])
+        return self.save_neighborhood_preview(bounds, base, source, preview)
+
+    def preview_neighborhood(self, request):
+        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id'}
+                or type(request.get('allow_left', False)) is not bool):
+            raise ValueError('需要有效的地图选区和试跑规则。')
+        allow_left = request.get('allow_left', False)
+        if 'preview_id' in request:
+            if set(request) - {'preview_id', 'allow_left'} or not isinstance(request['preview_id'], str):
+                raise ValueError('需要有效的预览编号。')
+            with self.changed:
+                previous = self.neighborhood_previews.get(request['preview_id'])
+            if previous is None:
+                raise ValueError('预览已过期，请重新选区。')
+            bounds, elements, source, _ = previous
+            if bounds is None:
+                raise ValueError('截图没有原始转向数据，无法应用左转选项。')
+        else:
+            bounds = osm_selection(request.get('selection'))
+            source = 'OpenStreetMap'
+            if 'upload_id' in request:
+                if not isinstance(request['upload_id'], str):
+                    raise ValueError('文件上传编号无效。')
+                with self.changed:
+                    upload = self.neighborhood_uploads.get(request['upload_id'])
+                if upload is None:
+                    raise ValueError('上传已过期，请重新选择文件。')
+                elements, source = upload
+            else:
+                try:
+                    elements = fetch_ways(bounds, topology=True)
+                except OSError:
+                    if bounds != DUBOCE_BOUNDS or not DUBOCE_EXTRACT.is_file():
+                        raise
+                    elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
+                    source = 'OpenStreetMap（离线样例）'
+        preview = neighborhood(elements, bounds, source=source, allow_left=allow_left)
+        return self.save_neighborhood_preview(bounds, elements, source, preview)
+
+    def save_neighborhood_preview(self, bounds, elements, source, preview):
+        prepare_gates(preview)
+        preview_id = uuid4().hex
+        with self.changed:
+            self.neighborhood_previews[preview_id] = bounds, elements, source, preview
+            if len(self.neighborhood_previews) > 4:
+                del self.neighborhood_previews[next(iter(self.neighborhood_previews))]
+        return dict(preview, preview_id=preview_id)
+
+    def compile_neighborhood(self, request):
+        if (not isinstance(request, dict) or set(request) != {'preview_id'}
+                or not isinstance(request['preview_id'], str)):
+            raise ValueError('需要有效的预览编号。')
+        with self.changed:
+            entry = self.neighborhood_previews.get(request['preview_id'])
+        if entry is None:
+            raise ValueError('预览已过期，请重新选区。')
+
+        def prove_native(scenario):
+            with EngineClient(self.exe, scenario, seed=723) as engine:
+                state = engine.step(60)
+                if state['step'] != 60 or not state['generated_vehicles']:
+                    raise EngineError('原生引擎未能在街区场景中生成车辆。')
+
+        return self.map_jobs.submit_neighborhood(entry[3], prove_native)
 
     def inspect_roadnet(self, request):
         if not isinstance(request, dict) or set(request) not in ({'text'}, {'data_base64'}):
@@ -647,6 +767,12 @@ class Sandbox:
                 scenario = prepared
             geometry = load_geometry(scenario)
             geometry['junction_repair'] = report if report['modified'] else compiled.get('junction_repair', report)
+            if compiled.get('profile') == 'osm-neighborhood-v1':
+                geometry['directed_import'] = True
+                layers = {compiled['edge_ids'][edge['id']]: road['layer']
+                          for road in compiled['provenance']['roads'] for edge in road['edges']}
+                for link in geometry['links']:
+                    link['layer'] = layers[link['id']]
             engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
             state, signals = self._snapshot(engine)
             if variant:
@@ -848,7 +974,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path not in ('/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
-                        '/api/roadnet/osm/preview', '/api/roadnet/osm/compile'):
+                        '/api/roadnet/osm/preview', '/api/roadnet/osm/compile',
+                        '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
+                        '/api/roadnet/neighborhood/compile', '/api/roadnet/neighborhood/screenshot',
+                        '/api/roadnet/neighborhood/screenshot-review'):
             self.send_json(404, {"error": "Unknown endpoint"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -856,7 +985,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = {'/api/command': 4096, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES}.get(path, 256 * 1024)
+            limit = {'/api/command': 4096, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES,
+                     '/api/roadnet/neighborhood/upload': 8 * ((MAX_UPLOAD_BYTES + 2) // 3) + 2048,
+                     '/api/roadnet/neighborhood/screenshot': 4 * ((MAX_SCREENSHOT_BYTES + 2) // 3) + 2048}.get(path, 256 * 1024)
             if not 1 <= size <= limit:
                 raise ValueError(f'Expected a JSON body of 1 to {limit} bytes')
             request = json.loads(self.rfile.read(size), parse_constant=invalid_constant)
@@ -877,6 +1008,16 @@ class Handler(BaseHTTPRequestHandler):
                 result = sandbox.compile_osm(request)
             elif path == '/api/roadnet/inspect':
                 result = sandbox.inspect_roadnet(request)
+            elif path == '/api/roadnet/neighborhood/upload':
+                result = sandbox.upload_neighborhood(request)
+            elif path == '/api/roadnet/neighborhood/preview':
+                result = sandbox.preview_neighborhood(request)
+            elif path == '/api/roadnet/neighborhood/compile':
+                result = sandbox.compile_neighborhood(request)
+            elif path == '/api/roadnet/neighborhood/screenshot':
+                result = sandbox.screenshot_neighborhood(request)
+            elif path == '/api/roadnet/neighborhood/screenshot-review':
+                result = sandbox.review_neighborhood_screenshot(request)
             else:
                 if not isinstance(request, dict) or set(request) != {'draft'}:
                     raise ValueError('Expected a draft object')

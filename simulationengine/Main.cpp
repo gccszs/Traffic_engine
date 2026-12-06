@@ -169,7 +169,33 @@ std::string HandleOpe(std::string msg, std::string addition)
     if (ope == "getsignals") {
         boost::json::array signals;
         for (int i = 0; i < G_Cross_Number; ++i) {
-            if (!Cross_Array[i] || !Cross_Array[i]->Controller) continue;
+            if (!Cross_Array[i]) continue;
+            if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) {
+                boost::json::array phases;
+                int current = -1;
+                for (int link_id = 0; link_id < G_Link_Number; ++link_id) {
+                    const auto* link = Link_Array[link_id];
+                    if (link->End_Object != Cross_Array[i] || link->Explicit_Signal_Slot < 0) continue;
+                    const char color = Explicit_Signal_Color(link_id, simu_time);
+                    if (color == 'G') current = link->Explicit_Signal_Slot;
+                    boost::json::array approaches;
+                    for (int lane_id = 0; lane_id < link->Lane_Number; ++lane_id) {
+                        const auto* lane = Lane_Array[link_id][lane_id];
+                        const auto* stop = lane->Lane_Cell[lane->Cell_Number - 1]->Cell_Center;
+                        approaches.push_back(boost::json::object{{"link_id", link_id}, {"lane_id", lane_id},
+                            {"exit_link_id", -1}, {"x", stop->x}, {"y", stop->y}});
+                    }
+                    phases.push_back(boost::json::object{{"id", link->Explicit_Signal_Slot},
+                        {"color", std::string(1, color)}, {"approaches", std::move(approaches)}});
+                }
+                if (!phases.empty()) signals.push_back(boost::json::object{{"cross_id", i},
+                    {"enabled", false}, {"current_phase", current}, {"target_phase", -1},
+                    {"stage", "fixed"}, {"earliest_switch_time", -1}, {"min_green", 8},
+                    {"yellow", 2}, {"all_red", 2}, {"actions", boost::json::array{}},
+                    {"phases", std::move(phases)}});
+                continue;
+            }
+            if (!Cross_Array[i]->Controller) continue;
             auto* c = Cross_Array[i]->Controller;
             auto state = c->Get_External_Signal_State(simu_time);
             boost::json::object item;

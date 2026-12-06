@@ -124,6 +124,8 @@ extern string m_GSimID;//设置全局变量——仿真ID
 */
 extern bool Slider_Demand_or_Not;
 extern int Current_Slider_Demand;   //unit is veh/min
+char Explicit_Signal_Color(int link, int step);
+bool Allows_Explicit_Turn(int link, int lane, int next);
 bool Have_Space_In_Target_Lane(int Link_ID, int Lane_ID, int Cell_ID);
 
 // add 2024.1.16

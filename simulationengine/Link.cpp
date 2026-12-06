@@ -2,6 +2,8 @@
 #include "Link.h"
 #include "Global.h"
 #include "Cross.h"
+#include <cmath>
+#include <stdexcept>
 CLink::CLink(CMyObject* start, CMyObject* end)
 {
 	if (start->Object_Type == 'M')
@@ -16,6 +18,9 @@ CLink::CLink(CMyObject* start, CMyObject* end)
 	for (int i = 0; i < MAX_DETECTOR_NUMBER; i++)
 		Detector_Array[i] = NULL;
 
+	Explicit_Approach = End_Object->Object_Type == 'C' && static_cast<ACross*>(End_Object)->Cross_type == EXPLICIT_MOVEMENT_CROSS;
+	Explicit_Layout = Explicit_Approach || (Start_Object->Object_Type == 'C' &&
+		static_cast<ACross*>(Start_Object)->Cross_type == EXPLICIT_MOVEMENT_CROSS);
 	Next_Left_Link = -1;
 	Next_Right_Link = -1;
 	Next_Straight_Link = -1;
@@ -89,6 +94,35 @@ void CLink::Enlarge_Curve_Link(Struct_BaseLine& sb)
 	Cpoint tmpP;
 	int* pts = sb.m_anchors;
 	int anchors = sb.m_anchorCount;
+
+	// Compiled baselines are directed and already terminate at the junction gates.
+	if (Explicit_Layout)
+	{
+		const int last = 2 * (anchors - 1);
+		const auto station = [&](int origin, int adjacent, double lateral) {
+			const double dx = pts[adjacent] - pts[origin], dy = pts[adjacent + 1] - pts[origin + 1];
+			const double signed_offset = adjacent > origin ? -lateral : lateral;
+			const double length = std::hypot(dx, dy);
+			if (length == 0) throw std::runtime_error("Degenerate explicit approach baseline");
+			Cpoint p;
+			p.x = pts[origin] - signed_offset * dy / length;
+			p.y = pts[origin + 1] + signed_offset * dx / length;
+			return p;
+		};
+		Leftest_Line_Start = station(0, 2, 0);
+		Leftest_Line_End = station(last, last - 2, 0);
+		for (int lane = 0; lane < Lane_Number; ++lane)
+		{
+			Lane_Start_Point[lane] = station(0, 2, (lane + 1) * LANE_WIDTH);
+			Lane_End_Point[lane] = station(last, last - 2, (lane + 1) * LANE_WIDTH);
+			Lane_Middle_Start_Point[lane] = station(0, 2, (lane + .5) * LANE_WIDTH);
+			Lane_Middle_End_Point[lane] = station(last, last - 2, (lane + .5) * LANE_WIDTH);
+		}
+		Rightest_Line_Start = Lane_Start_Point[Lane_Number - 1];
+		Rightest_Line_End = Lane_End_Point[Lane_Number - 1];
+		return;
+	}
+
 
 	start_old_p[0] = Start_Object->Object_Coodinate;
 	end_old_p[1] = End_Object->Object_Coodinate;

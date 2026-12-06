@@ -47,5 +47,23 @@ int main() {
  }
  reset();road(0,node('M',0),node('C',0),1);road(1,node('C',0),node('C',1),INT_MAX);road(2,node('C',1),node('C',2),INT_MAX);road(3,node('C',2),node('M',1),1);
  CHECK(!Shortest_Path('D',0,3,nullptr));
+ // The more direct geometric edge cannot override an explicit turn prohibition.
+ reset();road(0,node('M',0),node('C',0),20);
+ road(1,node('C',0),node('C',1),1);
+ road(2,node('C',0),node('C',2),10);
+ road(3,node('C',2),node('C',1),10);
+ road(4,node('C',1),node('M',1),20);
+ for (int i = 0; i < 5; ++i) links[i].Explicit_Layout = true;
+ links[0].Explicit_Approach=links[1].Explicit_Approach=links[2].Explicit_Approach=links[3].Explicit_Approach=true;
+ links[0].Next_Right_Link=2;
+ links[1].Next_Straight_Link=4;
+ links[2].Next_Straight_Link=3;
+ links[3].Next_Straight_Link=4;
+ expect(Shortest_Path('D',0,4,nullptr),{0,2,3,4},20);
+ CHECK(!Shortest_Path('D',0,1,nullptr));
+ CHECK(!Shortest_Path('D',4,0,nullptr));
+ road(5,node('M',1),node('M',2),20);
+ links[5].Explicit_Layout = true;
+ CHECK(!Shortest_Path('D',4,5,nullptr));
  std::cout << "Shortest-path regression passed: sparse/high IDs, typed nodes, parallel roads, modes, unreachable, capacity, overflow\n";
 }

@@ -130,6 +130,27 @@ aside { display: grid; gap: 12px; }
 .preview-confirm input { min-height: auto; }
 @media (max-width: 760px) { .workspace { grid-template-columns: 1fr; } main { padding: 14px; } .masthead { padding: 14px; } #agent-config { grid-template-columns: 1fr; } }
 @media (max-width: 490px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .metrics div { border-right: 0; } #map-count { display: block; margin: 4px 0 0; } }
+.district-import { margin-bottom: 1.25rem; }
+.district-heading, .district-sources, .district-tools { display: flex; gap: .8rem; flex-wrap: wrap; align-items: center; }
+.district-heading { justify-content: space-between; }
+.district-sources { margin-bottom: .75rem; }
+.district-sources label { display: grid; gap: .35rem; }
+.district-map { height: min(52vh, 400px); min-height: 240px; position: relative; overflow: hidden; background: #1b2935; border: 1px solid #536573; border-radius: 8px; touch-action: none; cursor: grab; }
+#district-tiles, #district-overview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#district-tiles img { position: absolute; width: 256px; height: 256px; user-select: none; }
+#district-box { position: absolute; border: 2px solid #77cfff; background: #338ecc2b; box-shadow: 0 0 0 1px #243341, 0 0 0 1600px #0a1b3b24; cursor: move; }
+#district-box span { position: absolute; width: 17px; height: 17px; background: #e5f5ff; border: 2px solid #1971ab; border-radius: 4px; }
+#district-box [data-corner="nw"] { left: -9px; top: -9px; cursor: nwse-resize; }
+#district-box [data-corner="ne"] { right: -9px; top: -9px; cursor: nesw-resize; }
+#district-box [data-corner="sw"] { left: -9px; bottom: -9px; cursor: nesw-resize; }
+#district-box [data-corner="se"] { right: -9px; bottom: -9px; cursor: nwse-resize; }
+.district-zoom { display: grid; gap: 4px; position: absolute; left: 8px; top: 8px; }
+.district-attribution { position: absolute; right: 0; bottom: 0; background: #17242eef; padding: 0 5px; color: #e6f2ff; font-size: 12px; }
+#district-result-map { width: 100%; height: 340px; display: block; background: #14202b; border-radius: 8px; margin-top: .85rem; }
+.district-report ul { max-height: 14rem; list-style: none; padding: 0; overflow: auto; }
+.district-report li { margin: .25rem 0; }
+.district-report button { width: 100%; text-align: left; }
+.district-report button[aria-pressed="true"] { border-color: #77cfff; }
 .osm-form, .osm-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .osm-form label { flex: 1 1 360px; }
 .osm-form input { width: 100%; }

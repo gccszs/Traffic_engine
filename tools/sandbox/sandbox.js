@@ -4,7 +4,7 @@ const ctx = map.getContext('2d');
 const trend = element('trend');
 const trendCtx = trend.getContext('2d');
 const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运行中', error: '引擎异常'};
-const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
+const stageLabels = {legacy: '固定配时', fixed: '入口轮换', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
 const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
@@ -1526,7 +1526,7 @@ function drawMap() {
   zoomIndicator.textContent = `${Math.round(viewport.zoom * 100)}%`;
   zoomIndicator.title = `相对全图视角 · 每车道约 ${lanePixels.toFixed(1)} 屏幕像素`;
   const ySign = frame.berlin_trial ? 1 : -1;
-  const stripeSign = -ySign;
+  const stripeSign = geometry.directed_import ? ySign : -ySign;
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
@@ -1567,7 +1567,8 @@ function drawMap() {
     hitTargets.push({kind: 'junction', id: junction.id, center,
       radius: Math.max(5, ...((edges ?? []).map(p => Math.hypot(p[0] - center[0], p[1] - center[1]))))});
   }
-  for (const {link, line, edge} of roads.values()) {
+  const layerOrder = [...roads.values()].sort((a, b) => (+a.link.layer || 0) - (+b.link.layer || 0));
+  for (const {link, line, edge} of layerOrder) {
     const active = selected('link', link.id);
     fillPolygon([...line, ...edge.slice().reverse()], active ? '#215e80' : '#344453');
     stroke(line, active ? 2.6 : .75, active ? '#79d4ff' : '#9eabac');
@@ -1577,6 +1578,7 @@ function drawMap() {
         stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, '#8496a6', [lanePixels * 1.6, lanePixels * 1.3]);
       }
     }
+    if (geometry.directed_import && link.end_junction != null) stroke([line.at(-1), edge.at(-1)], 1, '#d9e8ed');
     hitTargets.push({kind: 'link', id: link.id, line: roadStripe(line, stripeSign * link.lanes * lanePixels / 2),
       radius: link.lanes * lanePixels / 2});
   }

@@ -62,6 +62,7 @@ try {
     Invoke-Check 'ai-lab' @((Join-Path $root 'tests\ai\test_ai_lab.py'))
     Invoke-Check 'basic-road' @((Join-Path $root 'tests\scenarios\basic\run_basic.py'), '--exe', $exe)
     Invoke-Check 'roadnet-unit' @((Join-Path $root 'tests\roadnet\test_roadnet.py'))
+    Invoke-Check 'neighborhood-import' @((Join-Path $root 'tests\roadnet\test_neighborhood.py'), '--native')
     Invoke-Check 'legacy-roadnet' @((Join-Path $root 'tests\roadnet\test_legacy_roadnet.py'))
     Invoke-Check 'native-profiles' @((Join-Path $root 'tests\roadnet\test_profiles.py'))
     Invoke-Check 'roadnet-engine' @((Join-Path $root 'tests\roadnet\run_engine.py'), '--exe', $exe)

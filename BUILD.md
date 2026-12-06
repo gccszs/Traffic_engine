@@ -59,6 +59,49 @@ shared-baseline, curved, or short approaches. Results are listed in
 `junction_repair` and in the sandbox, and the source file is never overwritten.
 This does not invent signal phases, lane connections, or missing OSM geometry.
 
+### Neighborhood import
+
+Open **导入路网 → 街区导入**. Pan and zoom the embedded map, then move or resize
+the selection. The Duboce / Valencia preset covers seven named street
+intersections. If Overpass is unavailable, this preset uses its bundled
+OpenStreetMap extract and labels the source accordingly.
+
+OSM XML, OSM JSON and Overpass JSON can be uploaded directly. Install the
+optional dependencies with `python -m pip install osmium Pillow` for PBF and
+PNG/JPEG/WebP screenshots. An OSC update can be chosen alongside the matching
+base. Where both versions are available, the importer checks each version
+increment. Each file can be up to 32 MiB. The same selection and preview
+apply to online and local OSM data. The trial area is limited to 3 km on each
+side and to the legacy engine's road and boundary counts.
+
+The preview shows road direction, lane count, level, turns, signal sources,
+and reasons an object or movement was excluded. Toggle the gate repair at the
+same zoom to compare entry markings. Missing left-turn markings default to
+disabled for the trial. The switch can be changed after testing and takes
+effect when loading a new trial. Existing OSM bans still apply.
+
+Screenshot extraction uses pairs of visible continuous edges. Each candidate
+starts on its own road, with a flat trial scale of one metre per preview
+pixel. Review roads to confirm level and direction. Confirm an outlet and inlet
+to connect two nearby endpoints. Different levels require a confirmed ramp,
+and ambiguous overlaps remain separate. A picture alone does not provide
+traffic volumes, permitted turns, or signal timings.
+
+The sandbox compiles directed links and explicit lane movements into
+`road.xml` and `od.xml`. The engine routes over those movements and uses the
+original lane-following logic. Imported signal approaches rotate through an
+8-second green, 2-second yellow and 2-second all-red trial schedule. At each
+imported junction, vehicles enter one at a time. These trial values are
+documented in the import preview.
+
+Run the fixture and provenance checks with
+`python tests/roadnet/test_neighborhood.py`. With the Release/x64 engine built,
+add `--native` to verify vehicle trajectories and signals across the seven
+Duboce / Valencia intersections. The frozen extract is licensed under ODbL
+and credited to OpenStreetMap contributors.
+
+### Controls and observation
+
 The straight road loads paused. The four-arm junction, two-junction corridor,
 metered ramp, and connected ramp–urban network are available from the scenario picker. Advance one step to
 initialize controllers and editable origins. Pause before requesting a phase or

@@ -67,6 +67,7 @@ public:
 	void Set_Linking_Object();
 	//int Get_XML_Controller(MSXML2::IXMLDOMDocumentPtr  pDOMDoc);
 	int Get_XML_Controller(xmlDocPtr  pDOMDoc);
+	void Read_Explicit_Movements(xmlDocPtr doc);
 	void OnInitObject();
 	void Enlarge_Link();
 	void Set_Object_Relation();

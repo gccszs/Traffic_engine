@@ -26,7 +26,7 @@ prefix='''#include <vector>
 #include <stdexcept>
 #include "Setting.h"
 struct CMyObject { int Object_ID=0; char Object_Type='C'; };
-struct CLink : CMyObject { CMyObject* Start_Object=nullptr; CMyObject* End_Object=nullptr; int Current_On_Link_Time=0; };
+struct CLink : CMyObject { CMyObject* Start_Object=nullptr; CMyObject* End_Object=nullptr; int Current_On_Link_Time=0; bool Explicit_Layout=false, Explicit_Approach=false; int Next_Left_Link=-1, Next_Straight_Link=-1, Next_Right_Link=-1; };
 struct CLane { int Cell_Number=0; };
 int G_Link_Number=0;
 CLink* Link_Array[MAX_LINK_NUMBER]{};

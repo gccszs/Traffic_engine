@@ -6,6 +6,9 @@
 #include "Global.h"
 #include "Cell.h"
 #include "math.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -458,6 +461,47 @@ Cpoint* CLane::Set_Curve_Lane_Element_Cell(Cpoint* End_Point, Cpoint Start_Point
 
 	}
 
+}
+
+void CLane::Set_Directed_Value(const Struct_BaseLine& baseline, int lane)
+{
+	const int count = baseline.m_anchorCount;
+	const auto* anchors = baseline.m_anchors;
+	const double offset = (lane + .5) * LANE_WIDTH;
+	auto normal = [&](int a, int b) {
+		const double dx = anchors[2*b] - anchors[2*a], dy = anchors[2*b+1] - anchors[2*a+1];
+		const double length = std::hypot(dx, dy);
+		if (length == 0) throw std::runtime_error("Duplicate directed baseline point");
+		return Cpoint(dy / length, -dx / length);
+	};
+	std::vector<Cpoint> centers;
+	std::vector<double> stations{0};
+	for (int i = 0; i < count; ++i) {
+		const auto before = i == 0 ? normal(i, i + 1) : normal(i - 1, i);
+		const auto after = i + 1 == count ? before : normal(i, i + 1);
+		const double divisor = 1 + before.x * after.x + before.y * after.y;
+		const auto miter = divisor > .25 ? Cpoint((before.x + after.x) / divisor, (before.y + after.y) / divisor) : after;
+		const Cpoint point(anchors[2*i] + offset*miter.x, anchors[2*i+1] + offset*miter.y);
+		if (!centers.empty()) {
+			const double segment = std::hypot(point.x - centers.back().x, point.y - centers.back().y);
+			if (segment < 1e-6) continue;
+			stations.push_back(stations.back() + segment);
+		}
+		centers.push_back(point);
+	}
+	if (centers.size() < 2) throw std::runtime_error("Directed lane has no length");
+	Cell_Number = (std::max)(1, static_cast<int>(stations.back() / Pixel_Per_Cell));
+	if (Cell_Number > Max_Lane_Cell_Number) throw std::runtime_error("Directed lane exceeds cell capacity");
+	size_t segment = 1;
+	for (int i = 0; i < Cell_Number; ++i) {
+		const double distance = (i + .5) * stations.back() / Cell_Number;
+		while (stations[segment] < distance) ++segment;
+		const auto& a = centers[segment - 1];
+		const auto& b = centers[segment];
+		const double t = (distance - stations[segment - 1]) / (stations[segment] - stations[segment - 1]);
+		Lane_Cell[i] = new CCell(a.x + t*(b.x-a.x), a.y + t*(b.y-a.y), i);
+	}
+	Prohibit_Change_Lane_Cell_ID = Cell_Number - static_cast<int>(PROHIBIT_CHANGE_LANE_DISTANCE / Pixel_Per_Cell);
 }
 
 void CLane::Set_Curve_Value(Cpoint p1, Cpoint p2, Struct_BaseLine& sb, int lane_number)
