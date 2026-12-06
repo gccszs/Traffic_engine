@@ -54,7 +54,7 @@ public:
 	void Controller_Run();
 	bool Request_External_Phase(int phase_id, int now, std::string& reason);
 	ExternalSignalState Get_External_Signal_State(int now) const;
-	std::vector<int> Get_External_Phase_Actions(int now) const;
+	std::vector<int> Get_External_Phase_Actions(int now, bool include_temporarily_unavailable = false) const;
 	void Calculate_Upload_Data();
 	//void Save_Update_Data();
 	void Calculate_Controller_Update_Data();
