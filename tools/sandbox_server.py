@@ -50,7 +50,7 @@ OBSERVATION_FIELDS = {
     'metrics': ('active_vehicles', 'generated', 'exited', 'mean_speed', 'stationary',
                 'approach_queue', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap', 'mean_speed_mps'),
     'vehicles': ('id', 'link_id', 'lane_id', 'cell_id', 'speed', 'x', 'y', 'in_cross', 'remaining_cells',
-                 'cross_id', 'cross_lane_id', 'cross_cell_id', 'speed_mps'),
+                 'cross_id', 'cross_lane_id', 'cross_cell_id', 'speed_mps', 'display_vehicle_type'),
     'signals': ('cross_id', 'current_phase', 'target_phase'),
 }
 
@@ -158,6 +158,10 @@ class Sandbox:
             if not page["vehicles"] or page["step"] != state["step"]:
                 raise EngineError("Engine did not return a complete vehicle snapshot")
             state["vehicles"].extend(page["vehicles"])
+        # A stable, illustrative mix for sandbox inspection. This only annotates
+        # snapshots; the native engine does not apply type-specific dynamics.
+        for vehicle in state["vehicles"]:
+            vehicle["display_vehicle_type"] = {3: 'bus', 7: 'truck'}.get(vehicle["id"] % 12, 'car')
         return state, engine.get_signals()["signals"]
 
     def _refresh(self, *, advance=False):

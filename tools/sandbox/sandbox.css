@@ -31,6 +31,7 @@ input[type=range] { min-height: 0; padding: 0; accent-color: var(--accent); }
 #seed { width: 110px; }
 .button-link { display: inline-flex; align-items: center; text-decoration: none; }
 .button-link[aria-disabled=true] { opacity: .5; pointer-events: none; }
+.fleet-note { margin: 0; padding: 5px 12px; color: #b4c9da; border-bottom: 1px solid #34465a; font-size: .75rem; }
 #replay-viewer { position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; border: 0; background: #0f1925; color: inherit; }
 #replay-viewer[open] { display: flex; flex-direction: column; }
 .replay-viewer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; border-bottom: 1px solid #34465a; }

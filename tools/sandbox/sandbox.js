@@ -5,6 +5,7 @@ const trend = element('trend');
 const trendCtx = trend.getContext('2d');
 const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运行中', error: '引擎异常'};
 const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
+const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
 const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
@@ -666,7 +667,9 @@ function renderSelection() {
       detail.textContent = `车辆 ${selection.id} 已离开当前路网。`;
       return;
     }
-    const vehicleName = vehicle.name ? `${vehicle.name} · UID ${vehicle.id}` : `车辆 ${vehicle.id}`;
+    const fleetName = fleetLabels[vehicle.display_vehicle_type];
+    const vehicleName = vehicle.name ? `${vehicle.name} · UID ${vehicle.id}` :
+      fleetName ? `${fleetName} · UID ${vehicle.id}` : `车辆 ${vehicle.id}`;
     detail.textContent = vehicleName;
     const position = vehicle.in_cross ? `路口 ${vehicle.cross_id} · 通道 ${vehicle.cross_lane_id}` :
       `道路 ${vehicle.link_id} · 车道 ${vehicle.lane_id}`;
@@ -681,7 +684,8 @@ function renderSelection() {
     const coordScale = units?.meters_per_coordinate ?? 1;
     const coordinates = Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ?
       `X ${(vehicle.x*coordScale).toFixed(1)} · Y ${(vehicle.y*coordScale).toFixed(1)}` : '暂无坐标';
-    metrics.replaceChildren(objectMetric('当前位置',position,true),objectMetric(units?'本地坐标（m）':'原始坐标',coordinates,true),
+    metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
+      objectMetric('当前位置',position,true),objectMetric(units?'本地坐标（m）':'原始坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
@@ -1182,6 +1186,7 @@ function render() {
   element('map-count').textContent = state && frame.geometry
     ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个路口` : '';
   element('map-message').hidden = Boolean(state);
+  element('fleet-note').hidden = !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
   if (frame.error) feedback(frame.error);
   renderSignals();
   renderDemand();
@@ -1311,15 +1316,43 @@ function fillPolygon(points, color) {
   ctx.fill();
 }
 
-function vehicleDimensions(lanePixels) {
-  return {length: Math.max(2.5, lanePixels * .60), width: Math.max(1, lanePixels * .27)};
+function vehicleDimensions(lanePixels, type) {
+  const [length, width] = type === 'bus' ? [1.13, .37] : type === 'truck' ? [1.47, .38] : [.60, .27];
+  return {length: Math.max(2.5, lanePixels * length), width: Math.max(1, lanePixels * width)};
+}
+
+function drawFleetBody(type, length, width, stopped) {
+  const body = stopped ? '#e5a845' : '#4d9dd1';
+  const glass = '#223c53';
+  const left = -length / 2, top = -width / 2;
+  ctx.fillStyle = body;
+  if (type === 'bus') {
+    ctx.beginPath();
+    ctx.roundRect(left, top, length, width, width * .18);
+    ctx.fill();
+    ctx.fillStyle = glass;
+    ctx.fillRect(length * .31, top + width * .12, length * .11, width * .76);
+    for (let i = 0; i < 4; i++) {
+      const x = left + length * (.09 + i * .17);
+      ctx.fillRect(x, top + width * .08, length * .12, width * .19);
+      ctx.fillRect(x, -top - width * .27, length * .12, width * .19);
+    }
+  } else {
+    ctx.fillRect(left, top, length * .71, width);
+    ctx.fillRect(length * .26, top + width * .08, length * .24, width * .84);
+    ctx.fillStyle = stopped ? '#f6cb7c' : '#a1cce4';
+    ctx.fillRect(left + length * .05, top + width * .17, length * .61, width * .66);
+    ctx.fillStyle = glass;
+    ctx.fillRect(length * .40, top + width * .19, length * .06, width * .62);
+  }
 }
 
 function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   const pose = vehiclePoses.get(vehicle.id);
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
   const image = vehicleArt[index];
-  const {length, width} = vehicleDimensions(lanePixels);
+  const type = vehicle.display_vehicle_type;
+  const {length, width} = vehicleDimensions(lanePixels, type);
   const stopped = vehicle.speed === 0;
   ctx.save();
   // Road markings can leave a dash pattern on the shared canvas context.
@@ -1333,8 +1366,11 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
     ctx.lineWidth=2;
     ctx.stroke();
   }
-  ctx.rotate(pose?.heading ?? 0);
-  if (image?.complete && image.naturalWidth && length >= 7) {
+  const heading = pose?.heading ?? 0;
+  ctx.rotate(heading);
+  if ((type === 'bus' || type === 'truck') && length >= 7) {
+    drawFleetBody(type, length, width, stopped);
+  } else if (type !== 'bus' && type !== 'truck' && image?.complete && image.naturalWidth && length >= 7) {
     ctx.drawImage(image, -length / 2, -width / 2, length, width);
   } else {
     ctx.fillStyle = stopped ? '#ffd070' : '#6bc4ff';
@@ -1352,7 +1388,7 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   }
   ctx.restore();
   if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id,
-    center, radius: Math.max(6, length / 2 + 2)});
+    center, heading, halfLength: Math.max(5, length / 2 + 2), halfWidth: Math.max(4, width / 2 + 2)});
 }
 
 function signalBar(point, endpoint, previous, lanePixels) {
@@ -1589,7 +1625,7 @@ function segmentDistance(x, y, a, b) {
 map.addEventListener('click', event => {
   if (suppressClick) return;
   const x = event.offsetX, y = event.offsetY;
-  const target = hitTargets.findLast(target => target.center ?
+  const target = vehicleAt([x,y]) ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
     target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
   inspectObject(target);
@@ -1603,8 +1639,12 @@ function vehicleAt(point) {
   let nearest, distance = Infinity;
   for (const target of hitTargets) {
     if (target.kind !== 'vehicle') continue;
-    const d = Math.hypot(point[0] - target.center[0], point[1] - target.center[1]);
-    if (d <= target.radius && d < distance) { nearest = target; distance = d; }
+    const dx = point[0] - target.center[0], dy = point[1] - target.center[1];
+    const cos = Math.cos(target.heading), sin = Math.sin(target.heading);
+    if (Math.abs(dx * cos + dy * sin) > target.halfLength ||
+        Math.abs(-dx * sin + dy * cos) > target.halfWidth) continue;
+    const d = Math.hypot(dx, dy);
+    if (d < distance) { nearest = target; distance = d; }
   }
   return nearest;
 }

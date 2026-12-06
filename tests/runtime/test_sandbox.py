@@ -349,6 +349,27 @@ class SandboxIntegration(unittest.TestCase):
         self.assertIn('speed_mps',vehicle[0])
         self.assertEqual((vehicle[0]['lifecycle'],vehicle[-1]['lifecycle']), ('entered','exited'))
 
+    def test_demo_fleet_is_stable_in_snapshots_replay_and_trace(self):
+        self.command("load", scenario="junction", seed=42)
+        seen = {}
+        for _ in range(8):
+            frame = self.command("step", count=10)
+            for vehicle in frame["state"]["vehicles"]:
+                ident, kind = vehicle["id"], vehicle["display_vehicle_type"]
+                self.assertEqual(seen.setdefault(ident, kind), kind)
+        self.assertEqual(set(seen.values()), {"car", "bus", "truck"})
+        replay = self.read("/api/replay.html")
+        encoded = replay.split(b'id="replay-data">', 1)[1].split(b'</script>', 1)[0]
+        replay_types = {vehicle["display_vehicle_type"] for entry in json.loads(encoded)["frames"]
+                        for vehicle in entry["state"]["vehicles"]}
+        self.assertEqual(replay_types, {"car", "bus", "truck"})
+        truck = next(ident for ident, kind in seen.items() if kind == "truck")
+        path = f'/api/trace.csv?run={frame["run_id"]}&kind=vehicle&to_step=80&id={truck}'
+        trace = list(csv.DictReader(StringIO(self.read(path).decode('utf-8-sig'))))
+        self.assertEqual(trace[0]["display_vehicle_type"], "truck")
+        self.assertTrue(all(row["display_vehicle_type"] == "truck"
+                            for row in trace if row["lifecycle"] != "exited"))
+
     def test_native_downstream_occupancy_uses_real_entry_lanes(self):
         self.command('run_berlin', flow='quick', reviewed=[], allow_unmarked_left=False)
         self.command('pause')
