@@ -23,6 +23,7 @@
     <section id="live-controls" class="toolbar panel" aria-label="仿真控制">
       <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false">地图</button>
       <label>场景<select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
+      <button id="scenario-preview-open" type="button" aria-controls="scenario-preview" aria-expanded="false">路网预览</button>
       <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
       <button id="load">载入场景</button>
       <div class="actions">
@@ -35,6 +36,15 @@
       <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
       <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>
     </section>
+    <section id="scenario-preview" class="panel scenario-preview" aria-labelledby="scenario-preview-title" hidden>
+      <div>
+        <h2 id="scenario-preview-title">路网预览</h2>
+        <p id="scenario-preview-status" role="status">选择场景后查看大致路形。预览不会载入场景或推进仿真。</p>
+        <button id="scenario-phase-config" type="button" disabled>开跑前配置相位</button>
+        <button id="scenario-preview-close" type="button">收起预览</button>
+      </div>
+      <svg id="scenario-preview-map" role="img" aria-label="预设场景的路网形状" viewBox="0 0 640 210"></svg>
+    </section>
     <p id="feedback" role="alert" hidden></p>
     <div class="workspace">
       <aside id="map-drawer" class="panel work-drawer" aria-labelledby="map-drawer-title" hidden>
@@ -42,7 +52,7 @@
         <div class="drawer-content">
           <section class="drawer-export" aria-labelledby="drawer-export-title">
             <h3 id="drawer-export-title">导出本次仿真</h3>
-            <p class="muted">回放用来重看过程，CSV 用来对照或分析已记录的数据。</p>
+            <p class="muted">回放保留最近片段。需要全程数据时，从跟踪面板导出对象轨迹或路网统计 CSV。</p>
             <div class="drawer-actions">
               <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
               <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">下载总体指标 CSV</a>
@@ -134,14 +144,19 @@
           <p id="event-empty">运行、暂停或调整参数后，操作会记录在这里。</p>
           <ol id="events" aria-label="最近控制操作"></ol>
         </section>
-        <section id="watch-panel" class="panel watch-panel" aria-labelledby="watch-title" hidden>
-          <div class="event-head">
+        <section id="watch-panel" class="panel watch-panel floating-tool" aria-labelledby="watch-title" hidden>
+          <div class="event-head float-handle" data-float-handle>
             <h2 id="watch-title">对象跟踪 <small id="watch-count"></small></h2>
+            <div class="watch-actions">
+              <button id="watch-wide" type="button" aria-pressed="false">展开大视图</button>
+              <button id="watch-close" type="button">收起</button>
+            </div>
+          </div>
+          <div class="watch-tabbar">
             <div class="watch-actions">
               <button id="watch-alerts" type="button" aria-pressed="true">异常</button>
               <button id="watch-all" type="button" aria-pressed="false">全部</button>
               <button id="watch-compare" type="button" aria-pressed="false">道路对比</button>
-              <button id="watch-close" type="button">收起</button>
             </div>
           </div>
           <div class="watch-body">
@@ -193,7 +208,10 @@
           <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
             <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
         </section>
-        <section class="panel detail"><h2>信号控制</h2><div id="signals"></div></section>
+        <section class="panel detail"><h2>信号控制</h2>
+          <p id="signal-summary" class="muted"></p>
+          <button id="signal-open" type="button" aria-haspopup="dialog">打开相位工作台</button>
+        </section>
         </div>
       </aside>
     </div>
@@ -281,6 +299,16 @@
       </div>
     </section>
   </main>
+  <dialog id="signal-workbench" class="floating-tool" aria-labelledby="signal-workbench-title">
+    <header class="signal-workbench-bar float-handle" data-float-handle>
+      <div><h2 id="signal-workbench-title">相位工作台</h2><p>实时路口状态、固定配时和临时放行</p></div>
+      <div class="watch-actions">
+        <button id="signal-wide" type="button" aria-pressed="false">展开大视图</button>
+        <button id="signal-close" type="button" aria-label="关闭相位工作台">关闭</button>
+      </div>
+    </header>
+    <div id="signals"></div>
+  </dialog>
   <a id="replay-return-direct" class="button-link" href="/#live-controls" hidden>返回实时仿真</a>
   <dialog id="replay-viewer" aria-labelledby="replay-viewer-title">
     <header class="replay-viewer-bar">

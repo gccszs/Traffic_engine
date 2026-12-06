@@ -4,7 +4,7 @@ const ctx = map.getContext('2d');
 const trend = element('trend');
 const trendCtx = trend.getContext('2d');
 const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运行中', error: '引擎异常'};
-const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯'};
+const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
 const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
@@ -31,7 +31,10 @@ const OBJECT_HISTORY_LIMIT = 60;
 const APPROACH_CELLS = 60;
 let objectFrames = [];
 let watchFrames = [], watchRun, watchMode = 'alerts';
+let historyVehicleSamples = 0;
+const MAX_HISTORY_VEHICLE_SAMPLES = 18000;
 const watched = new Map(), watchRows = new Map();
+const WATCH_OBJECT_LIMIT = 100;
 const greenWatchSteps = 5;
 const compareColors = ['#7bd0ff','#ffd075','#bcadff','#7ee4ae'];
 let thumbnailCamera, gridVisible = false;
@@ -98,8 +101,12 @@ function showLoadedScenario(value) {
 }
 
 function acceptFrame(value) {
-  if (frame && value.revision < frame.revision) return;
-  const reset = !frame || frame.scenario !== value.scenario || frame.run_id !== value.run_id || value.state?.step < frame.state?.step ||
+  const sameSession = frame && frame.session_id === value.session_id;
+  if (sameSession && value.revision < frame.revision) return;
+  if (sameSession && frame.run_id === value.run_id) {
+    if (!Object.hasOwn(value,'geometry') || (frame.geometry && value.geometry)) value.geometry = frame.geometry;
+  }
+  const reset = !sameSession || frame.scenario !== value.scenario || frame.run_id !== value.run_id || value.state?.step < frame.state?.step ||
       Boolean(frame.state) !== Boolean(value.state);
   if (reset) {
     observationEpoch++;
@@ -108,6 +115,7 @@ function acceptFrame(value) {
     observations = [];
     objectFrames = [];
     watchFrames = [];
+    historyVehicleSamples = 0;
     thumbnailCamera = undefined;
     vehiclePoses.clear();
   }
@@ -115,12 +123,17 @@ function acceptFrame(value) {
   updateVehiclePoses(value);
   if (value.state) {
     addObservation(observations, value);
-    if (objectFrames.at(-1)?.step === value.state.step) objectFrames.pop();
+    if (objectFrames.at(-1)?.step === value.state.step) {
+      historyVehicleSamples -= objectFrames.pop().vehicles.length;
+      watchFrames.pop();
+    }
     objectFrames.push(value.state);
-    if (objectFrames.length > OBJECT_HISTORY_LIMIT) objectFrames.shift();
-    if (watchFrames.at(-1)?.state.step === value.state.step) watchFrames.pop();
+    historyVehicleSamples += value.state.vehicles.length;
     watchFrames.push(value);
-    if (watchFrames.length > OBJECT_HISTORY_LIMIT) watchFrames.shift();
+    while (objectFrames.length>1 && (objectFrames.length>OBJECT_HISTORY_LIMIT || historyVehicleSamples>MAX_HISTORY_VEHICLE_SAMPLES)) {
+      historyVehicleSamples -= objectFrames.shift().vehicles.length;
+      watchFrames.shift();
+    }
   }
   frame = value;
   render();
@@ -214,18 +227,25 @@ async function poll() {
   try {
     if (!pending) {
       const previousOnline = online;
-      const result = await readResponse(await fetch('/api/state', {signal: AbortSignal.timeout(20000)}));
+      const query = new URLSearchParams();
+      if (previousOnline && frame?.session_id) {
+        query.set('after',frame.revision);
+        query.set('session',frame.session_id);
+        if (frame.geometry && frame.run_id != null) query.set('geometry_run',frame.run_id);
+      }
+      const response = await fetch(`/api/state?${query}`, {signal: AbortSignal.timeout(20000)});
+      const result = response.status === 204 ? null : await readResponse(response);
       if (!pending) {
         online = true;
         if (!previousOnline) frame = undefined;
-        if (frame?.revision !== result.revision) acceptFrame(result);
+        if (result && (frame?.revision !== result.revision || frame?.session_id !== result.session_id)) acceptFrame(result);
       }
     }
   } catch {
     online = false;
     renderControls();
   } finally {
-    setTimeout(poll, 120);
+    setTimeout(poll, document.hidden ? 1000 : 160);
   }
 }
 
@@ -263,8 +283,19 @@ function renderControls() {
   if (frame?.state) element('model').value = frame.state.following_model;
   if (frame) element('rate').value = frame.rate;
   if (frame) element('policy').value = frame.policy;
-  document.querySelectorAll('[data-phase], [data-signal-save], [data-signal-clear]').forEach(button => {
-    button.disabled = pending || !loaded || Boolean(replayFrames) || button.dataset.available === 'false';
+  document.querySelectorAll('[data-signal-save], [data-signal-clear]').forEach(button => {
+    button.disabled = pending || (!loaded && !previewSignalContext) || button.dataset.available === 'false';
+  });
+  document.querySelectorAll('[data-phase]').forEach(button => {
+    const reason = replayFrames ? '回放是只读的，不能干预实时信号。' :
+      previewSignalContext || frame?.state?.step === 0 ? '开跑前可配置配时，临时放行需要引擎先推进一仿真步。' :
+      !loaded ? '当前没有可控制的实时场景。' :
+      pending ? '正在等待引擎返回上一项操作的结果。' : button.dataset.reason || '';
+    button.setAttribute('aria-disabled', String(Boolean(reason)));
+    const tooltip = button.nextElementSibling;
+    if (tooltip.textContent !== reason) tooltip.textContent = reason;
+    if (reason) button.setAttribute('aria-describedby', tooltip.id);
+    else button.removeAttribute('aria-describedby');
   });
 }
 
@@ -292,18 +323,121 @@ function renderDemand() {
   setOriginRate();
 }
 
+function phaseBlockedReason(junction, phase, step) {
+  if (!(junction.configurable_phases ?? []).includes(phase))
+    return '当前路口的相位配置不支持安全临时放行。';
+  if (junction.actions.includes(phase)) return '';
+  if (junction.stage === 'initial_hold') return '正在保留上一相位的最短绿灯，结束后才会进入安全切换。';
+  if (junction.stage === 'yellow') return '正在执行黄灯过渡，结束前不能再次放行。';
+  if (junction.stage === 'all_red') return junction.earliest_switch_time < 0 ?
+    '全红等待路口内车辆驶离，清空后才能放行。' : '正在执行全红保护，结束前不能再次放行。';
+  if (junction.stage === 'green' && junction.earliest_switch_time > step) {
+    const remaining = junction.earliest_switch_time - step;
+    return `当前相位仍需保持至少 ${remaining} 个仿真步的绿灯。${frame.mode === 'paused' ? '仿真已暂停，运行或单步后才会继续计时。' : ''}`;
+  }
+  return '引擎此刻未开放这个相位的放行请求。';
+}
+
+const signalDialog = element('signal-workbench');
+const watchPanel = element('watch-panel');
+document.body.append(watchPanel);
+let previewSignalContext = null;
+let currentScenarioPreview = null;
+let scenarioPreviewRequest;
+const presetDrafts = new Map();
+let floatedFront;
+
+function floatPlacement(panel) {
+  if (panel.hidden || (panel.tagName === 'DIALOG' && !panel.open) || panel.classList.contains('tool-wide')) return;
+  const desired = panel.floatPosition ?? {x: panel===signalDialog ? innerWidth-530 : 24, y: panel===signalDialog ? 70 : 130};
+  const {width,height} = panel.getBoundingClientRect();
+  panel.style.left = `${Math.max(8,Math.min(desired.x,innerWidth-width-8))}px`;
+  panel.style.top = `${Math.max(8,Math.min(desired.y,innerHeight-height-8))}px`;
+}
+
+function setupFloatingPanel(panel) {
+  const handle = panel.querySelector('[data-float-handle]');
+  try {
+    const saved = JSON.parse(localStorage.getItem(`simengpi.tool.position.${panel.id}`) ?? 'null');
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) panel.floatPosition = saved;
+  } catch {}
+  let dragWindow;
+  panel.addEventListener('pointerdown', () => {
+    if (floatedFront) delete floatedFront.dataset.front;
+    floatedFront = panel;
+    panel.dataset.front = 'true';
+  });
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.target.closest('button') || panel.classList.contains('tool-wide')) return;
+    const rect = panel.getBoundingClientRect();
+    dragWindow = {dx:event.clientX-rect.left,dy:event.clientY-rect.top,id:event.pointerId};
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (dragWindow?.id !== event.pointerId) return;
+    panel.floatPosition = {x:event.clientX-dragWindow.dx,y:event.clientY-dragWindow.dy};
+    floatPlacement(panel);
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) handle.addEventListener(type, event => {
+    if (dragWindow?.id !== event.pointerId) return;
+    dragWindow = null;
+    const rect = panel.getBoundingClientRect();
+    panel.floatPosition = {x:rect.left,y:rect.top};
+    try { localStorage.setItem(`simengpi.tool.position.${panel.id}`,JSON.stringify(panel.floatPosition)); } catch {}
+  });
+  addEventListener('resize', () => floatPlacement(panel));
+}
+
+function setSignalSize(wide) {
+  if (signalDialog.open) signalDialog.close();
+  signalDialog.classList.toggle('tool-wide', wide);
+  signalDialog.style.left = signalDialog.style.top = '';
+  const toggle = element('signal-wide');
+  toggle.textContent = wide ? '返回悬浮' : '展开大视图';
+  toggle.setAttribute('aria-pressed', String(wide));
+  if (wide) signalDialog.showModal();
+  else { signalDialog.show(); floatPlacement(signalDialog); }
+}
+setupFloatingPanel(signalDialog);
+setupFloatingPanel(watchPanel);
+element('signal-wide').onclick = () => setSignalSize(!signalDialog.classList.contains('tool-wide'));
+element('signal-close').onclick = () => signalDialog.close();
+signalDialog.addEventListener('close', () => {
+  if (!signalDialog.open && previewSignalContext) {
+    previewSignalContext = null;
+    renderSignals(); renderControls();
+  }
+});
+element('signal-open').onclick = () => {
+  previewSignalContext = null;
+  renderSignals(); renderControls();
+  setSignalSize(false);
+};
+element('watch-wide').onclick = () => {
+  const wide = watchPanel.classList.toggle('tool-wide');
+  const button = element('watch-wide');
+  button.textContent = wide ? '返回悬浮' : '展开大视图';
+  button.setAttribute('aria-pressed', String(wide));
+  watchPanel.style.left = watchPanel.style.top = '';
+  if (!wide) floatPlacement(watchPanel);
+};
+
 function renderSignals() {
   const container = element('signals');
-  const signals = frame?.signals ?? [];
-  const desired = selection?.kind === 'junction' ? selection.id : null;
-  const key = JSON.stringify([frame?.run_id, signals.map(c => [c.cross_id, c.configurable_phases])]);
-  const current = () => frame?.signals.find(c => c.cross_id === Number(container.querySelector('select')?.value));
+  const preview = previewSignalContext;
+  const startup = !replayFrames && !preview && frame?.state?.step === 0;
+  const signals = preview?.signals ?? (startup ? frame.startup_signals ?? [] : frame?.signals ?? []);
+  const contextKey = preview ? `preset:${preview.scenario}` : `run:${frame?.run_id}:${startup ? 'setup' : 'active'}`;
+  const desired = !preview && selection?.kind === 'junction' ? selection.id : null;
+  const key = JSON.stringify([contextKey, signals.map(c => [c.cross_id, c.configurable_phases])]);
+  const current = () => signals.find(c => c.cross_id === Number(container.querySelector('select')?.value));
   function showJunction() {
     const junction = current();
     if (!junction) return;
     const form = container.querySelector('.signal-config');
     const ids = junction.configurable_phases ?? [];
-    const order = junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
+    const savedDraft = preview && presetDrafts.get(preview.scenario)?.get(junction.cross_id);
+    const order = savedDraft?.map(row => row[0]) ?? junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
     form.replaceChildren();
     const orderLabel = document.createElement('label');
     const orderInput = document.createElement('input');
@@ -313,6 +447,8 @@ function renderSignals() {
     const rows = document.createElement('div');
     rows.className = 'signal-phase-grid';
     const duration = new Map();
+    const timing = document.createElement('div');
+    timing.className = 'signal-timing';
     const controls = document.createElement('div');
     controls.className = 'signal-actions';
     const makeButton = (label, handler) => {
@@ -330,38 +466,58 @@ function renderSignals() {
       const row = document.createElement('div');
       row.className = 'signal-phase-row';
       const label = document.createElement('span');
+      label.className = 'signal-phase-title';
       const direction = ['左转', '直行', '右转'][phase.direction];
       label.textContent = `相位 ${phase.id}${direction ? ' · ' + direction : ''}`;
-      const roads = [...new Set(phase.approaches.map(a => frame.geometry.links.find(l=>l.id===a.link_id)?.label || `道路 ${a.link_id}`))];
+      const roads = [...new Set(phase.approaches.map(a => (preview?.geometry ?? frame?.geometry)?.links.find(l=>l.id===a.link_id)?.label || `道路 ${a.link_id}`))];
       label.title = roads.join('、');
       const roadNames = document.createElement('small');
       roadNames.textContent = roads.join('、') || '没有关联入口';
       const state = document.createElement('span');
       state.dataset.phaseState = phase.id;
-      const durationField = document.createElement('input');
-      durationField.type = 'number'; durationField.min = junction.min_green; durationField.max = 300;
-      durationField.value = junction.fixed_plan?.[phase.id] ?? Math.max(junction.min_green, 10);
-      durationField.setAttribute('aria-label', `相位 ${phase.id} 绿灯步数`);
-      durationField.title = '绿灯步数';
+      const editor = document.createElement('label');
+      editor.className = 'signal-duration';
       if (ids.includes(phase.id)) {
+        const durationField = document.createElement('input');
+        durationField.type = 'number'; durationField.min = junction.min_green; durationField.max = 300;
+        durationField.value = savedDraft?.find(row=>row[0]===phase.id)?.[1] ?? junction.fixed_plan?.[phase.id] ?? Math.max(junction.min_green, 10);
+        durationField.setAttribute('aria-label', `相位 ${phase.id} 绿灯步数`);
         duration.set(phase.id, durationField);
-        const intervene = makeButton('临时放行', async () => {
+        editor.append('绿灯步数', durationField);
+      } else {
+        editor.textContent = '不可配置';
+      }
+      const intervene = makeButton('临时放行', async () => {
+          if (intervene.getAttribute('aria-disabled') === 'true') return;
           if (!hold.reportValidity() || !hold.value) return;
           await signalCommand('phase_intervene', {phase_id: phase.id, hold_steps: Number(hold.value)},
             '请求已接受，实际放行以引擎状态为准。');
-        });
-        intervene.dataset.phase = phase.id;
-        intervene.setAttribute('aria-label', `临时放行相位 ${phase.id}`);
-        row.append(label, state, durationField, intervene);
-      } else {
-        row.append(label, state, '不可干预');
-      }
-      row.append(roadNames);
+      });
+      intervene.dataset.phase = phase.id;
+      intervene.setAttribute('aria-label', `临时放行相位 ${phase.id}`);
+      const hint = document.createElement('span');
+      hint.className = 'phase-tooltip';
+      hint.id = `phase-reason-${phase.id}`;
+      hint.setAttribute('role', 'tooltip');
+      const action = document.createElement('div');
+      action.className = 'phase-intervene';
+      action.append(intervene, hint);
+      row.append(label, state, roadNames, editor, action);
       rows.append(row);
     }
     const message = container.querySelector('.signal-feedback');
     message.textContent = '';
     async function signalCommand(action, data, success) {
+      if (preview && action === 'phase_plan') {
+        if (!presetDrafts.has(preview.scenario)) presetDrafts.set(preview.scenario,new Map());
+        const drafts = presetDrafts.get(preview.scenario);
+        if (data.plan) drafts.set(junction.cross_id,data.plan);
+        else drafts.delete(junction.cross_id);
+        try { localStorage.setItem('simengpi.phaseDrafts', JSON.stringify([...presetDrafts].map(([name,plans])=>[name,[...plans]]))); } catch {}
+        message.textContent = data.plan ? '预案已保存。下次从场景选择器载入此路网时提交给引擎。' : '已清除该路口预案。';
+        renderSignals(); renderControls();
+        return true;
+      }
       const selectedRun = frame.run_id;
       const ok = await command(action, {cross_id:junction.cross_id, run_id:selectedRun, ...data});
       if (message.isConnected && frame.run_id === selectedRun && current()?.cross_id === junction.cross_id) {
@@ -369,7 +525,7 @@ function renderSignals() {
       }
       return ok;
     }
-    const save = makeButton('应用固定方案', () => {
+    const submitPlan = async closeAfter => {
       const raw = orderInput.value.trim().split(/[,，]/).map(v => v.trim());
       const sequence = raw.map(Number);
       if (raw.some(v=>!/^\d+$/.test(v)) || sequence.length !== ids.length ||
@@ -378,10 +534,14 @@ function renderSignals() {
         return;
       }
       for (const field of duration.values()) if (!field.reportValidity() || !field.value) return;
-      signalCommand('phase_plan', {plan:sequence.map(id => [id, Number(duration.get(id).value)])},
-        '固定方案已保存到本次仿真，下次安全切换时采用。');
-    });
+      const ok = await signalCommand('phase_plan', {plan:sequence.map(id => [id, Number(duration.get(id).value)])},
+        startup ? '本轮预案已保存，将在第一仿真步核验后启用。' : '固定方案已保存到本次仿真，下次安全切换时采用。');
+      if (ok && closeAfter && signalDialog.open) signalDialog.close();
+    };
+    const save = makeButton(preview || startup ? '保存配时预案' : '应用固定方案', () => submitPlan(false));
+    const saveClose = makeButton('保存并关闭', () => submitPlan(true));
     save.dataset.signalSave = '';
+    saveClose.dataset.signalSave = '';
     const clear = makeButton('清除自定义方案', async () => {
       if (await signalCommand('phase_plan', {plan:null}, '已清除自定义方案。')) {
         orderInput.value = [0,3,1,4,2,5].filter(id => ids.includes(id)).join(', ');
@@ -389,9 +549,10 @@ function renderSignals() {
       }
     });
     clear.dataset.signalClear = '';
-    controls.append(save, clear);
-    if (ids.length >= 2) form.append(orderLabel);
-    if (ids.length) form.append(holdLabel);
+    controls.append(save, saveClose, clear);
+    if (ids.length >= 2) timing.append(orderLabel);
+    if (ids.length) timing.append(holdLabel);
+    if (timing.childElementCount) form.append(timing);
     form.append(rows);
     if (ids.length >= 2) form.append(controls);
   }
@@ -400,19 +561,25 @@ function renderSignals() {
     container.replaceChildren();
     if (!signals.length) {
       container.textContent = frame?.state?.step === 0 ? '推进一仿真步后查看路口相位。' : '当前场景没有活动信号控制器。';
+      if (!preview) {
+        element('signal-summary').textContent = container.textContent;
+        element('signal-open').disabled = true;
+        if (signalDialog.open) signalDialog.close();
+      }
       return;
     }
+    element('signal-open').disabled = false;
     const label = document.createElement('label');
     const picker = document.createElement('select');
     picker.replaceChildren(...signals.map(c => new Option(`路口 ${c.cross_id}`, c.cross_id)));
     label.append('选择路口', picker);
     const status = document.createElement('p');
     status.className = 'signal-stage';
-    const config = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = '展开相位配置与干预';
+    const config = document.createElement('div');
+    config.className = 'signal-workbench-body';
     const note = document.createElement('p');
-    note.textContent = '绿灯步数可编辑。黄灯和全红由引擎执行，路口未清空时会延长全红。临时干预结束后恢复自动控制。';
+    note.textContent = preview || startup ? '这是开跑前的配时预案，不表示当前灯色。引擎在第一仿真步核验后采用。' :
+      '绿灯步数可编辑。黄灯和全红由引擎执行，路口未清空时会延长全红。临时干预结束后恢复自动控制。';
     const defaults = document.createElement('p');
     defaults.textContent = '未设置自定义方案时，输入框是建议值。路口首次接管后，清除自定义方案会采用默认安全轮转。';
     const form = document.createElement('div');
@@ -420,7 +587,7 @@ function renderSignals() {
     const message = document.createElement('p');
     message.className = 'signal-feedback';
     message.setAttribute('role', 'status');
-    config.append(summary, note, defaults, form, message);
+    config.append(note, form, message, defaults);
     container.append(label, status, config);
     picker.onchange = () => { showJunction(); renderSignals(); renderControls(); };
     container.dataset.mapJunction = '';
@@ -432,28 +599,27 @@ function renderSignals() {
     container.dataset.mapJunction = String(desired ?? '');
     if (signals.some(c=>c.cross_id===desired)) {
       if (picker.value !== String(desired)) { picker.value = desired; showJunction(); }
-      container.querySelector('details').open = true;
     }
   }
   const junction = current();
   const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
   const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待相位 ${junction.target_phase}` : '';
-  const strategy = junction.manual_override ? `临时干预 · 相位 ${junction.manual_override.phase_id} / ${junction.manual_override.hold_steps} 步` :
+  const strategy = preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · 相位 ${junction.manual_override.phase_id} / ${junction.manual_override.hold_steps} 步` :
     frame.policy !== 'fixed' ? '自动策略' : junction.fixed_plan ? '自定义固定轮转' :
     junction.managed_fixed ? '默认安全轮转' : '场景原始配时';
   const waiting = junction.stage === 'all_red' && junction.earliest_switch_time < 0 ? ' · 等待路口清空' : '';
   container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步`;
+  if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}`;
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
-    state.textContent = colors[phase.color] ?? phase.color;
+    state.textContent = preview || startup ? '未开始' : colors[phase.color] ?? phase.color;
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
-    if (button) button.dataset.available = junction.actions.includes(phase.id);
+    if (button) button.dataset.reason = preview || startup ? '' : phaseBlockedReason(junction, phase.id, frame.state.step);
   }
-  const save = container.querySelector('[data-signal-save]');
-  if (save) save.dataset.available = frame.policy === 'fixed';
+  for (const save of container.querySelectorAll('[data-signal-save]')) save.dataset.available = Boolean(preview) || frame.policy === 'fixed';
   const clear = container.querySelector('[data-signal-clear]');
-  if (clear) clear.dataset.available = Boolean(junction.fixed_plan);
+  if (clear) clear.dataset.available = preview ? Boolean(presetDrafts.get(preview.scenario)?.has(junction.cross_id)) : Boolean(junction.fixed_plan);
 }
 
 function objectMetric(label, value, wide = false) {
@@ -748,16 +914,22 @@ function showWatch(open) {
   const panel=element('watch-panel');
   panel.hidden=!open;
   element('watch-open').setAttribute('aria-expanded',String(open));
-  if (open) { watchMode='alerts'; renderWatch(); }
+  if (open) { renderWatch(); floatPlacement(panel); }
 }
 
 function forgetWatch(key) {
   watched.delete(key);
   watchRows.get(key)?.row.remove();
   watchRows.delete(key);
+  saveWatchSettings();
   updateWatchButton();
   renderWatch();
   drawMap();
+}
+
+function saveWatchSettings() {
+  if (!watchRun || replayFrames) return;
+  try { sessionStorage.setItem('simengpi.watch',JSON.stringify({run:watchRun,items:[...watched.values()],mode:watchMode})); } catch {}
 }
 
 function nextWatchNumber() {
@@ -771,16 +943,21 @@ element('watch-object').onclick=()=>{
   const target=watchTarget(), key=watchKey(target);
   if(!target)return;
   if(watched.has(key)){forgetWatch(key);return;}
+  if(watched.size >= WATCH_OBJECT_LIMIT) {
+    feedback(`同一轮最多跟踪 ${WATCH_OBJECT_LIMIT} 个对象，请先移除不再需要的跟踪。`);
+    return;
+  }
   watched.set(key,{...target,number:nextWatchNumber(),compare:false});
+  saveWatchSettings();
   updateWatchButton();
   if(element('watch-panel').hidden)showWatch(true);
   else renderWatch();
   drawMap();
 };
 element('watch-open').onclick=()=>showWatch(element('watch-panel').hidden);
-element('watch-close').onclick=()=>{showWatch(false);element('watch-open').focus();};
+element('watch-close').onclick=()=>{saveWatchSettings();showWatch(false);element('watch-open').focus({preventScroll:true});};
 for(const view of ['alerts','all','compare']){
-  element(`watch-${view}`).onclick=()=>{watchMode=view;renderWatch();};
+  element(`watch-${view}`).onclick=()=>{watchMode=view;saveWatchSettings();renderWatch();};
 }
 
 function trackSamples() {
@@ -848,7 +1025,7 @@ function makeWatchRow(key, item) {
   locate.textContent=`#${item.number} · ${item.title}`;
   locate.onclick=()=>locateObject({kind:item.kind,id:item.id});
   remove.onclick=()=>forgetWatch(key);
-  check.onchange=()=>{item.compare=check.checked;renderWatch();};
+  check.onchange=()=>{item.compare=check.checked;saveWatchSettings();renderWatch();};
   state.className='watch-state';
   row.append(compare,locate,state,trace,remove,alerts);
   element('watch-list').append(row);
@@ -910,10 +1087,23 @@ function drawWatchComparison(items,samples) {
 }
 
 function renderWatch() {
-  const token=frame ? `${frame.scenario}/${frame.run_id}` : undefined;
+  const token=frame ? `${frame.session_id}/${frame.scenario}/${frame.run_id}` : undefined;
   if(watchRun!==token){
     watched.clear();watchRows.clear();watchRun=token;
     element('watch-list').replaceChildren();
+    if (token && !replayFrames) {
+      watchMode='alerts';
+      try {
+        const saved=JSON.parse(sessionStorage.getItem('simengpi.watch') ?? 'null');
+        if (saved?.run === token && Array.isArray(saved.items)) {
+          for (const item of saved.items.slice(0,WATCH_OBJECT_LIMIT)) {
+            if (['vehicle','link'].includes(item.kind) && Number.isInteger(item.id) &&
+                Number.isInteger(item.number)) watched.set(watchKey(item),item);
+          }
+          if (['alerts','all','compare'].includes(saved.mode)) watchMode=saved.mode;
+        }
+      } catch {}
+    }
   }
   updateWatchButton();
   const state=frame?.state, samples=trackSamples();
@@ -1090,7 +1280,7 @@ function renderEvents() {
   const expanded = toggle.getAttribute('aria-expanded') === 'true';
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
-  const keys = new Set(['load','load_job','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_resume','policy_phase',
+  const keys = new Set(['load','load_job','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
     'demand','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
@@ -1113,7 +1303,7 @@ function renderEvents() {
       target = {kind:'link', id:receipt.link_id};
       action += ` · 道路 ${receipt.link_id}`;
     }
-    row.classList.toggle('event-warning', event.action === 'error');
+    row.classList.toggle('event-warning', event.action === 'error' || event.action === 'phase_plan_rejected');
     const caption = `${action}${step}${event.message ? ' · ' + event.message : ''}`;
     if (target && frame?.state && event.run_id != null && event.run_id === frame.run_id) {
       const button = document.createElement('button');
@@ -1325,8 +1515,39 @@ function fillPolygon(points, color) {
 }
 
 function vehicleDimensions(lanePixels, type) {
-  const [length, width] = type === 'bus' ? [1.13, .37] : type === 'truck' ? [1.47, .38] : [.60, .27];
-  return {length: Math.max(2.5, lanePixels * length), width: Math.max(1, lanePixels * width)};
+  const [length, width] = type === 'bus' ? [1.16, .36] : type === 'truck' ? [1.38, .53] : [.68, .33];
+  return {length: lanePixels * length, width: lanePixels * width};
+}
+
+const queueScaleCache = new WeakMap();
+function queueSpriteScale(vehicles, laneWidth) {
+  const cached = queueScaleCache.get(vehicles);
+  if (cached?.laneWidth === laneWidth) return cached.common;
+  const lanes = new Map();
+  let common = 1;
+  for (const vehicle of vehicles) {
+    if (![vehicle.x, vehicle.y].every(Number.isFinite)) continue;
+    const cell = vehicle.in_cross ? vehicle.cross_cell_id : vehicle.cell_id;
+    if (!Number.isInteger(cell) || cell < 0) continue;
+    const key = vehicle.in_cross ? `j/${vehicle.cross_id}/${vehicle.cross_lane_id}` : `r/${vehicle.link_id}/${vehicle.lane_id}`;
+    if (!lanes.has(key)) lanes.set(key, []);
+    lanes.get(key).push({vehicle, cell});
+  }
+  for (const lane of lanes.values()) {
+    lane.sort((a,b) => a.cell-b.cell);
+    for (let i=1; i<lane.length; i++) {
+      const a = lane[i-1].vehicle, b = lane[i].vehicle;
+      const gap = Math.hypot(a.x-b.x, a.y-b.y);
+      if (gap <= 0) continue; // Coincident engine coordinates cannot be separated visually without moving the points.
+      const diameter = vehicle => {
+        const size = vehicleDimensions(laneWidth, vehicle.display_vehicle_type);
+        return Math.hypot(size.length, size.width);
+      };
+      common = Math.min(common, gap*1.72/(diameter(a)+diameter(b)));
+    }
+  }
+  queueScaleCache.set(vehicles,{laneWidth,common});
+  return common;
 }
 
 function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
@@ -1360,7 +1581,7 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
     ctx.fill();
   }
   if (selected || (stopped && length >= 7)) {
-    const pad = selected ? 1.5 : .6;
+    const pad = Math.min(selected ? 1.5 : .6, length*.095);
     ctx.beginPath();
     ctx.roundRect(-length / 2 - pad, -width / 2 - pad, length + 2 * pad, width + 2 * pad, width * .3);
     ctx.strokeStyle = selected ? '#8adeff' : '#ffd070';
@@ -1591,13 +1812,20 @@ function drawMap() {
     stroke(far,2,'#ffc071');
   }
   const coordinates = [];
+  // Apply a single scale to the fleet, never shrink just one long vehicle.
+  const vehicleLanePixels = lanePixels * queueSpriteScale(frame.state.vehicles, laneWidth);
+  const spriteMargin = Math.max(9,vehicleLanePixels);
   for (const vehicle of frame.state.vehicles) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
     const confirmed = at(vehicle.x, vehicle.y);
     const inspected = selected('vehicle', vehicle.id);
-    if (inspected || watched.has(`vehicle:${vehicle.id}`)) coordinates.push(confirmed);
     const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
-    drawVehicle(vehicle, moving ? drag.preview : confirmed, moving || inspected, lanePixels, Boolean(moving));
+    const center = moving ? drag.preview : confirmed;
+    if ((inspected || watched.has(`vehicle:${vehicle.id}`)) && confirmed[0]>=-5 && confirmed[0]<=width+5 &&
+        confirmed[1]>=-5 && confirmed[1]<=height+5) coordinates.push(confirmed);
+    if (center[0]<-spriteMargin || center[0]>width+spriteMargin ||
+        center[1]<-spriteMargin || center[1]>height+spriteMargin) continue;
+    drawVehicle(vehicle, center, moving || inspected, vehicleLanePixels, Boolean(moving));
   }
   const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
   const marked = new Set();
@@ -1740,14 +1968,77 @@ new ResizeObserver(()=>{
   }
 }).observe(element('watch-chart'));
 element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
-element('load').onclick = () => {
+element('load').onclick = async () => {
   const seedInput = element('seed');
   if (!seedInput.reportValidity()) return;
   const scenario = element('scenario').value;
   const imported = scenario.startsWith('job-');
   const data = imported ? {job_id: scenario.slice(4)} : {scenario};
+  if (!imported && presetDrafts.get(scenario)?.size) data.phase_plans = [...presetDrafts.get(scenario)];
   if (seedInput.value !== '') data.seed = seedInput.valueAsNumber;
-  command(imported ? 'load_job' : 'load', data);
+  if (await command(imported ? 'load_job' : 'load', data)) showScenarioPreview(false);
+};
+
+function drawScenarioPreview(geometry) {
+  const svg = element('scenario-preview-map'), ns = 'http://www.w3.org/2000/svg';
+  const roads = geometry.links.filter(link=>link.points.length>1);
+  if (!roads.length) { svg.replaceChildren(); return; }
+  const points = roads.flatMap(link=>link.points);
+  const xmin = Math.min(...points.map(p=>p[0])), xmax = Math.max(...points.map(p=>p[0]));
+  const ymin = Math.min(...points.map(p=>p[1])), ymax = Math.max(...points.map(p=>p[1]));
+  const scale = Math.min(582/Math.max(20,xmax-xmin), 156/Math.max(20,ymax-ymin));
+  const at = (x,y)=>[320+(x-(xmax+xmin)/2)*scale,105-(y-(ymax+ymin)/2)*scale];
+  const create = (tag,attrs)=>{
+    const item=document.createElementNS(ns,tag);
+    for(const [key,value] of Object.entries(attrs)) item.setAttribute(key,value);
+    return item;
+  };
+  svg.replaceChildren(
+    ...roads.map(link=>create('polyline',{points:link.points.map(p=>at(...p).join(',')).join(' '),
+      stroke:'#84bbdc','stroke-width':Math.min(8,2+link.lanes),fill:'none','stroke-linejoin':'round','stroke-linecap':'round'})),
+    ...geometry.junctions.map(j=>{const [cx,cy]=at(j.x,j.y);return create('circle',{cx,cy,r:4,fill:'#e3f4ff',stroke:'#376685'});})
+  );
+}
+
+async function refreshScenarioPreview() {
+  const picker = element('scenario'), scenario = picker.value;
+  const status = element('scenario-preview-status'), config = element('scenario-phase-config');
+  scenarioPreviewRequest?.abort();
+  const request = new AbortController();
+  scenarioPreviewRequest = request;
+  currentScenarioPreview = null;
+  config.disabled = true;
+  element('scenario-preview-map').replaceChildren();
+  status.textContent = '正在读取路网轮廓…';
+  try {
+    const url = `/api/scenario-preview?${new URLSearchParams({scenario})}`;
+    const result = scenario.startsWith('job-') && frame?.scenario === scenario && frame.geometry ?
+      {scenario, geometry:frame.geometry, signals:[]} :
+      await readResponse(await fetch(url,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(10000)])}));
+    if (request.signal.aborted || picker.value !== scenario) return;
+    currentScenarioPreview = result;
+    drawScenarioPreview(result.geometry);
+    const {links,junctions} = result.geometry;
+    const name = picker.selectedOptions[0]?.textContent;
+    status.textContent = `${name} · ${links.length} 条路段 / ${junctions.length} 个路口。仅预览，未载入。`;
+    config.disabled = scenario === 'berlin-trial' || !result.signals.some(s=>s.configurable_phases.length>=2);
+  } catch (error) {
+    if (!request.signal.aborted) status.textContent = `暂时无法预览：${error.message}`;
+  }
+}
+
+function showScenarioPreview(open) {
+  element('scenario-preview').hidden = !open;
+  element('scenario-preview-open').setAttribute('aria-expanded',String(open));
+  if (open) refreshScenarioPreview();
+  else scenarioPreviewRequest?.abort();
+}
+element('scenario-preview-open').onclick = () => showScenarioPreview(element('scenario-preview').hidden);
+element('scenario-preview-close').onclick = () => showScenarioPreview(false);
+element('scenario-phase-config').onclick = () => {
+  if (!currentScenarioPreview) return;
+  previewSignalContext = currentScenarioPreview;
+  renderSignals(); renderControls(); setSignalSize(true);
 };
 for (const action of ['run', 'pause', 'stop']) element(action).onclick = () => command(action);
 element('step').onclick = () => command('step', {count: 1});
@@ -2308,7 +2599,14 @@ if (replayFrames) {
   setupRoadnetImport();
   setupOsmImport();
   setupBerlinImport();
-  element('scenario').addEventListener('change', renderControls);
+  try {
+    for (const [name,plans] of JSON.parse(localStorage.getItem('simengpi.phaseDrafts') ?? '[]'))
+      presetDrafts.set(name,new Map(plans));
+  } catch {}
+  element('scenario').addEventListener('change', () => {
+    renderControls();
+    if (!frame?.state || frame.state.step === 0 || !element('scenario-preview').hidden) showScenarioPreview(true);
+  });
   setupObservationExport();
   fetch('/api/scenarios', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(({legacy}) => {
     if (!legacy?.length) return;

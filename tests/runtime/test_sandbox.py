@@ -543,6 +543,54 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(stopped["mode"], "stopped")
         self.assertIsNone(stopped["state"])
 
+    def test_preset_preview_and_pre_run_plan(self):
+        before = json.loads(self.read('/api/state'))
+        junction = json.loads(self.read('/api/scenario-preview?scenario=junction'))
+        legacy = json.loads(self.read('/api/scenario-preview?scenario=legacy-nine-intersection-mixed-lane-v1'))
+        ramp = json.loads(self.read('/api/scenario-preview?scenario=ramp'))
+        self.assertEqual(len(junction['geometry']['links']), 8)
+        self.assertEqual(len(legacy['geometry']['junctions']), 9)
+        self.assertTrue(ramp['geometry']['links'])
+        self.assertEqual(before, json.loads(self.read('/api/state')))
+        ids = junction['signals'][0]['configurable_phases']
+        order = list(reversed(ids))
+        plan = [[phase, 19] for phase in order]
+        self.command('load', status=400, scenario='junction', phase_plans=[[0,[[ids[0],2]]]])
+        loaded = self.command('load', scenario='junction', phase_plans=[[0,plan]])
+        self.assertEqual(loaded['state']['step'], 0)
+        self.assertEqual(loaded['startup_signals'][0]['fixed_order'], order)
+        newer = [[phase, 22] for phase in order]
+        staged = self.command('phase_plan', cross_id=0, run_id=loaded['run_id'], plan=newer)
+        self.assertEqual(staged['state']['step'], 0)
+        self.assertEqual(staged['startup_signals'][0]['fixed_plan'][str(order[0])], 22)
+        first = self.command('step', count=1)
+        self.assertEqual(first['signals'][0]['fixed_plan'][str(order[0])], 22)
+        self.assertEqual(first['signals'][0]['fixed_order'], order)
+
+    def test_state_polling_skips_unchanged_data_and_replay_budget_preserves_trace(self):
+        initial = json.loads(self.read('/api/state'))
+        session, rev, run = initial['session_id'], initial['revision'], initial['run_id']
+        url = f'/api/state?session={session}&after={rev}&geometry_run={run}'
+        code, payload = self.request(url)
+        self.assertEqual((code,payload), (204,b''))
+        finished = []
+        reader = threading.Thread(target=lambda: finished.append(self.request(url)), daemon=True)
+        with self.server.sandbox.changed:
+            reader.start()
+            reader.join(timeout=2)
+            self.assertEqual(finished, [(204,b'')], 'live readers must not wait on the engine lock')
+        with patch('sandbox_server.MAX_REPLAY_VEHICLE_SAMPLES', 5):
+            self.command('step', count=70)
+        updates = json.loads(self.read(url))
+        self.assertEqual(updates['state']['step'], 70)
+        self.assertNotIn('geometry', updates)
+        self.assertIn('geometry', json.loads(self.read(url.replace(session, 'other-session'))))
+        replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+        frames = json.loads(replay)['frames']
+        self.assertLess(len(frames), 70)
+        trace = self.read(f'/api/trace.csv?kind=network&run={run}&to_step=70')
+        self.assertEqual(len(trace.splitlines()),72)
+
     def test_custom_fixed_plan_and_live_signal_intervention(self):
         initial = self.command("load", scenario="junction")
         run = initial["run_id"]

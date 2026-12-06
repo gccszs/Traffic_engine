@@ -8,12 +8,14 @@ import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
+import math
 import os
 import sqlite3
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 import threading
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 import xml.etree.ElementTree as ET
@@ -53,6 +55,8 @@ OBSERVATION_FIELDS = {
                  'cross_id', 'cross_lane_id', 'cross_cell_id', 'speed_mps', 'display_vehicle_type'),
     'signals': ('cross_id', 'current_phase', 'target_phase'),
 }
+MAX_REPLAY_FRAMES = 180
+MAX_REPLAY_VEHICLE_SAMPLES = 60_000
 
 
 def invalid_constant(value):
@@ -109,6 +113,65 @@ def load_geometry(scenario):
     }
 
 
+def resolve_preset(name, output):
+    if isinstance(name, str) and name in SCENARIOS:
+        return SCENARIOS[name]
+    if name in ('corridor', 'ramp', 'mixed'):
+        return compile_roadnet(load(ROOT / f'tests/roadnet/{name}.json'), output)
+    if isinstance(name, str) and name.startswith('legacy-'):
+        preset_id = name.removeprefix('legacy-')
+        if any(row['id'] == preset_id for row in legacy_scenarios()):
+            return LEGACY_PRESETS / preset_id
+    raise ValueError('未知的预设场景')
+
+
+def preset_signals(scenario, geometry):
+    # The legacy loader pairs each road controller with the corresponding OD
+    # signal record. These are draft fields, never live colors or actions.
+    road = ET.parse(scenario / 'road.xml').getroot()
+    od = ET.parse(scenario / 'od.xml').getroot()
+    links = {link['id']: link for link in geometry['links']}
+    # Native checks use link endpoint nodes, not the possibly curved baseline.
+    nodes = {(kind, int(n.findtext('Object_ID'))):(float(n.findtext('x')),float(n.findtext('y')))
+             for kind, tag in (('M','MarginalPoint'),('C','Cross')) for n in road.findall(tag)}
+    starts = {int(link.findtext('Object_ID')):nodes.get((link.findtext('Link_Start/Object_Type'),
+                                                        int(link.findtext('Link_Start/Object_ID'))))
+              for link in road.findall('Link')}
+    crosses = {c['id']:(c['x'],c['y']) for c in geometry['junctions']}
+    result = []
+    for controller, signal in zip(road.findall('Controller'), od.findall('SG/signal')):
+        cross = int(signal.findtext('crossID'))
+        phases, configurable = [], []
+        for phase in controller.findall('Phase'):
+            phase_id, direction = int(phase.findtext('Phase_ID')), int(phase.findtext('Direction'))
+            arms = [int(tag.text) for tag in phase.findall('Connect_Link_ID/*') if int(tag.text) >= 0]
+            phases.append({'id':phase_id, 'direction':direction, 'approaches':[{'link_id':i} for i in arms], 'color':'?'})
+            if not (0 <= phase_id < 6 and 0 <= direction <= 2 and len(arms) in (1,2)
+                    and cross in crosses and all(links.get(i,{}).get('end_junction') == cross for i in arms)):
+                continue
+            if len(arms) == 2:
+                x,y = crosses[cross]
+                (ax,ay),(bx,by) = [(starts[i][0]-x,starts[i][1]-y) for i in arms]
+                norms = math.hypot(ax,ay)*math.hypot(bx,by)
+                if not norms or (ax*bx+ay*by)/norms > -.95:
+                    continue
+            configurable.append(phase_id)
+        result.append({'cross_id':cross, 'phases':phases, 'configurable_phases':configurable,
+                       'actions':[], 'min_green':5, 'yellow':3, 'all_red':2,
+                       'target_phase':-1, 'stage':'draft'})
+    return result
+
+
+def validate_phase_plan(plan, supported, minimum):
+    if (len(supported) < 2 or not isinstance(plan, list) or len(plan) != len(supported)
+            or any(not isinstance(row, list) or len(row) != 2
+                   or type(row[0]) is not int or type(row[1]) is not int
+                   or not minimum <= row[1] <= 300 for row in plan)
+            or {row[0] for row in plan} != supported):
+        raise ValueError(f'请为每个可配置相位填写 {minimum}–300 步，并确保各相位只出现一次。')
+    return dict(plan)
+
+
 class Sandbox:
     def __init__(self, exe, *, data_dir=ROOT / 'build', provider=None, ai_lab=None):
         self.exe = exe
@@ -131,7 +194,9 @@ class Sandbox:
         self.experiment = None
         self.berlin_trial = None
         self.events = deque(maxlen=128)
-        self.frames = deque(maxlen=180)
+        self.frames = deque()
+        self.replay_vehicle_samples = 0
+        self.session_id = uuid4().hex
         self.run_id = None
         self.archive = None
         self.archive_ready = False
@@ -142,7 +207,10 @@ class Sandbox:
         self.managed_signals = set()
         self.signal_plans = {}
         self.signal_overrides = {}
+        self.startup_phases = {}
+        self.startup_plans = {}
         self.closed = False
+        self.published_frame = self._view()
         self.worker = threading.Thread(target=self._run, name="sandbox-clock")
         self.worker.start()
 
@@ -174,6 +242,18 @@ class Sandbox:
         for _ in range(count):
             self.engine.step(1)
             self._refresh(advance=True)
+            if self.startup_plans:
+                actual = {item['cross_id']: item for item in self.signals}
+                for cross, plan in self.startup_plans.items():
+                    controller = actual.get(cross, {})
+                    if set(plan) == set(controller.get('configurable_phases', ())) and min(plan.values()) >= controller['min_green']:
+                        self.signal_plans[cross] = plan
+                        self.managed_signals.add(cross)
+                        self._record('phase_plan', step=self.state['step'], receipt={'cross_id':cross})
+                    else:
+                        self._record('phase_plan_rejected', step=self.state['step'],
+                                     message=f'路口 {cross} 的预案与引擎可控相位不一致，保留原配时。')
+                self.startup_plans.clear()
             if not self._experiment_finished():
                 self._apply_policy()
             else:
@@ -229,16 +309,25 @@ class Sandbox:
             self._refresh()
 
     def _capture(self):
+        frame = self._view()
         if self.state:
-            frame = self._view()
             if self.frames and self.frames[-1]['state']['step'] == frame['state']['step']:
-                self.frames.pop()
+                self.replay_vehicle_samples -= len(self.frames.pop()['state']['vehicles'])
             self.frames.append(frame)
+            self.replay_vehicle_samples += len(self.state['vehicles'])
+            while len(self.frames) > 1 and (len(self.frames) > MAX_REPLAY_FRAMES or
+                                           self.replay_vehicle_samples > MAX_REPLAY_VEHICLE_SAMPLES):
+                self.replay_vehicle_samples -= len(self.frames.popleft()['state']['vehicles'])
             if self.archive_ready:
                 try:
                     self.archive.put(self.run_id,self.state,self.metrics)
                 except (OSError,sqlite3.Error,ValueError):
                     self.archive_ready = False
+                    frame['trace_available'] = False
+        # The clock replaces payloads at each boundary, never edits a published
+        # frame. Live readers can use the last completed frame without waiting on
+        # native stepping, snapshot IPC, metrics, or archive I/O.
+        self.published_frame = frame
 
     def replay(self):
         with self.changed:
@@ -418,28 +507,40 @@ class Sandbox:
             self.engine.close()
             self.engine = None
         self.revision += 1
+        self.published_frame = self._view()
 
     def _run(self):
+        last_step_time = 0.0
         with self.changed:
             while not self.closed:
                 self.changed.wait_for(lambda: self.closed or self.mode == "running")
                 if self.closed:
                     break
-                if self.changed.wait(timeout=1 / self.rate) or self.mode != "running":
+                # Count native work and recording in the requested interval.
+                # If a step runs long, still yield briefly for pending commands.
+                delay = max(.005, 1 / self.rate - last_step_time)
+                if self.changed.wait(timeout=delay) or self.mode != "running":
+                    last_step_time = 0.0
                     continue
+                start = monotonic()
                 try:
                     self._advance(1)
                 except (EngineError, OSError) as error:
                     self._fail(error)
+                finally:
+                    last_step_time = monotonic() - start
 
     def _view(self):
-        return {"revision": self.revision, "scenario": self.scenario, "mode": self.mode,
+        return {"revision": self.revision, "session_id": self.session_id, "scenario": self.scenario, "mode": self.mode,
                 "run_id":self.run_id, "has_recording":bool(self.frames or self.state),
                 "trace_available":self.archive_ready,
                 "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
                 "experiment": self.experiment, "berlin_trial": self.berlin_trial,
+                "startup_signals": [{**item, 'fixed_plan': self.startup_plans.get(cross),
+                                     'fixed_order': list(self.startup_plans[cross]) if cross in self.startup_plans else None}
+                                    for cross,item in self.startup_phases.items()] if self.state and self.state['step'] == 0 else [],
                 "signals": [{**item, 'fixed_plan': self.signal_plans.get(item['cross_id']),
                              'fixed_order': list(self.signal_plans[item['cross_id']])
                              if item['cross_id'] in self.signal_plans else None,
@@ -448,9 +549,15 @@ class Sandbox:
                             for item in self.signals], "error": self.error,
                 "events": list(self.events)[-12:], "metrics": self.metrics}
 
-    def view(self):
-        with self.changed:
-            return self._view()
+    def view(self, *, after=None, session=None, geometry_run=None):
+        frame = self.published_frame
+        same_session = session == frame['session_id']
+        if same_session and after == frame['revision']:
+            return None
+        result = dict(frame)
+        if same_session and geometry_run is not None and geometry_run == frame['run_id']:
+            result.pop('geometry')
+        return result
 
     def command(self, request):
         if not isinstance(request, dict) or not isinstance(request.get("action"), str):
@@ -466,7 +573,7 @@ class Sandbox:
                   "phase_intervene": {"cross_id", "phase_id", "run_id", "hold_steps"},
                   "phase_plan": {"cross_id", "run_id", "plan"},
                   "move_vehicle": {"vehicle_id", "x", "y", "expected_step", "expected_revision"}}
-        optional = {"seed"} if action in ('load', 'load_job') else set()
+        optional = {"seed", "phase_plans"} if action == 'load' else {"seed"} if action == 'load_job' else set()
         if action not in fields or set(request) - {"action"} - optional != fields[action]:
             raise ValueError("Invalid action or fields")
         with self.changed:
@@ -515,18 +622,8 @@ class Sandbox:
                 scenario = self.map_jobs.artifact(job_id, 'road.xml').parent
             else:
                 name = request['scenario']
-                if name in ('corridor', 'ramp', 'mixed'):
-                    scenario = compile_roadnet(load(ROOT / f'tests/roadnet/{name}.json'), self.data_dir / 'scenarios' / name)
-                elif isinstance(name, str) and name in SCENARIOS:
-                    scenario = SCENARIOS[name]
-                elif isinstance(name, str) and name.startswith('legacy-'):
-                    preset_id = name.removeprefix('legacy-')
-                    if not any(row['id'] == preset_id for row in legacy_scenarios()):
-                        raise ValueError('Unknown legacy scenario')
-                    scenario = LEGACY_PRESETS / preset_id
-                else:
-                    raise ValueError('Unknown scenario')
-            self._load(name, scenario, request.get('seed'))
+                scenario = resolve_preset(name, self.data_dir / 'scenarios' / name) if isinstance(name, str) and name in ('corridor','ramp','mixed') else resolve_preset(name, None)
+            self._load(name, scenario, request.get('seed'), startup_plans=request.get('phase_plans'))
         elif action == "stop":
             self._stop()
         elif action == "rate":
@@ -589,6 +686,16 @@ class Sandbox:
                     raise ValueError('路口编号无效。')
                 cross = request['cross_id']
                 controller = next((item for item in self.signals if item['cross_id'] == cross), None)
+                if action == 'phase_plan' and self.state['step'] == 0 and cross in self.startup_phases:
+                    plan = request['plan']
+                    supported = set(self.startup_phases[cross]['configurable_phases'])
+                    if plan is None:
+                        self.startup_plans.pop(cross, None)
+                    else:
+                        if self.policy != 'fixed':
+                            raise EngineError('请先选择固定配时策略。')
+                        self.startup_plans[cross] = validate_phase_plan(plan, supported, 5)
+                    return {'cross_id':cross,'plan':plan}
                 if not controller:
                     raise ValueError('这个路口没有信号控制器。')
                 supported = set(controller.get('configurable_phases', ()))
@@ -600,13 +707,7 @@ class Sandbox:
                     else:
                         if self.policy != 'fixed':
                             raise EngineError('请先选择固定配时策略。')
-                        if (len(supported) < 2 or not isinstance(plan, list) or len(plan) != len(supported)
-                                or any(not isinstance(row, list) or len(row) != 2
-                                       or type(row[0]) is not int or type(row[1]) is not int
-                                       or not minimum <= row[1] <= 300 for row in plan)
-                                or {row[0] for row in plan} != supported):
-                            raise ValueError(f'请为每个可配置相位填写 {minimum}–300 步，并确保各相位只出现一次。')
-                        self.signal_plans[cross] = dict(plan)
+                        self.signal_plans[cross] = validate_phase_plan(plan, supported, minimum)
                         self.managed_signals.add(cross)
                     return {'cross_id': cross, 'plan': plan}
                 target, hold = request['phase_id'], request['hold_steps']
@@ -629,7 +730,7 @@ class Sandbox:
                 return receipt
         return None
 
-    def _load(self, name, scenario, seed, *, variant=None):
+    def _load(self, name, scenario, seed, *, variant=None, startup_plans=None):
         timeout = 60 if os.name == 'posix' and os.environ.get('SIMENGPI_WINE') else 15
         stage, engine = None, None
         traffic = TrafficMetrics()
@@ -647,6 +748,17 @@ class Sandbox:
                 scenario = prepared
             geometry = load_geometry(scenario)
             geometry['junction_repair'] = report if report['modified'] else compiled.get('junction_repair', report)
+            draft_phases = {c['cross_id']:c for c in preset_signals(scenario, geometry)} if not name.startswith('job-') else {}
+            proposed = {}
+            if startup_plans is not None:
+                if not isinstance(startup_plans, list) or len(startup_plans) > len(draft_phases):
+                    raise ValueError('开跑前配时方案格式无效。')
+                for entry in startup_plans:
+                    if (not isinstance(entry,list) or len(entry)!=2 or type(entry[0]) is not int
+                            or entry[0] not in draft_phases or entry[0] in proposed):
+                        raise ValueError('预案中的路口编号无效或重复。')
+                    cross, plan = entry
+                    proposed[cross] = validate_phase_plan(plan, set(draft_phases[cross]['configurable_phases']), 5)
             engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
             state, signals = self._snapshot(engine)
             if variant:
@@ -674,11 +786,13 @@ class Sandbox:
             self.archive_ready = False
         self.mode, self.error = 'paused', None
         self.frames.clear()
+        self.replay_vehicle_samples = 0
         self.traffic, self.metrics, self.demand = traffic, metrics, demand
         self.policy = variant['policy'] if variant else 'fixed'
         self.managed_signals.clear()
         self.signal_plans.clear()
         self.signal_overrides.clear()
+        self.startup_phases, self.startup_plans = draft_phases, proposed
 
     def _stop(self):
         if self.engine:
@@ -688,6 +802,7 @@ class Sandbox:
             self.map_stage.cleanup()
             self.map_stage = None
         self.state, self.signals = None, []
+        self.startup_phases, self.startup_plans = {}, {}
         self.metrics = {}
         self.experiment = None
         self.berlin_trial = None
@@ -733,11 +848,40 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send_json(403, {"error": "Use the loopback server URL"})
         elif path == "/api/state":
-            self.send_json(200, sandbox.view())
+            query = parse_qs(url.query)
+            try:
+                after = int(query['after'][0]) if 'after' in query else None
+                geometry_run = int(query['geometry_run'][0]) if 'geometry_run' in query else None
+            except ValueError:
+                self.send_json(400, {'error':'无效的状态版本'})
+            else:
+                view = sandbox.view(after=after, session=query.get('session',[None])[0], geometry_run=geometry_run)
+                if view is None:
+                    self.send_payload(204, b'', 'application/json')
+                else:
+                    self.send_payload(200, json.dumps(view, allow_nan=False, separators=(',',':')).encode(), 'application/json')
         elif path == '/api/roadnet/berlin':
             self.send_json(200, describe_berlin())
         elif path == '/api/scenarios':
             self.send_json(200, {'legacy': legacy_scenarios()})
+        elif path == '/api/scenario-preview':
+            query = parse_qs(url.query)
+            try:
+                if set(query) != {'scenario'} or len(query['scenario']) != 1:
+                    raise ValueError('请选择一个预设场景。')
+                name = query['scenario'][0]
+                with TemporaryDirectory(prefix='sandbox-preset-') as tmp:
+                    output = Path(tmp) / 'preset'
+                    if name == 'berlin-trial':
+                        compile_berlin(output)
+                        scenario = output
+                    else:
+                        scenario = resolve_preset(name, output)
+                    geometry = load_geometry(scenario)
+                    self.send_json(200, {'scenario':name, 'geometry':geometry,
+                                         'signals':preset_signals(scenario, geometry)})
+            except (ValueError, ET.ParseError, OSError) as error:
+                self.send_json(400, {'error':str(error)})
         elif path == '/api/ai/status':
             self.send_json(200, sandbox.ai_lab.status())
         elif path == '/api/events':
