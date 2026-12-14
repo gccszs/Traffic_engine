@@ -122,6 +122,8 @@ def repair_junction_gates(road):
     repaired, skipped, preserved, updates = [], [], [], {}
     for key, junction in junctions.items():
         links = incident[key]
+        if junction.findtext('Cross_Type') == '4':
+            continue  # Directed neighborhood gates are prepared by their compiler.
         if junction.findtext('Cross_Type') != '0' or len(links) != 8:
             skipped.append({'junction_id': key[1], 'reason':'unsupported_topology'})
             continue

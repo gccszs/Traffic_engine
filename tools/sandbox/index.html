@@ -6,6 +6,7 @@
   <title>交通仿真沙盘</title>
   <link rel="stylesheet" href="/sandbox.css">
   <script src="/sandbox.js" defer></script>
+  <script src="/neighborhood.js" defer></script>
 </head>
 <body>
   <header class="masthead">
@@ -233,6 +234,70 @@
     <section id="import-panel" class="panel experiment" aria-labelledby="import-title">
       <div class="panel-head"><h2 id="import-title">导入路网</h2></div>
       <div class="experiment-body">
+
+        <section class="district-import" aria-labelledby="district-title">
+          <div class="district-heading">
+            <h3 id="district-title">街区导入</h3>
+            <button id="district-duboce" type="button">旧金山 Duboce / Valencia</button>
+          </div>
+          <div class="district-sources">
+            <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf"></label>
+            <label>对应的 OSC 更新（可选）<input id="district-change" type="file" accept=".osc"></label>
+            <label>道路截图 <input id="district-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          </div>
+          <div id="district-map" class="district-map" tabindex="0" aria-label="地图框选，方向键平移，加减键缩放">
+            <div id="district-tiles" aria-hidden="true"></div>
+            <canvas id="district-overview" aria-hidden="true"></canvas>
+            <div id="district-box" aria-label="选择范围">
+              <span data-corner="nw"></span><span data-corner="ne"></span><span data-corner="sw"></span><span data-corner="se"></span>
+            </div>
+            <div class="district-zoom"><button id="district-plus" type="button" aria-label="放大">+</button><button id="district-minus" type="button" aria-label="缩小">−</button></div>
+            <a class="district-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
+          </div>
+          <p class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
+          <form id="district-form" class="osm-form">
+            <label>选区坐标<input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标"></label>
+            <button id="district-preview" class="primary">预览整个选区</button>
+            <button id="district-online" type="button" hidden>改用在线底图</button>
+          </form>
+          <p id="district-feedback" role="status"></p>
+          <div id="district-result" hidden>
+            <div class="district-tools">
+              <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
+              <label class="preview-confirm"><input id="district-left" type="checkbox">允许未标左转参与试跑</label>
+              <button id="district-run" class="primary" type="button">载入沙盘</button>
+            </div>
+            <p class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
+            <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
+            <p id="district-summary"></p>
+            <details id="district-image-review" hidden>
+              <summary>核对截图道路层级和端点</summary>
+              <p class="muted">在预览中点选道路核对位置。只有明确确认的出口与入口才会连接。</p>
+              <div class="district-tools">
+                <label>路段<select id="district-review-road"></select></label>
+                <label>层级<select id="district-review-level">
+                  <option value="unknown">待核对</option><option value="ground">地面</option><option value="elevated">高架</option><option value="ramp">匝道</option>
+                </select></label>
+                <label class="preview-confirm"><input id="district-review-reverse" type="checkbox">反向试跑</label>
+                <button id="district-review-save" type="button">保存道路审核</button>
+              </div>
+              <div class="district-tools">
+                <label>出口<select id="district-review-from"></select></label>
+                <label>入口<select id="district-review-to"></select></label>
+                <button id="district-review-join" type="button">确认连接</button>
+                <button id="district-review-clear" type="button">清除连接</button>
+              </div>
+            </details>
+            <div class="district-report">
+              <label>核对项目<select id="district-category">
+                <option value="issues">待核对与未接入</option><option value="roads">道路、车道与层级</option>
+                <option value="turns">转向</option><option value="signals">路口与信号</option>
+              </select></label>
+              <ul id="district-items"></ul>
+              <p id="district-detail" role="status"></p>
+            </div>
+          </div>
+        </section>
         <section id="berlin-import" class="berlin-import" aria-labelledby="berlin-title">
           <div class="berlin-heading"><div><p class="berlin-eyebrow">现实地图 · 路口试点</p><h3 id="berlin-title">柏林 Mitte 路口</h3><p class="muted">Karl-Liebknecht-Straße × Spandauer Straße</p></div><span id="berlin-review-state" class="berlin-tag" hidden></span></div>
           <div class="berlin-options">
@@ -259,6 +324,7 @@
           <div class="actions"><button id="berlin-start" type="button" class="primary" disabled>用当前规则试跑</button><button id="berlin-apply" type="button" hidden>应用到本次运行</button></div>
           <p id="berlin-feedback" role="status"></p>
         </section>
+        <details class="osm-file"><summary>单路段导入</summary>
         <form id="osm-form" class="osm-form">
   <label>OpenStreetMap 链接或截取范围<input id="osm-selection" maxlength="512" required placeholder="粘贴地图链接，或输入 西经度,南纬度,东经度,北纬度"></label>
   <button class="primary" id="osm-fetch">截取并预览</button>
@@ -270,7 +336,7 @@
   <p class="muted">绿色为入口，黄色为出口。<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></p>
   <div class="osm-controls"><label>连续路段<select id="osm-segment"></select></label><label class="preview-confirm"><input id="osm-reverse" type="checkbox">反向行驶</label><button class="primary" id="osm-load" type="button">载入沙盘</button></div>
   <p id="osm-summary"></p>
-</div>
+</div></details>
 <details class="osm-file"><summary>从本地文件导入</summary>
 <form id="import-form">
           <label>路网文件（JSON、XML 或包含 XML 的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>

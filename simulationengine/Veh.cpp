@@ -138,6 +138,12 @@ void CVeh::Set_Dest_Lane(int Link_ID)
 		return;
 	}
 	
+	if (Link_Array[Link_ID]->Explicit_Approach)
+	{
+		for (int lane = 0; lane < Link_Array[Link_ID]->Lane_Number; ++lane)
+			if (Allows_Explicit_Turn(Link_ID, lane, Next_Link)) Dest_Lane[j++] = lane;
+		return;
+	}
 	for (i = 0; i < Link_Array[Link_ID]->Lane_Number; i++)
 	{
 		if (Lane_Array[Link_ID][i]->Left_Turn)
@@ -348,7 +354,7 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	{
 		int Cross_ID = Link_Array[Link_ID]->End_Object->Object_ID;
 		int Cross_Lane_ID = Choose_Cross_Lane(Cross_ID, Link_ID, Lane_ID);
-		if (Have_Space_Next_Link(Cross_ID, Cross_Lane_ID))
+		if (Cross_Lane_ID >= 0 && Have_Space_Next_Link(Cross_ID, Cross_Lane_ID))
 		{
 			Enter_Cross(Link_ID, Lane_ID, Cell_ID, Cross_Lane_ID);
 			return;
@@ -781,6 +787,26 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	int Next_Link_ID = -1;
 
 	Next_Link_ID = Current_Route_Array[Current_Link_Index + 1];
+	if (Link_Array[Current_Link_ID]->Explicit_Approach)
+	{
+		const int after = Current_Route_Array[Current_Link_Index + 2];
+		int best = -1, distance = MAX_LANE_NUMBER;
+		for (int i = 0; i < Cross_Array[Cross_ID]->Cross_Lane_Number; ++i)
+		{
+			const auto* lane = Cross_Lane_Array[Cross_ID][i];
+			if (lane->Start_Link_ID != Current_Link_ID || lane->Start_Lane_ID != Current_Lane_ID ||
+				lane->End_Link_ID != Next_Link_ID) continue;
+			if (after >= 0 && Link_Array[Next_Link_ID]->Explicit_Approach &&
+				!Allows_Explicit_Turn(Next_Link_ID, lane->End_Lane_ID, after)) continue;
+			const int difference = std::abs(lane->End_Lane_ID - Current_Lane_ID);
+			if (difference < distance && Have_Space_In_Target_Lane(Next_Link_ID, lane->End_Lane_ID, 0))
+			{
+				best = i;
+				distance = difference;
+			}
+		}
+		return best;
+	}
 	Turn_Direction = Get_Turn_Direction(Current_Link_ID, Next_Link_ID);
 
 	if (Turn_Direction == 1)
@@ -822,6 +848,19 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 
 bool CVeh::Have_Space_Next_Link(int Front_Cross_ID, int Front_Cross_Lane_ID)
 {
+	if (Cross_Array[Front_Cross_ID]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
+	{
+		const auto* connector = Cross_Lane_Array[Front_Cross_ID][Front_Cross_Lane_ID];
+		if (Explicit_Signal_Color(connector->Start_Link_ID, simu_time) != 'G') return false;
+		// Imported intersections yield to existing vehicles in any connector.
+		for (int i = 0; i < Cross_Array[Front_Cross_ID]->Cross_Lane_Number; ++i)
+		{
+			const auto* lane = Cross_Lane_Array[Front_Cross_ID][i];
+			for (int cell = 0; cell < lane->Cell_Number; ++cell)
+				if (lane->Cross_Lane_Cell[cell]->IsVehInCell()) return false;
+		}
+		return Have_Space_In_Target_Lane(connector->End_Link_ID, connector->End_Lane_ID, 0);
+	}
 	if (!Yellow_Intersection)     //if donot use yellow intersection, vehs can enter the intersection directly.
 		return true;
 
@@ -1378,6 +1417,13 @@ void CVeh::Set_Dest_Lane()
 		return;
 	}
 
+	if (Link_Array[Next_Link]->Explicit_Approach)
+	{
+		for (int lane = 0; lane < Link_Array[Next_Link]->Lane_Number; ++lane)
+			if (Allows_Explicit_Turn(Next_Link, lane, Next_Next_Link)) Dest_Lane[j++] = lane;
+		Dest_Lane_Number = j > 1 ? j : -1;
+		return;
+	}
 	for (i = 0;i < Link_Array[Next_Link]->Lane_Number;i++)
 	{
 		if (Lane_Array[Next_Link][i]->Left_Turn)     //the i th lane, able to left turn

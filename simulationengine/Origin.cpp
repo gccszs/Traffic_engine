@@ -114,6 +114,20 @@ void COrigin::Produce_Veh()
 		Struct_Shortest_Path* spi = Get_Veh_SPI();
 		if (!spi)
 			return;
+		if (Link_Array[Located_Link_ID]->Explicit_Approach && spi->Shortest_Path[1] >= 0)
+		{
+			Load_Lane_ID = -1;
+			for (int lane = 0; lane < Link_Array[Located_Link_ID]->Lane_Number; ++lane)
+			{
+				if (Allows_Explicit_Turn(Located_Link_ID, lane, spi->Shortest_Path[1]) &&
+					Have_Space_In_Target_Lane(Located_Link_ID, lane, Located_Cell_ID))
+				{
+					Load_Lane_ID = lane;
+					break;
+				}
+			}
+			if (Load_Lane_ID < 0) return;
+		}
 		int End_Link_ID = spi->End_Link_ID;
 		int Veh_Type = Get_Veh_Type();
 		

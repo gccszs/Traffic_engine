@@ -204,8 +204,10 @@ Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_I
     if (!valid_link(Start_Link_ID) || !valid_link(End_Link_ID)) return nullptr;
     CLink* start = Link_Array[Start_Link_ID];
     CLink* end = Link_Array[End_Link_ID];
-    const int source = node_index(start->End_Object);
-    const int target = node_index(end->Start_Object);
+    const bool explicit_routes = start->Explicit_Layout;
+    const int source = explicit_routes ? Start_Link_ID : node_index(start->End_Object);
+    const int target = explicit_routes ? End_Link_ID : node_index(end->Start_Object);
+    const int state_count = explicit_routes ? G_Link_Number : node_count;
     if (source < 0 || target < 0 || node_index(start->Start_Object) < 0 || node_index(end->End_Object) < 0)
         return nullptr;
 
@@ -214,29 +216,33 @@ Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_I
     long long total_cost = 0;
     if (Start_Link_ID != End_Link_ID) {
         struct Edge { int to; int link; int cost; };
-        std::vector<std::vector<Edge>> adjacency(node_count);
+        std::vector<std::vector<Edge>> adjacency(state_count);
+        const auto link_cost = [&](int id) {
+            if (Type == 'D') return Lane_Array[id][0] ? Lane_Array[id][0]->Cell_Number : -1;
+            if (Type == 'T') return Link_Array[id]->Current_On_Link_Time;
+            return Link_Time_Array[id];
+        };
         for (int id = 0; id < G_Link_Number && id < MAX_LINK_NUMBER; ++id) {
             if (!valid_link(id)) continue;
             CLink* link = Link_Array[id];
             const int from = node_index(link->Start_Object);
             const int to = node_index(link->End_Object);
             if (from < 0 || to < 0) continue;
-            int cost = 0;
-            if (Type == 'D') {
-                if (!Lane_Array[id][0]) continue;
-                cost = Lane_Array[id][0]->Cell_Number;
-            } else if (Type == 'T') {
-                cost = link->Current_On_Link_Time;
-            } else {
-                cost = Link_Time_Array[id];
+            if (!explicit_routes) {
+                const int cost = link_cost(id);
+                if (cost >= 0) adjacency[from].push_back(Edge{to, id, cost});
+                continue;
             }
-            // Negative weights are invalid for these distance/time objectives. Zero is valid.
-            if (cost < 0) continue;
-            adjacency[from].push_back(Edge{to, id, cost});
+            if (!link->Explicit_Approach) continue;
+            for (int next : {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link}) {
+                if (!valid_link(next) || Link_Array[next]->Start_Object != link->End_Object) continue;
+                const int cost = next == End_Link_ID ? 0 : link_cost(next);
+                if (cost >= 0) adjacency[id].push_back(Edge{next, next, cost});
+            }
         }
         const long long infinity = (std::numeric_limits<long long>::max)();
-        std::vector<long long> distance(node_count, infinity);
-        std::vector<int> previous_node(node_count, -1), previous_link(node_count, -1);
+        std::vector<long long> distance(state_count, infinity);
+        std::vector<int> previous_node(state_count, -1), previous_link(state_count, -1);
         using Entry = std::pair<long long, int>;
         std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
         distance[source] = 0;
@@ -265,10 +271,10 @@ Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_I
             if (node < 0 || previous_node[node] < 0 || previous_link[node] < 0) return nullptr;
             reversed.push_back(previous_link[node]);
             // Reserve start, destination and one -1 terminator in the fixed legacy output.
-            if (reversed.size() > MAX_ROUTE_LENGTH - 3) return nullptr;
+            if (reversed.size() > MAX_ROUTE_LENGTH - (explicit_routes ? 2 : 3)) return nullptr;
         }
         for (auto it = reversed.rbegin(); it != reversed.rend(); ++it) route.push_back(*it);
-        route.push_back(End_Link_ID);
+        if (!explicit_routes) route.push_back(End_Link_ID);
     }
     auto* result = new Struct_Shortest_Path{};
     result->End_Link_ID = End_Link_ID;
@@ -288,6 +294,25 @@ bool True_Or_False(double Prob, int Max_Value)
 		return false;
 }
 //make sure there exist 7 meter space to front/back vehicle
+char Explicit_Signal_Color(int link_id, int step)
+{
+    const auto* link = Link_Array[link_id];
+    if (link->Explicit_Signal_Slot < 0) return 'G';
+    const auto* cross = static_cast<const ACross*>(link->End_Object);
+    if ((step / 12) % cross->Explicit_Signal_Approaches != link->Explicit_Signal_Slot) return 'R';
+    const int offset = step % 12;
+    return offset < 8 ? 'G' : offset < 10 ? 'Y' : 'R';
+}
+
+bool Allows_Explicit_Turn(int link_id, int lane_id, int next)
+{
+    const auto* link = Link_Array[link_id];
+    const auto* lane = Lane_Array[link_id][lane_id];
+    return (lane->Left_Turn && link->Next_Left_Link == next) ||
+        (lane->Straight_Turn && link->Next_Straight_Link == next) ||
+        (lane->Right_Turn && link->Next_Right_Link == next);
+}
+
 bool Have_Space_In_Target_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 {
     if (Link_ID < 0 || Link_ID >= G_Link_Number || !Link_Array[Link_ID] ||

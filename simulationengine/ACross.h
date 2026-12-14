@@ -3,6 +3,8 @@
 #include "MarginalPoint.h"
 #include "Controller.h"
 
+inline constexpr int EXPLICIT_MOVEMENT_CROSS = 4;
+
 //Cross抽象类
 class ACross ://CT、C、CR均继承该类			//与CMyObject、Cpoint、CController、Struct_CrossPoint关联
 	public CMyObject //CMyObject的属性字段有id、type、坐标coodinate、标签label
@@ -29,6 +31,7 @@ public:
 	int Cross_id;
 	int Cross_type;                    //判断交叉口类型，0表示十字路口，1表示T路口，2表示环形四路口，3表示环形5路口
 	int Missing_Direction;             //针对T型路口缺失的方向做标记(-1表示无S，-2表示无N，-3表示无W,-4表示无E)
+	int Explicit_Signal_Approaches = 0;
 	int Radius;                       //针对环形路口的小圆半径
 	Struct_CrossPoint CrossPoint[5];     //连接路口的道路中点
 public:
