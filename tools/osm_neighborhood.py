@@ -8,6 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from osm_roadnet import DRIVABLE, clip
+from neighborhood_compile import connected_center
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_ELEMENTS = 300_000
@@ -54,7 +55,7 @@ def read_extract(data, filename):
         except (RuntimeError, ValueError, KeyError) as error:
             raise ValueError(f'OSM PBF 无法解析：{error}') from error
         return result
-    if data.lstrip().startswith((b'{', b'[')) or suffix == '.json':
+    if data.removeprefix(b'\xef\xbb\xbf').lstrip().startswith((b'{', b'[')) or suffix == '.json':
         document = json.loads(data)
         elements = document.get('elements') if isinstance(document, dict) else document
         if not isinstance(elements, list) or (isinstance(document, dict) and document.get('remark')):
@@ -232,7 +233,7 @@ def lane_info(tags, sign, directed):
     return 1, '试跑默认值', turns
 
 
-def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
+def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', center_only=False):
     if len(elements) > MAX_ELEMENTS:
         raise ValueError('文件元素超过 30 万，请先裁剪到城区范围。')
     w, s, e, n = bounds
@@ -256,6 +257,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
 
     issues, roads, junctions, pieces = [], [], [], []
     points = {}
+    truncated = set()
     touches = Counter()
     seen_ways = set()
 
@@ -306,6 +308,10 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
             u = str(refs[i]) if inside(coords[i], bounds) else f'cut:{way_id}:{i}:a'
             v = str(refs[i+1]) if inside(coords[i+1], bounds) else f'cut:{way_id}:{i}:b'
             points[u], points[v] = project(a), project(b)
+            for node, point, index in ((u, a, i-1), (v, b, i+2)):
+                if (not (w < point[0] < e and s < point[1] < n)
+                        or node.startswith('cut:') or (0 <= index < len(coords) and coords[index] is None)):
+                    truncated.add((way_id, node))
             if runs and previous + 1 == i and runs[-1][-1] == u:
                 runs[-1].append(v)
             else:
@@ -325,18 +331,26 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
         return nodes.get(int(key), {}).get('tags', {}) if key.lstrip('-').isdigit() else {}
 
     for way_id, tags, signs, run in pieces:
+        # A standalone ring (or a ring with only one access) would otherwise
+        # become a self-link. Use existing OSM nodes to keep the loop routable.
+        ring_splits = set()
+        if run[0] == run[-1] and len(run) >= 4:
+            ring_splits = {(len(run)-1)//3, 2*(len(run)-1)//3}
         start = 0
         for i in range(1, len(run)):
-            if i < len(run)-1 and touches[run[i]] == 1 and run[i] not in via_nodes and not near_node(run[i]).get('barrier'):
+            if (i < len(run)-1 and i not in ring_splits and touches[run[i]] == 1
+                    and run[i] not in via_nodes and not near_node(run[i]).get('barrier')):
                 continue
             ends = run[start], run[i]
             shape = [points[key] for key in run[start:i+1]]
             shape = [point for j, point in enumerate(shape) if j == 0 or point != shape[j-1]]
             start = i
+            if center_only and any((way_id, node) in truncated for node in ends):
+                note('road', way_id, '裁剪边界或数据缺口截断了路段，已丢弃。', shape[0])
+                continue
             label = tags.get('name') or tags['highway']
-            length = sum(math.dist(a, b) for a,b in zip(shape, shape[1:]))
-            if ends[0] == ends[1] or length < 12:
-                note('road', way_id, '路段闭合或长度不足 12 米，无法布置引擎单元。', shape[0])
+            if ends[0] == ends[1] or len(shape) < 2:
+                note('road', way_id, '路段闭合或投影后长度为零，无法布置引擎单元。', shape[0])
                 continue
             lanes = []
             for sign in signs:
@@ -363,6 +377,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
                               direction_source='原始数据' if any(k.startswith('oneway') for k in tags) else '推断',
                               edges=lanes, tags=tags))
 
+    if center_only and truncated:
+        roads = connected_center(roads, project(((w+e)/2, (s+n)/2)), issues)
     incoming, outgoing, neighbors = defaultdict(list), defaultdict(list), defaultdict(set)
     for road in roads:
         a, b = road['endpoints']
@@ -373,6 +389,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
             edge['way_id'] = road['way_id']
             edge['layer'] = road['layer']
             edge['ramp'] = road['tags']['highway'].endswith('_link')
+            edge['roundabout'] = road['tags'].get('junction') in {'roundabout', 'circular'}
             edge['road_name'] = road['tags'].get('name')
             edge['points'] = road['points'] if edge['sign'] == 1 else road['points'][::-1]
             incoming[edge['target']].append(edge)
@@ -435,7 +452,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
                 c, d = end['points'][:2]
                 x, y, u, v = b[0]-a[0], b[1]-a[1], d[0]-c[0], d[1]-c[1]
                 angle = math.degrees(math.atan2(x*v-y*u, x*u+y*v))
-                turn = 'through' if abs(angle) <= 35 or (start['way_id'] == end['way_id'] and abs(angle) <= 70) else (
+                continuation = start['way_id'] == end['way_id'] and (abs(angle) <= 70 or start['roundabout'])
+                turn = 'through' if abs(angle) <= 35 or continuation else (
                     'left' if angle > 0 else 'right')
                 from_rules = rules[key, start['way_id']]
                 prohibited = [rid for rid, rule, exits in from_rules if
@@ -474,7 +492,9 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap'):
                     movement.update(enabled=False, reason='同一入口有多个同类方向，试跑只能接入其中一个。')
 
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
-                issues=issues, attribution='© OpenStreetMap contributors')
+                reference_size=project((e, n)),
+                reference_paths=[[points[node] for node in run] for _, _, _, run in pieces],
+                issues=issues, attribution='© OpenStreetMap contributors', center_only=center_only)
 
 
 def tags_forbidden(tags):

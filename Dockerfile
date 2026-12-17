@@ -1,5 +1,7 @@
 FROM python:3.12-slim-bookworm
 
+RUN pip install --no-cache-dir osmium==4.3.2 Pillow==12.2.0 scikit-image==0.25.2
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends wine64 \
     && rm -rf /var/lib/apt/lists/* \

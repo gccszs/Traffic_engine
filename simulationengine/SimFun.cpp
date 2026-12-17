@@ -940,6 +940,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 	for (int i = 0; i < Length; i++)
 	{
 		bool explicit_layout = false;
+		double lane_width = LANE_WIDTH;
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
 		while (cur)
@@ -962,6 +963,8 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					Lane_Number = atoi(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Explicit_Layout"))
 					explicit_layout = atoi(content) == 1;
+				else if (!xmlStrcmp(cur->name, BAD_CAST "Lane_Width"))
+					lane_width = atof(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Guidance_or_Not"))
 					Guidance_or_Not = atoi(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Is_Origin"))
@@ -1109,6 +1112,8 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 
 
 		p->Explicit_Layout = p->Explicit_Layout || explicit_layout;
+		if (p->Explicit_Layout && lane_width >= 2 && lane_width <= LANE_WIDTH)
+			p->Lane_Width = lane_width;
 		p->Object_ID = Object_Id;
 		//printf("p->Object_ID = %d\n", p->Object_ID);
 		p->Object_Type = 'R';
@@ -2587,7 +2592,7 @@ void CSimuFun::Set_Lane_Cell_Coordinate()
 		{
 			if (Link_Array[i]->Explicit_Layout)
 			{
-				Lane_Array[i][j]->Set_Directed_Value(BaseLine_Array[Link_Array[i]->Path_Id], j);
+				Lane_Array[i][j]->Set_Directed_Value(BaseLine_Array[Link_Array[i]->Path_Id], j, Link_Array[i]->Lane_Width);
 			}
 			else if (!Link_Array[i]->Is_Curve)//straight
 			{

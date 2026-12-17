@@ -1,6 +1,6 @@
 """Exercise HTTP handlers and the real engine. Pass --tcp to use loopback TCP."""
 
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from http.client import HTTPResponse
 from http.server import ThreadingHTTPServer
 from io import BytesIO, StringIO
@@ -183,6 +183,25 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertTrue(frame['geometry']['links'])
                 self.assertEqual(frame['state']['step'], 0)
                 self.assertEqual(self.command('step', count=2)['state']['step'], 2)
+
+    def test_uploaded_txt_roadnet(self):
+        road = ET.parse(ROOT / 'tests/scenarios/basic/road.xml').getroot()
+        road.find('Link/Object_Label').text = '主路'
+        for encoding in ('utf-8', 'utf-16', 'gb18030'):
+            with self.subTest(encoding=encoding):
+                txt = ET.tostring(road, encoding=encoding, xml_declaration=True)
+                status, body = self.request('/api/roadnet/inspect', json.dumps({'data_base64': b64encode(txt).decode()}).encode())
+                self.assertEqual(status, 200, body)
+                result = json.loads(body)
+                self.assertEqual(result['status'], 'preview')
+                self.assertEqual(result['map']['links'][0]['label'], '主路')
+        candidate = (ROOT / 'tests/roadnet/basic.json').read_bytes()
+        status, body = self.request('/api/roadnet/inspect', json.dumps({'data_base64': b64encode(candidate).decode()}).encode())
+        self.assertEqual(status, 200, body)
+        self.command('load_job', job_id=json.loads(body)['job']['job_id'], seed=723)
+        self.assertGreater(self.command('step', count=60)['state']['generated_vehicles'], 0)
+        status, _ = self.request('/api/roadnet/inspect', b'{"data_base64":"cGxhaW4gdGV4dA=="}')
+        self.assertEqual(status, 400)
 
     def test_drag_moves_real_vehicle_and_rejects_invalid_state(self):
         self.command('load', scenario='straight', seed=723)

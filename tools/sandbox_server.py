@@ -4,6 +4,7 @@ import argparse
 from base64 import b64decode
 from binascii import Error as Base64Error
 from collections import deque
+from copy import deepcopy
 import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEGACY_PRESETS = ROOT / 'tools/legacy_presets'
 DUBOCE_BOUNDS = (-122.4238, 37.7675, -122.421, 37.7704)
 DUBOCE_EXTRACT = ROOT / 'tests/roadnet/duboce.osm.json'
+DUBOCE_SOURCE = 'OpenStreetMap（离线样例）'
 SCENARIOS = {
     "straight": ROOT / "tests/scenarios/basic",
     "junction": ROOT / "tests/signals/scenario",
@@ -104,8 +106,8 @@ def load_geometry(scenario):
                       "start_junction": start[1] if start[0] == "C" else None,
                       "end_junction": end[1] if end[0] == "C" else None})
     return {
-        # LANE_WIDTH in simulationengine/Setting.h, in engine drawing coordinates.
-        "lane_width": 10,
+        # Neighborhood exports use a uniform metric width. Legacy layouts use drawing units.
+        "lane_width": float(road.findtext("Link/Lane_Width", "10")),
         "links": links,
         "junctions": [{"id": int(cross.findtext("Object_ID")),
                        "x": float(cross.findtext("x")),
@@ -392,14 +394,21 @@ class Sandbox:
         return {'upload_id': upload_id, 'extent': extent, 'selection': initial, 'overview': extract_overview(elements)}
 
     def screenshot_neighborhood(self, request):
-        if not isinstance(request, dict) or set(request) != {'data_base64'} or not isinstance(request['data_base64'], str):
+        if (not isinstance(request, dict) or 'data_base64' not in request
+                or set(request) - {'data_base64', 'crop', 'auto_connect', 'center_only'}
+                or type(request.get('center_only', True)) is not bool
+                or not isinstance(request['data_base64'], str)
+                or type(request.get('auto_connect', False)) is not bool
+                or ('crop' in request and not isinstance(request['crop'], list))):
             raise ValueError('需要截图文件。')
         try:
             data = b64decode(request['data_base64'], validate=True)
         except Base64Error as error:
             raise ValueError('截图上传编码无效。') from error
-        preview = screenshot_preview(data)
-        return self.save_neighborhood_preview(None, preview, preview['source'], review_screenshot(preview, [], []))
+        preview = screenshot_preview(data, crop=request.get('crop'), auto_connect=request.get('auto_connect'),
+                                     center_only=request.get('center_only', True))
+        initial = deepcopy(preview) if preview.get('automatic') else review_screenshot(preview, [], [])
+        return self.save_neighborhood_preview(None, preview, preview['source'], initial)
 
     def review_neighborhood_screenshot(self, request):
         if (not isinstance(request, dict) or set(request) != {'preview_id', 'reviews', 'connections'}
@@ -410,14 +419,20 @@ class Sandbox:
         if entry is None or entry[0] is not None:
             raise ValueError('截图预览已过期，请重新上传。')
         bounds, base, source, _ = entry
+        if base.get('automatic'):
+            raise ValueError('请关闭自动连接并重新预览，再审核截图端点。')
         preview = review_screenshot(base, request['reviews'], request['connections'])
         return self.save_neighborhood_preview(bounds, base, source, preview)
 
     def preview_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id'}
-                or type(request.get('allow_left', False)) is not bool):
+        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only'}
+                or type(request.get('center_only', True)) is not bool
+                or type(request.get('allow_left', False)) is not bool
+                or ('preset' in request and request['preset'] != 'duboce')
+                or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
         allow_left = request.get('allow_left', False)
+        center_only = request.get('center_only', True)
         if 'preview_id' in request:
             if set(request) - {'preview_id', 'allow_left'} or not isinstance(request['preview_id'], str):
                 raise ValueError('需要有效的预览编号。')
@@ -425,9 +440,10 @@ class Sandbox:
                 previous = self.neighborhood_previews.get(request['preview_id'])
             if previous is None:
                 raise ValueError('预览已过期，请重新选区。')
-            bounds, elements, source, _ = previous
+            bounds, elements, source, previous_preview = previous
             if bounds is None:
                 raise ValueError('截图没有原始转向数据，无法应用左转选项。')
+            center_only = previous_preview['center_only']
         else:
             bounds = osm_selection(request.get('selection'))
             source = 'OpenStreetMap'
@@ -440,15 +456,25 @@ class Sandbox:
                     raise ValueError('上传已过期，请重新选择文件。')
                 elements, source = upload
             else:
+                west, south, east, north = DUBOCE_BOUNDS
+                inside_sample = (west <= bounds[0] < bounds[2] <= east
+                                 and south <= bounds[1] < bounds[3] <= north)
                 try:
-                    elements = fetch_ways(bounds, topology=True)
+                    if request.get('preset') == 'duboce' and inside_sample and DUBOCE_EXTRACT.is_file():
+                        elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
+                        source = DUBOCE_SOURCE
+                    else:
+                        elements = fetch_ways(bounds, topology=True)
                 except OSError:
-                    if bounds != DUBOCE_BOUNDS or not DUBOCE_EXTRACT.is_file():
+                    if not inside_sample or not DUBOCE_EXTRACT.is_file():
                         raise
                     elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
-                    source = 'OpenStreetMap（离线样例）'
-        preview = neighborhood(elements, bounds, source=source, allow_left=allow_left)
-        return self.save_neighborhood_preview(bounds, elements, source, preview)
+                    source = DUBOCE_SOURCE
+        preview = neighborhood(elements, bounds, source=source, allow_left=allow_left, center_only=center_only)
+        result = self.save_neighborhood_preview(bounds, elements, source, preview)
+        if source == DUBOCE_SOURCE and 'preview_id' not in request:
+            result['overview'] = extract_overview(elements)
+        return result
 
     def save_neighborhood_preview(self, bounds, elements, source, preview):
         prepare_gates(preview)

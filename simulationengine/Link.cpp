@@ -113,10 +113,10 @@ void CLink::Enlarge_Curve_Link(Struct_BaseLine& sb)
 		Leftest_Line_End = station(last, last - 2, 0);
 		for (int lane = 0; lane < Lane_Number; ++lane)
 		{
-			Lane_Start_Point[lane] = station(0, 2, (lane + 1) * LANE_WIDTH);
-			Lane_End_Point[lane] = station(last, last - 2, (lane + 1) * LANE_WIDTH);
-			Lane_Middle_Start_Point[lane] = station(0, 2, (lane + .5) * LANE_WIDTH);
-			Lane_Middle_End_Point[lane] = station(last, last - 2, (lane + .5) * LANE_WIDTH);
+			Lane_Start_Point[lane] = station(0, 2, (lane + 1) * Lane_Width);
+			Lane_End_Point[lane] = station(last, last - 2, (lane + 1) * Lane_Width);
+			Lane_Middle_Start_Point[lane] = station(0, 2, (lane + .5) * Lane_Width);
+			Lane_Middle_End_Point[lane] = station(last, last - 2, (lane + .5) * Lane_Width);
 		}
 		Rightest_Line_Start = Lane_Start_Point[Lane_Number - 1];
 		Rightest_Line_End = Lane_End_Point[Lane_Number - 1];

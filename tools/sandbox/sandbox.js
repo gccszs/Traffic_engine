@@ -1152,21 +1152,24 @@ function render() {
   if (trial) element('berlin-map-summary').textContent = '柏林试跑 · 正交示意路网 · 车道连接和配时为演示 · 缺标左转：' +
     (trial.allow_unmarked_left ? '试跑允许（推断）' : '试跑默认禁用');
   const report = frame.geometry?.junction_repair;
+  const directedImport = frame.geometry?.directed_import;
   const repairNote = element('junction-repair-note');
   const repairedIds = [...new Set(report?.modified.map(item => item.junction_id) ?? [])];
   const repaired = repairedIds.length, skipped = report?.skipped.length ?? 0;
   repairNote.hidden = !state || !(repaired || skipped);
-  const reportKey = JSON.stringify(report);
+  const reportKey = JSON.stringify([directedImport, report]);
   if (reportKey !== repairReportKey) {
     repairReportKey = reportKey;
     element('junction-repair-summary').textContent = [
       repaired ? `已自动整理 ${repaired} 个路口的车道端点和停止线（仿真推断）` : '',
-      skipped ? `${skipped} 个路口未调整` : '',
+      skipped ? (directedImport ? `${skipped} 处短路段缩小了退距` : `${skipped} 个路口未调整`) : '',
     ].filter(Boolean).join(' · ');
     const labels = {unsupported_topology:'不是受支持的四臂路口', unsupported_geometry:'曲线、共享基线或几何不明确',
       insufficient_approach_length:'车道长度不足'};
     const items = [...repairedIds.map(id => `路口 ${id}：已根据相邻行车道宽度推算停止线位置`),
-      ...(report?.skipped ?? []).map(item => `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
+      ...(report?.skipped ?? []).map(item => directedImport
+        ? `节点 ${item.junction_id} 的路段 ${item.path_id} 较短，已缩小停止线退距`
+        : `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
     element('junction-repair-list').replaceChildren(...items.map(text => {
       const li = document.createElement('li');
       li.textContent = text;
@@ -1191,8 +1194,10 @@ function render() {
   element('flow').textContent = state && metrics.exit_rate_per_minute != null ? metrics.exit_rate_per_minute.toFixed(1) : '—';
   element('delay').textContent = state ? metrics.stopped_vehicle_steps : '—';
   element('conservation').textContent = state ? metrics.conservation_gap ?? '—' : '—';
+  const linkLabel = directedImport ? '条有向路段' : '条路段';
+  const nodeLabel = directedImport ? '个连接节点' : '个路口';
   element('map-count').textContent = state && frame.geometry
-    ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个路口` : '';
+    ? `${frame.geometry.links.length} ${linkLabel} · ${frame.geometry.junctions.length} ${nodeLabel}` : '';
   element('map-message').hidden = Boolean(state);
   element('fleet-note').hidden = !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
   if (frame.error) feedback(frame.error);

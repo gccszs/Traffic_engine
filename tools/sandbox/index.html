@@ -69,6 +69,7 @@
           <div id="map-import-slot"></div>
         </div>
       </aside>
+      <div id="map-width" role="separator" aria-label="调整地图面板宽度" aria-controls="map-drawer" aria-orientation="vertical" tabindex="0"></div>
       <div class="workspace-monitor">
       <details id="metrics-panel" class="panel dashboard">
         <summary>完整指标与趋势</summary>
@@ -241,7 +242,7 @@
             <button id="district-duboce" type="button">旧金山 Duboce / Valencia</button>
           </div>
           <div class="district-sources">
-            <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf"></label>
+            <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf,.txt"></label>
             <label>对应的 OSC 更新（可选）<input id="district-change" type="file" accept=".osc"></label>
             <label>道路截图 <input id="district-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
           </div>
@@ -254,21 +255,25 @@
             <div class="district-zoom"><button id="district-plus" type="button" aria-label="放大">+</button><button id="district-minus" type="button" aria-label="缩小">−</button></div>
             <a class="district-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
           </div>
-          <p class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
+          <p id="district-map-help" class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
           <form id="district-form" class="osm-form">
-            <label>选区坐标<input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标"></label>
-            <button id="district-preview" class="primary">预览整个选区</button>
+            <label id="district-coordinate">选区坐标<input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标"></label>
+            <label id="district-image-mode" class="preview-confirm" hidden><input id="district-auto-connect" type="checkbox" checked>自动连接平面路口</label>
+            <label id="district-border-mode" class="preview-confirm"><input id="district-border" type="checkbox">保留道路至选框边缘</label>
+            <button id="district-preview" class="primary">截取并预览路网</button>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
           <p id="district-feedback" role="status"></p>
           <div id="district-result" hidden>
             <div class="district-tools">
+              <label class="preview-confirm"><input id="district-overlay" type="checkbox" checked>对照原图与中心线</label>
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
-              <label class="preview-confirm"><input id="district-left" type="checkbox">允许未标左转参与试跑</label>
+              <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许未标左转参与试跑</label>
               <button id="district-run" class="primary" type="button">载入沙盘</button>
             </div>
-            <p class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
+            <p id="district-left-help" class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
+            <p id="district-legend" class="muted">蓝线为保留的道路中心线，橙点为连接节点。取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>
             <details id="district-image-review" hidden>
               <summary>核对截图道路层级和端点</summary>
@@ -339,7 +344,7 @@
 </div></details>
 <details class="osm-file"><summary>从本地文件导入</summary>
 <form id="import-form">
-          <label>路网文件（JSON、XML 或包含 XML 的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>
+          <label>路网文件（JSON、XML 或包含相同内容的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>
           <button>检查文件</button>
         </form>
         <p id="import-feedback" role="status"></p>

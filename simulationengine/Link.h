@@ -26,6 +26,7 @@ public:
 	int Path_Id; // curve points
 	bool Is_Curve;
 	bool Explicit_Layout = false;
+	double Lane_Width = LANE_WIDTH;
 	bool Explicit_Approach = false;
 	int Explicit_Signal_Slot = -1;
 	int Next_Left_Link;            //next link id, if turn left on this link

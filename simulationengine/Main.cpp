@@ -425,6 +425,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         int target_link = -1, target_lane = -1, target_cell = -1;
         for (int i = 0; i < G_Link_Number; ++i) {
             if (!Link_Array[i]) continue;
+            const double half_width = .5 * Link_Array[i]->Lane_Width;
             for (int j = 0; j < Link_Array[i]->Lane_Number; ++j) {
                 auto* lane = Lane_Array[i][j];
                 if (!lane) continue;
@@ -433,6 +434,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                     if (!cell || !cell->Cell_Center) continue;
                     const double dx = x - cell->Cell_Center->x, dy = y - cell->Cell_Center->y;
                     const double distance = dx * dx + dy * dy;
+                    if (distance > half_width * half_width + along * along) continue;
                     if (distance >= best) continue;
                     best = distance;
                     target_link = i; target_lane = j; target_cell = k;
