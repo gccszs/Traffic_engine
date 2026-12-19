@@ -284,6 +284,7 @@ function renderControls() {
     element(id).setAttribute('aria-disabled', String(!canExport));
     element(id).tabIndex = canExport ? 0 : -1;
   }
+  element('full-progress').textContent=frame?.state?'第 '+frame.state.step+' 步 · '+frame.state.active_vehicles+' 辆':'';
   const recording = element('recording-status');
   recording.dataset.active = String(!replayFrames && online && running && canExport && !frame?.recording_error);
   recording.title=frame?.recording_error??'自动保存至本地回放库';
@@ -3013,6 +3014,53 @@ function setupExperimentAgent() {
 
 setupDrawers();
 
+function setupFullscreen() {
+  const button=element('full-map'), app=document.documentElement;
+  let scroll, nestedStyle;
+  const active=()=>document.body.classList.contains('map-fullscreen');
+  const apply=value=>{
+    if(active()===value)return;
+    if(value)scroll=[window.scrollX,window.scrollY];
+    document.body.classList.toggle('map-fullscreen',value);
+    button.textContent=value?'退出全屏':'全屏沙盘';
+    button.setAttribute('aria-pressed',String(value));
+    button.title=value?'Esc 返回原工作台':'全屏显示沙盘，Esc 返回';
+    if(!value && nestedStyle){window.parent.postMessage('simengpi:unzoom-replay',location.origin);nestedStyle=false;}
+    requestAnimationFrame(()=>{
+      if(!value && scroll)window.scrollTo(...scroll);
+      button.focus({preventScroll:true});
+      drawMap();
+    });
+  };
+  const exit=()=>{
+    if(document.fullscreenElement===app)document.exitFullscreen().catch(()=>apply(false));
+    else apply(false);
+  };
+  button.onclick=async()=>{
+    if(active()){exit();return;}
+    apply(true);
+    try{
+      if(!app.requestFullscreen || !document.fullscreenEnabled)throw new Error('Use window view');
+      await app.requestFullscreen();
+    }catch{
+      if(active()&&window.parent!==window&&location.origin!=='null'){
+        nestedStyle=true;
+        window.parent.postMessage('simengpi:zoom-replay',location.origin);
+      }
+    }
+  };
+  element('full-watch').onclick=()=>showWatch(watchPanel.hidden);
+  document.addEventListener('fullscreenchange',()=>apply(document.fullscreenElement===app));
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&active()){
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      exit();
+    }
+  },true);
+}
+setupFullscreen();
+
 function setupLiveReplay() {
   const opener = element('open-replay');
   const viewer = element('replay-viewer');
@@ -3091,12 +3139,15 @@ function setupLiveReplay() {
   });
   element('replay-exit').addEventListener('click', close);
   viewer.addEventListener('close', () => {
+    viewer.classList.remove('replay-zoom');
     replayDocument.removeAttribute('src');
     if (opener.getAttribute('aria-disabled') !== 'true') opener.focus({preventScroll:true});
   });
   window.addEventListener('message', event => {
-    if (event.origin === location.origin && event.source === replayDocument.contentWindow &&
-        event.data === 'simengpi:exit-replay') close();
+    if(event.origin!==location.origin||event.source!==replayDocument.contentWindow)return;
+    if(event.data==='simengpi:exit-replay')close();
+    if(event.data==='simengpi:zoom-replay')viewer.classList.add('replay-zoom');
+    if(event.data==='simengpi:unzoom-replay')viewer.classList.remove('replay-zoom');
   });
 }
 

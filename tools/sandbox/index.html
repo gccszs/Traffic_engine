@@ -107,7 +107,6 @@
       <details id="metrics-panel" class="panel dashboard">
         <summary>完整指标与趋势</summary>
         <h2 id="dashboard-title" class="visually-hidden">仿真指标</h2>
-      <h2 id="dashboard-title">仿真指标</h2>
         <dl class="metrics">
           <div><dt>仿真步</dt><dd id="tick">—</dd></div>
           <div><dt>在网车辆</dt><dd id="active">—</dd></div>
@@ -132,6 +131,9 @@
       </details>
       <section class="panel map-panel" aria-labelledby="map-title">
         <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+          <button type="button" id="full-map" aria-pressed="false" title="全屏显示沙盘，Esc 返回">全屏沙盘</button>
+          <button type="button" id="full-watch">跟踪</button>
+          <span id="full-progress"></span>
           <div class="map-grid-tools">
             <button id="map-grid-toggle" type="button" aria-pressed="false">坐标网格</button>
             <label><span class="visually-hidden">网格间距</span><select id="map-grid-spacing" disabled>
@@ -471,7 +473,7 @@
       <h2 id="replay-viewer-title">录制回放</h2>
       <span>回放不会改变实时仿真</span>
     </header>
-    <iframe id="replay-document" title="仿真录制回放"></iframe>
+    <iframe allowfullscreen id="replay-document" title="仿真录制回放"></iframe>
   </dialog>
 </body>
 </html>
