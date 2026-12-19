@@ -121,7 +121,7 @@ class SandboxIntegration(unittest.TestCase):
         candidate = json.loads((ROOT / 'tests/roadnet/basic.json').read_text(encoding='utf-8'))
         draft = {'schema_version': '1', 'title': 'Following model check', 'experiment_kind': 'car_following',
                  'roadnet': candidate, 'duration_steps': 40, 'seeds': [5], 'metrics': ['mean_speed'],
-                 'variants': [{'id': 'idm', 'model': 'I', 'policy': 'fixed', 'demand_scale': 0.5}],
+                 'variants': [{'id': 'idm', 'model': 'D', 'policy': 'fixed', 'demand_scale': 0.5}],
                  'assumptions': []}
         payload = {'draft': draft, 'variant_id': 'idm', 'seed': 5, 'confirmed': False}
         self.assertEqual(self.request('/api/ai/prepare', json.dumps(payload).encode())[0], 400)
@@ -132,7 +132,7 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(prepared['mode'], 'paused')
         self.assertEqual(prepared['state']['step'], 0)
         self.assertEqual(prepared['state']['seed'], 5)
-        self.assertEqual(prepared['state']['following_model'], 'I')
+        self.assertEqual(prepared['state']['following_model'], 'D')
         self.assertEqual(prepared['experiment']['variant']['id'], 'idm')
         expected_demand = round(candidate['demands'][0]['vehicles_per_minute'] * 0.5)
         job_id = prepared['scenario'].removeprefix('job-')
@@ -509,7 +509,8 @@ class SandboxIntegration(unittest.TestCase):
         initial = json.loads(self.read("/api/state"))
         self.assertEqual(initial["state"]["step"], 0)
         self.assertEqual(len(initial["geometry"]["links"]), 1)
-        self.assertEqual(self.command("model", model="I")["state"]["following_model"], "I")
+        self.command("model", status=400, model="I")
+        self.assertEqual(self.command("model", model="D")["state"]["following_model"], "D")
         self.command("step", status=400, count=True)
         self.command("rate", rate=8)
         self.command("run")

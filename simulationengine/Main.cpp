@@ -601,7 +601,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (SimPlugin::GetPluginTakeOverState() && SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarFollowing))
             throw std::invalid_argument("Following plugin is active; builtin model switch would not take effect");
         std::string model = ope_args.at("Model").as_string().c_str();
-        if (model != "G" && model != "I" && model != "D") throw std::invalid_argument("Unsupported following model");
+        if (model != "G" && model != "D") throw std::invalid_argument("Select Gipps (G) or standard IDM (D)");
         if (ope_args.if_contains("ExpectedStep") && ope_args.at("ExpectedStep").as_int64() != simu_time)
             throw std::invalid_argument("Stale decision state");
         if (g_pending_models.size() >= 128) throw std::runtime_error("Command queue full");

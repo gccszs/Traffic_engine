@@ -129,7 +129,7 @@ class EngineClient:
             return self.get_state()
 
     def set_following(self, model, expected_step=None):
-        if model not in ('G','I','D'):raise ValueError('model must be G, I or D')
+        if model not in ('G','D'):raise ValueError('请选择 Gipps (G) 或标准 IDM (D)。')
         if expected_step is not None and (type(expected_step) is not int or expected_step<0):raise ValueError('expected_step must be nonnegative integer')
         with self.lock:
             state=self.get_state()

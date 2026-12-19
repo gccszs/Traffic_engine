@@ -14,8 +14,8 @@ from sandbox_server import ROOT, Sandbox
 
 EXPERIMENTS = {
     'corridor': ('corridor', ({'policy': 'fixed'}, {'policy': 'pressure'})),
-    'following': ('straight', ({'model': 'G'}, {'model': 'I'}, {'model': 'D'})),
-    'following-constrained': ('corridor', ({'model': 'G'}, {'model': 'I'}, {'model': 'D'})),
+    'following': ('straight', ({'model': 'G'}, {'model': 'D'})),
+    'following-constrained': ('corridor', ({'model': 'G'}, {'model': 'D'})),
     'ramp': ('ramp', ({'policy': 'fixed'}, {'policy': 'pressure'})),
     'mixed': ('mixed', ({'policy': 'fixed'}, {'policy': 'pressure'})),
     'entrance-demand': ('straight', ({'demand': (0, 12)}, {'demand': (0, 36)})),

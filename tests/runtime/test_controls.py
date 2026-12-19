@@ -1,5 +1,6 @@
 """Exercise structured controls over stdin, without localhost networking."""
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -7,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
-EXE = ROOT/'build/x64/Release/SimulationEngine.exe'
+EXE = Path(os.environ.get('SIMENGPI_TEST_EXE',ROOT/'build/x64/Release/SimulationEngine.exe'))
 
 class Controls(unittest.TestCase):
     def test_step_snapshot_and_model_switch(self):
@@ -45,11 +46,13 @@ class Controls(unittest.TestCase):
             before=wait(lambda x:x.get('result')=='state')
             self.assertEqual(before['step'],2); self.assertTrue(before['paused'])
             send('setfollowing', {'Model':'I','ExpectedStep':2})
+            wait(lambda x:x.get('result')=='command_err')
+            send('setfollowing', {'Model':'D','ExpectedStep':2})
             applied=wait(lambda x:x.get('result')=='command_applied')
             self.assertEqual(applied['effective_step'],2)
             send('getstate')
             after=wait(lambda x:x.get('result')=='state')
-            self.assertEqual(after['following_model'],'I')
+            self.assertEqual(after['following_model'],'D')
             self.assertEqual(after['vehicles'],before['vehicles'])
             self.assertEqual(after['version'],before['version']+1)
             send('setfollowing', {'Model':'G','ExpectedStep':0})

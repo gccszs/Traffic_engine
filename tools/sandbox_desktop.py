@@ -10,7 +10,7 @@ from sandbox_server import EngineError, ROOT, Sandbox
 
 SCENES = {'单向直路': 'straight', '四臂路口': 'junction', '双路口走廊': 'corridor',
           '高速匝道': 'ramp', '混合路网': 'mixed'}
-MODELS = {'Gipps': 'G', 'IDM': 'D', '旧版 IDM': 'I'}
+MODELS = {'Gipps': 'G', 'IDM': 'D'}
 STATUS = {'paused': '已暂停', 'running': '运行中', 'stopped': '已停止', 'error': '引擎错误'}
 
 

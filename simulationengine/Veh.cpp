@@ -696,9 +696,6 @@ double CVeh::Get_Cur_Speed(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double
                 coach_trial.enabled && Veh_Type == 3 ? 2.0 : 1.7,
                 coach_trial.enabled && Veh_Type == 3 ? 4.0 : 3.0);
 			break;
-		case 'I':
-			Cur_Speed = Speed_From_IDM(Veh_Loc, Veh_Spd, FrontVeh_Loc, FrontVeh_Spd, Max_Speed);
-			break;
         case 'D':
             Cur_Speed = Speed_From_Standard_IDM(Veh_Loc, Veh_Spd, FrontVeh_Loc, FrontVeh_Spd, Max_Speed);
             break;
@@ -726,7 +723,6 @@ int CVeh::Get_Cur_Location(int Cur_Loc, double Cur_Spd, int FrontVeh_Loc, double
 		case 'G':
 			Cur_Location = Location_From_Gipps(Cur_Loc, Cur_Spd);
 			break;
-		case 'I':
         case 'D':
 			Cur_Location = Location_From_IDM(Cur_Loc, Cur_Spd);
 			break;

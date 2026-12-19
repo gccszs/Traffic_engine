@@ -8,19 +8,19 @@ Responses use the existing frontend envelope; result payload is in data.
 |---|---|---|
 | getstate | Offset (default 0), Limit (1..1000, default 100) | state: step, version, paused, at_step_boundary, moving_model, following_model, pending_commands, active_vehicles, offset, vehicles |
 | step | Count (positive integer) | step_ok; advances Count complete steps and pauses at the target |
-| setfollowing | Model: G or I; optional ExpectedStep | command_queued then command_applied with command_id, effective_step, model, version |
+| setfollowing | Model: G or D; optional ExpectedStep | command_queued then command_applied with command_id, effective_step, model, version |
 
 Examples:
 
 ```json
 {"type":"eng","ope":"step","data":{"Count":10}}
 {"type":"eng","ope":"getstate","data":{"Offset":0,"Limit":100}}
-{"type":"eng","ope":"setfollowing","data":{"Model":"I","ExpectedStep":10}}
+{"type":"eng","ope":"setfollowing","data":{"Model":"D","ExpectedStep":10}}
 ```
 
 setfollowing rejects non-F moving mode and active following-plugin takeover, because builtin selection would otherwise not control vehicle dynamics.
 
-G selects the repaired legacy Gipps implementation. I selects the legacy custom IDM variant. D uses the standard IDM acceleration equation with a one-step integration and discrete cell positions. N is rejected because the old engine does not implement a complete Newell runtime path.
+G selects the repaired legacy Gipps implementation. Retired variant codes are rejected. D uses the standard IDM acceleration equation with a one-step integration and discrete cell positions. N is rejected because the old engine does not implement a complete Newell runtime path.
 
 Model commands are serialized with vehicle updates, bounded to 128 pending commands and applied at complete step boundaries. If paused mid-interactive-step, a queued command waits until that step completes after resume. A receipt is acceptance, not execution; consumers must wait for command_applied. The reported effective_step is the simulation-step boundary at which the configuration changed. Multiple commands can apply at the same boundary; later commands override earlier ones before vehicle dynamics run, so an applied receipt does not guarantee any vehicle used that intermediate configuration. Position, velocity and route state are retained; model-specific hidden state migration for arbitrary plugins is not implemented.
 

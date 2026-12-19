@@ -45,7 +45,7 @@ exit other than its own boundary. For the ramp-only profile use the east exit fo
 and give the reverse entrance zero flow. Use integral coordinates and an integer speed from 1 to
 40 m/s. If a request exceeds these limits, document the supported substitute in assumptions.
 Set duration_steps to a positive integer (up to 100000), seeds to 1 to 32 distinct unsigned 32-bit
-integers, and variants to 1 to 12 objects with distinct id, model (G, D, or I), policy
+integers, and variants to 1 to 12 objects with distinct id, model (G or D), policy
 ({', '.join(STRATEGIES)}), and demand_scale (positive and no greater than 10). Use metrics from {METRICS}.
 Use assumptions to document which settings are proposed, estimated, incomplete, or require user review.
 Distinguish source facts stated by the user from your own assumptions. Never request or include secrets.'''
@@ -102,7 +102,7 @@ def _validate_draft(draft):
         identifier(variant['id'], f'{where}.id')
         _require(variant['id'] not in ids, 'variant IDs must be distinct')
         ids.add(variant['id'])
-        _require(variant['model'] in ('G', 'D', 'I'), f'{where}.model is unsupported')
+        _require(variant['model'] in ('G', 'D'), f'{where}.model is unsupported. Choose Gipps (G) or standard IDM (D).')
         _require(variant['policy'] in STRATEGIES, f'{where}.policy is unsupported')
         scale = variant['demand_scale']
         _require(type(scale) in (int, float) and 0 < scale <= 10 and math.isfinite(scale),
