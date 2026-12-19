@@ -3,9 +3,14 @@
 SimEngPI is a Windows x64 traffic simulation engine with a local browser
 workbench, a structured engine control API, and a local MCP adapter.
 
+- [中文系统说明书](docs/rebuild/system-manual.md) · [下载 PDF](output/pdf/SimEngPI-system-manual.pdf)
 - [Build and run](BUILD.md)
 - [Engine control API](CONTROL_API.md)
 - [GitHub Actions](https://github.com/gccszs/Traffic_engine/actions/workflows/engine.yml)
+
+To refresh the printable manual after editing the Markdown, see the optional
+dependencies in [print_manual.py](docs/rebuild/print_manual.py) and run
+`python docs/rebuild/print_manual.py` on Windows with Microsoft Edge installed.
 
 ## CI and delivery
 

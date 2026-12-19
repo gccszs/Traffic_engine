@@ -115,8 +115,13 @@ The page renders engine cell centers and signal approach coordinates over XML
 baselines. Playback rate is a target in steps per wall-clock second. Throughput
 is measured over up to 60 simulation steps. Queue counts stationary vehicles in
 the last 60 cells of a link. Parking delay is cumulative stopped-vehicle steps.
-The offline replay exports the last 180 completed frames and can play without
-an engine or network. The live service binds only to loopback.
+Offline HTML plays without an engine or network. It contains up to 180 recent
+frames (241 for the coach comparison), subject to a 60,000 vehicle-sample
+budget. The local replay library saves runs from the first advance, including
+step zero. Export JSONL for a full recording. The default Windows directory is
+`%LOCALAPPDATA%/SimEngPI/replays`. Use `--replay-dir` to change it. Delete old
+runs from the library to free database space for reuse. The live service
+binds to loopback by default. See the [Chinese manual](docs/rebuild/system-manual.md).
 
 The built-in fixed, actuated and pressure strategies are local. After an
 adaptive takeover, selecting fixed uses a cyclic schedule through the safety

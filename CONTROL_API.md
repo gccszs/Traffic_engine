@@ -1,4 +1,4 @@
-# Structured control API (batch 2)
+# Structured control API
 
 Transport: existing WebSocket client connection or one JSON command per stdin line.
 Envelope: {"type":"eng","ope":"getstate","data":{}}.
@@ -6,7 +6,8 @@ Responses use the existing frontend envelope; result payload is in data.
 
 | Operation | data | Result |
 |---|---|---|
-| getstate | Offset (default 0), Limit (1..1000, default 100) | state: step, version, paused, at_step_boundary, moving_model, following_model, pending_commands, active_vehicles, offset, vehicles |
+| getstate | Offset (default 0), Limit (1..1000, default 100) | state: step, version, paused, at_step_boundary, moving_model, following_model, lane_change_model, units, pending_commands, active_vehicles, offset, vehicles |
+| setlanechange | Model A or M, ExpectedStep | command_applied with lane_change_model at a paused step boundary |
 | step | Count (positive integer) | step_ok; advances Count complete steps and pauses at the target |
 | setfollowing | Model: G or D; optional ExpectedStep | command_queued then command_applied with command_id, effective_step, model, version |
 
@@ -24,7 +25,7 @@ G selects the repaired legacy Gipps implementation. Retired variant codes are re
 
 Model commands are serialized with vehicle updates, bounded to 128 pending commands and applied at complete step boundaries. If paused mid-interactive-step, a queued command waits until that step completes after resume. A receipt is acceptance, not execution; consumers must wait for command_applied. The reported effective_step is the simulation-step boundary at which the configuration changed. Multiple commands can apply at the same boundary; later commands override earlier ones before vehicle dynamics run, so an applied receipt does not guarantee any vehicle used that intermediate configuration. Position, velocity and route state are retained; model-specific hidden state migration for arbitrary plugins is not implemented.
 
-version is the model configuration revision, not a per-frame state revision. ExpectedStep checks freshness at acceptance only. Model command IDs are session-local; client request deduplication and authentication are not implemented. Two separately fetched snapshot pages can refer to different running states; pause the engine to obtain a coherent paginated view. Location fields use existing internal link/lane/cell identifiers, with cross fields for vehicles in intersections; speeds retain legacy engine units pending unit normalization.
+version is the model configuration revision, not a per-frame state revision. ExpectedStep checks freshness at acceptance only. Model command IDs are session-local; client request deduplication and authentication are not implemented. Two separately fetched snapshot pages can refer to different running states; pause the engine to obtain a coherent paginated view. Location fields use existing internal link/lane/cell identifiers, with cross fields for vehicles in intersections; raw speed is in cells per step. When calibrated, use `speed_mps` and the per-frame `units` object. Road and intersection cells can have different lengths.
 
 Vehicle snapshots also expose `x` and `y` when the vehicle has a valid road or
 junction cell center. These are engine drawing coordinates, in the same frame as
@@ -39,9 +40,12 @@ arrival distribution for future vehicles. A rate of zero suspends that origin.
 
 step requires a complete boundary and valid road/OD inputs. It changes execution to STEP mode and replaces the previous maximum step target. It does not reset the simulation. Existing pause/exit remain available. Unsupported commands and invalid arguments return command_err. Queue and query interfaces do not call any remote AI service; a future DecisionProvider can use these typed actions with deadlines and version constraints.
 
-Limitations: full-step computation still holds the state lock. No hard real-time latency guarantee, durable event store, complete snapshot restoration, signal phase API or MCP server is claimed by this change.
+Full-step computation holds the state lock. There is no hard real-time deadline guarantee.
+The [system manual](docs/rebuild/system-manual.md) covers the signal and MCP adapters,
+HTTP actions, demand schedules and local replay library. Recordings are read-only.
+They cannot restore a live native process.
 
-## Signal controls (batch 3)
+## Signal controls
 
 ```json
 {"type":"eng","ope":"getsignals","data":{}}
@@ -65,8 +69,8 @@ The local service exposes `GET /api/state`, `GET /api/events?after=ID`,
 `GET /api/replay.html` and `POST /api/command`. The event feed keeps the most
 recent 128 events and reports `reset` when it can no longer fulfill the cursor.
 `load` accepts a `scenario` (`straight`, `junction`, `corridor`, `ramp` or `mixed`) and
-optional `seed`. Other actions are `run`, `pause`, `stop`, `step` (`count`),
-`rate` (`rate`), `model` (`model`), `policy` (`policy`), `phase` (`cross_id`,
+optional `seed`. Examples of other actions include `run`, `pause`, `stop`, `step` (`count`),
+`rate` (`rate`), `model` (`model`), `lane_model` (`model`, `run_id`), `policy` (`policy`), `phase` (`cross_id`,
 `phase_id`, `expected_step`) and `demand` (`link_id`, `vehicles_per_minute`,
 `expected_step`).
 

@@ -1,0 +1,278 @@
+{
+  "seed": 723,
+  "steps": 240,
+  "demand_vpm": {
+    "main": 16,
+    "ramp": 8
+  },
+  "fixture_sha256": "fbb37d9264fb8ff285314eb33b9fc6497dd4c9700d5bdec76671920731f7c37c",
+  "engine_sha256": "45f9101d9edf60c7ae9dfa124020da0399e8cb7e515fa5ed603e441dd37b8a92",
+  "cases": {
+    "ramp": {
+      "selected_ordinal": 1,
+      "outlet_lane": 1,
+      "identical_admission_schedule": true,
+      "actual_admission_counts": {
+        "car": {
+          "main": 63,
+          "ramp": 31
+        },
+        "coach": {
+          "main": 63,
+          "ramp": 31
+        }
+      },
+      "car": {
+        "subject_id": 1,
+        "subject_admitted_step": 65,
+        "subject_merge_wait_s": 0,
+        "tail_window_steps": [
+          65
+        ],
+        "tail_blocks_by_subject": 1,
+        "blocked_vehicle_steps": [
+          [
+            4,
+            64
+          ]
+        ],
+        "cross_stream_tail_blocks": [],
+        "first_opposite_merge_after_subject": {
+          "stream": "main",
+          "ordinal": 7,
+          "admitted_step": 94,
+          "merge_wait_s": 0
+        },
+        "follower_min_net_gap_m": 4.0,
+        "follower_max_braking_mps2": 1.0,
+        "ramp_merge_wait_s": {
+          "ramp 1": 0,
+          "ramp 2": 1
+        }
+      },
+      "coach": {
+        "subject_id": 1,
+        "subject_admitted_step": 65,
+        "subject_merge_wait_s": 0,
+        "tail_window_steps": [
+          65,
+          66
+        ],
+        "tail_blocks_by_subject": 1,
+        "blocked_vehicle_steps": [
+          [
+            4,
+            65
+          ]
+        ],
+        "cross_stream_tail_blocks": [],
+        "first_opposite_merge_after_subject": {
+          "stream": "main",
+          "ordinal": 7,
+          "admitted_step": 94,
+          "merge_wait_s": 0
+        },
+        "follower_min_net_gap_m": 4.0,
+        "follower_max_braking_mps2": 1.0,
+        "ramp_merge_wait_s": {
+          "ramp 1": 0,
+          "ramp 2": 1
+        }
+      }
+    },
+    "main": {
+      "selected_ordinal": 1,
+      "outlet_lane": 1,
+      "identical_admission_schedule": true,
+      "actual_admission_counts": {
+        "car": {
+          "main": 63,
+          "ramp": 31
+        },
+        "coach": {
+          "main": 63,
+          "ramp": 31
+        }
+      },
+      "car": {
+        "subject_id": 0,
+        "subject_admitted_step": 34,
+        "subject_merge_wait_s": 0,
+        "tail_window_steps": [
+          34
+        ],
+        "tail_blocks_by_subject": 0,
+        "blocked_vehicle_steps": [],
+        "cross_stream_tail_blocks": [],
+        "first_opposite_merge_after_subject": {
+          "stream": "ramp",
+          "ordinal": 1,
+          "admitted_step": 65,
+          "merge_wait_s": 0
+        },
+        "follower_min_net_gap_m": 17.0,
+        "follower_max_braking_mps2": 3.0,
+        "ramp_merge_wait_s": {}
+      },
+      "coach": {
+        "subject_id": 0,
+        "subject_admitted_step": 34,
+        "subject_merge_wait_s": 0,
+        "tail_window_steps": [
+          34,
+          35
+        ],
+        "tail_blocks_by_subject": 1,
+        "blocked_vehicle_steps": [
+          [
+            2,
+            34
+          ]
+        ],
+        "cross_stream_tail_blocks": [],
+        "first_opposite_merge_after_subject": {
+          "stream": "ramp",
+          "ordinal": 1,
+          "admitted_step": 65,
+          "merge_wait_s": 0
+        },
+        "follower_min_net_gap_m": 34.0,
+        "follower_max_braking_mps2": 3.0,
+        "ramp_merge_wait_s": {}
+      }
+    }
+  },
+  "contention_probes": {
+    "signals": "test-only approach greens; not used in the formal metered A/B",
+    "cases": {
+      "ramp": {
+        "selected_ordinal": 1,
+        "car": {
+          "subject_id": 1,
+          "subject_admitted_step": 41,
+          "subject_merge_wait_s": 1,
+          "tail_window_steps": [
+            41
+          ],
+          "tail_blocks_by_subject": 0,
+          "blocked_vehicle_steps": [],
+          "cross_stream_tail_blocks": [],
+          "first_opposite_merge_after_subject": {
+            "stream": "main",
+            "ordinal": 5,
+            "admitted_step": 48,
+            "merge_wait_s": 2
+          },
+          "follower_min_net_gap_m": 67.0,
+          "follower_max_braking_mps2": 0,
+          "ramp_merge_wait_s": {
+            "ramp 1": 1,
+            "ramp 2": 0
+          }
+        },
+        "coach": {
+          "subject_id": 1,
+          "subject_admitted_step": 41,
+          "subject_merge_wait_s": 1,
+          "tail_window_steps": [
+            41,
+            42
+          ],
+          "tail_blocks_by_subject": 1,
+          "blocked_vehicle_steps": [
+            [
+              6,
+              41
+            ]
+          ],
+          "cross_stream_tail_blocks": [
+            {
+              "stream": "main",
+              "ordinal": 5,
+              "vehicle_id": 6,
+              "from_step": 41,
+              "to_step": 42
+            }
+          ],
+          "first_opposite_merge_after_subject": {
+            "stream": "main",
+            "ordinal": 5,
+            "admitted_step": 48,
+            "merge_wait_s": 2
+          },
+          "follower_min_net_gap_m": 58.0,
+          "follower_max_braking_mps2": 1.0,
+          "ramp_merge_wait_s": {
+            "ramp 1": 1,
+            "ramp 2": 0
+          }
+        }
+      },
+      "main": {
+        "selected_ordinal": 2,
+        "car": {
+          "subject_id": 2,
+          "subject_admitted_step": 32,
+          "subject_merge_wait_s": 0,
+          "tail_window_steps": [
+            32
+          ],
+          "tail_blocks_by_subject": 0,
+          "blocked_vehicle_steps": [],
+          "cross_stream_tail_blocks": [],
+          "first_opposite_merge_after_subject": {
+            "stream": "ramp",
+            "ordinal": 1,
+            "admitted_step": 41,
+            "merge_wait_s": 1
+          },
+          "follower_min_net_gap_m": 47.0,
+          "follower_max_braking_mps2": 0,
+          "ramp_merge_wait_s": {
+            "ramp 1": 1
+          }
+        },
+        "coach": {
+          "subject_id": 2,
+          "subject_admitted_step": 36,
+          "subject_merge_wait_s": 0,
+          "tail_window_steps": [
+            36,
+            37
+          ],
+          "tail_blocks_by_subject": 2,
+          "blocked_vehicle_steps": [
+            [
+              1,
+              37
+            ],
+            [
+              3,
+              36
+            ]
+          ],
+          "cross_stream_tail_blocks": [
+            {
+              "stream": "ramp",
+              "ordinal": 1,
+              "vehicle_id": 1,
+              "from_step": 37,
+              "to_step": 38
+            }
+          ],
+          "first_opposite_merge_after_subject": {
+            "stream": "ramp",
+            "ordinal": 1,
+            "admitted_step": 45,
+            "merge_wait_s": 2
+          },
+          "follower_min_net_gap_m": 46.0,
+          "follower_max_braking_mps2": 1.0,
+          "ramp_merge_wait_s": {
+            "ramp 1": 2
+          }
+        }
+      }
+    }
+  }
+}
