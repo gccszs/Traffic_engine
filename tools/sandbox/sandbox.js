@@ -385,7 +385,8 @@ function renderDemand() {
   const selected = picker.value;
   picker.replaceChildren(...origins.map(origin => {
     const label = frame.geometry.links.find(link => link.id === origin.link_id)?.label;
-    return new Option('R'+origin.link_id+(label?' · '+label:''), origin.link_id);
+    const exit=frame.geometry.boundary_routes?.[origin.link_id];
+    return new Option('R'+origin.link_id+(exit!=null?' → R'+exit:'')+(label?' · '+label:''), origin.link_id);
   }));
   if (origins.some(origin => String(origin.link_id) === selected)) picker.value = selected;
   setOriginRate();

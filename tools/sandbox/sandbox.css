@@ -425,3 +425,24 @@ aside { display: grid; gap: 12px; }
 .watch-stats strong { color:var(--object-color); white-space:pre-line; font-variant-numeric:tabular-nums; font-weight:500; line-height:1.6; }
 .watch-stats canvas { display:block; width:100%; height:auto; background:#0c1927; border-radius:5px; }
 .watch-body #watch-list .watch-locate { color:var(--object-color); }
+
+.boundary-routes { margin:10px 0; border:1px solid #334e64; border-radius:8px; padding:11px; }
+.boundary-routes p { color:var(--muted); font-size:13px; line-height:1.55; }
+#district-routes { max-height:290px; overflow:auto; }
+#district-routes > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) 82px; align-items:center; gap:7px; margin:6px 0; }
+#district-routes > div > * { width:100%; min-width:0; font-size:13px; }
+#district-routes button { color:#77eedb; text-align:left; overflow-wrap:anywhere; }
+#district-routes select { color:#ffbf7b; }
+#district-route-status { display:block; margin-top:9px; color:#ace5ff; }
+@media(max-width:620px){#district-routes > div{grid-template-columns:minmax(0,1fr) 72px;}#district-routes button{grid-column:1/-1;}}
+
+#map-drawer .district-import { container-type:inline-size; min-width:0; }
+#map-drawer .district-sources label, #map-drawer .district-sources, #map-drawer .district-import input:not([type=checkbox]) { min-width:0; max-width:100%; }
+#map-drawer .district-import p { overflow-wrap:anywhere; font-size:13px; }
+@container (max-width:400px) {
+  #district-routes > div { grid-template-columns:minmax(0,1fr) 64px; gap:5px; border-bottom:1px solid #314254; padding-bottom:6px; }
+  #district-routes button { grid-column:1/-1; }
+  #district-routes select, #district-routes input { padding:4px; }
+  .boundary-routes { padding:7px; }
+  #district-result-map { height:250px; }
+}

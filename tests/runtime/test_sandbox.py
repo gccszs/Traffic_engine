@@ -676,6 +676,35 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
+    def test_boundary_assignments_reach_native_od(self):
+        from osm_neighborhood import read_extract
+        fixture=ROOT/'tests/roadnet/duboce.osm.json'
+        raw=read_extract(fixture.read_bytes(),fixture.name)
+        with patch('sandbox_server.fetch_ways',side_effect=OSError()), patch('sandbox_server.fetch_boundary_extract',return_value=raw):
+            status,body=self.request('/api/roadnet/neighborhood/preview',
+                json.dumps({'selection':'-122.4238,37.7675,-122.421,37.7704'}).encode())
+        self.assertEqual(status,200,body[:200])
+        preview=json.loads(body)
+        entries=preview['boundaries']['entries']
+        self.assertTrue(any(not e['reachable'] for e in entries))
+        entry=max(entries,key=lambda e:len(e['reachable']))
+        self.assertGreater(len(entry['reachable']),1)
+        def compile_to(target):
+            payload={'preview_id':preview['preview_id'],
+                     'assignments':[{'entry':entry['id'],'exit':target,'rate':11}]}
+            return self.request('/api/roadnet/neighborhood/compile',json.dumps(payload).encode())
+        self.assertEqual(compile_to('unknown')[0],400)
+        target=entry['reachable'][-1]
+        status,body=compile_to(target)
+        self.assertEqual(status,200,body[:200])
+        job=json.loads(body)
+        self.assertEqual(job['provenance']['destinations'],{entry['id']:target})
+        frame=self.command('load_job',job_id=job['job_id'],seed=723)
+        self.assertEqual(frame['state']['editable_origins'],[{'link_id':entry['link_id'],'vehicles_per_minute':11}])
+        state=self.command('step',count=30)['state']
+        self.assertGreater(state['generated_vehicles'],0)
+        self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
+
     def test_lane_model_changes_trajectory_without_reset(self):
         traces = []
         for model in ('A','M'):

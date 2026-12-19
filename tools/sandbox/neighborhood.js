@@ -232,7 +232,8 @@
     } finally {
       busy = false;
       controls.forEach(id => { $(id).disabled = false; });
-      $('run').disabled = !preview?.roads.some(road => road.edges.length);
+      if(preview)checkRoutes();else $('run').disabled=true;
+      $('preview').textContent=upload?'预览本地选区':'拉取并预览街区';
       $('left').disabled = Boolean(screenshot);
     }
   }
@@ -281,7 +282,7 @@
       $('feedback').textContent = '正在分析选区道路…';
       const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked};
       if (upload) data.upload_id = upload.upload_id;
-      const result = await apiPost('/api/roadnet/neighborhood/preview', data, 65000);
+      const result = await apiPost('/api/roadnet/neighborhood/preview', data, 90000);
       const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
       if (changed) fit(result.bounds);
       showPreview(result);
@@ -294,10 +295,86 @@
       {preview_id: preview.preview_id, allow_left: $('left').checked}));
   });
 
+  let routeRows=[];
+  function assignments(){
+    return routeRows.filter(r=>r.dest.value).map(r=>({
+      entry:r.entry.id,exit:r.dest.value,rate:r.rate.valueAsNumber
+    }));
+  }
+  function checkRoutes(){
+    const active=assignments();
+    const valid=active.length && active.some(r=>r.rate>0) &&
+      active.every(r=>Number.isInteger(r.rate)&&r.rate>=0&&r.rate<=60);
+    $('route-status').textContent=valid?'已启用 '+active.length+' 个入口 · 合计 '+
+      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分':'至少保留一个有流量的可达入口，每分钟 0–60 辆。';
+    $('run').disabled=busy||!valid;
+    return valid;
+  }
+  function showRoutes({entries,exits}){
+    const byId=new Map(exits.map(e=>[e.id,e]));
+    $('boundary-title').textContent=entries.length+' 个候选入口 · '+exits.length+' 个候选出口';
+    routeRows=entries.map(entry=>{
+      const row=document.createElement('div'),label=document.createElement('button');
+      const dest=document.createElement('select'),rate=document.createElement('input');
+      label.type='button';
+      label.textContent='入 R'+entry.link_id+' · '+entry.name;
+      const focus=()=>{
+        const edge=preview.roads.flatMap(r=>r.edges).find(e=>e.id===entry.id);
+        selected=edge?.points[0];
+        paintResult();
+      };
+      label.onclick=focus;
+      dest.setAttribute('aria-label','入口 R'+entry.link_id+' 的出口');
+      for(const id of entry.reachable){
+        const out=byId.get(id);
+        dest.add(new Option('出 R'+out.link_id+' · '+out.name,id));
+      }
+      dest.add(new Option(entry.reachable.length?'停用此入口':'没有可达出口',''));
+      dest.disabled=!entry.reachable.length;
+      rate.type='number';rate.min=0;rate.max=60;rate.step=1;rate.value=6;
+      rate.disabled=!dest.value;
+      rate.setAttribute('aria-label','R'+entry.link_id+' 每分钟车辆');
+      dest.onchange=()=>{rate.disabled=!dest.value;checkRoutes();focus();};
+      rate.oninput=checkRoutes;
+      row.append(label,dest,rate);
+      return {row,entry,dest,rate};
+    });
+    $('routes').replaceChildren(...routeRows.map(r=>r.row));
+    checkRoutes();
+  }
+
+  function drawBoundaries(ctx,at){
+    if(!preview.boundaries)return;
+    const inlets=new Map(preview.boundaries.entries.map(e=>[e.id,e]));
+    const outlets=new Map(preview.boundaries.exits.map(e=>[e.id,e]));
+    const active=assignments();
+    ctx.save();
+    for(const road of preview.roads)for(const edge of road.edges){
+      const line=edge.points.map(at);
+      for(const start of [true,false]){
+        const tag=(start?inlets:outlets).get(edge.id);
+        if(!tag || line.length<2)continue;
+        const [x,y]=start?line[0]:line.at(-1);
+        const [a,b]=start?line[1]:line.at(-2);
+        const theta=Math.atan2(start?b-y:y-b,start?a-x:x-a);
+        const enabled=active.some(r=>(start?r.entry:r.exit)===edge.id);
+        const dx=Math.cos(theta),dy=Math.sin(theta);
+        const px=x+(start?1:-1)*dx*12+dy*6, py=y+(start?1:-1)*dy*12-dx*6;
+        ctx.save();
+        ctx.translate(px,py);ctx.rotate(theta);
+        ctx.fillStyle=start?(enabled?'#53ffe0':'#50817e'):(enabled?'#ffb454':'#a78050');
+        ctx.beginPath();ctx.moveTo(8,0);ctx.lineTo(-6,5);ctx.lineTo(-3,0);ctx.lineTo(-6,-5);ctx.closePath();
+        ctx.fill();ctx.lineWidth=1;ctx.strokeStyle='#07121a';ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
   $('run').onclick = () => perform(async () => {
-    if (!preview || pending) return;
+    if (!preview || pending || !checkRoutes()) return;
     $('feedback').textContent = '正在编译并用原生引擎试跑…';
-    const job = await apiPost('/api/roadnet/neighborhood/compile', {preview_id: preview.preview_id}, 65000);
+    const job = await apiPost('/api/roadnet/neighborhood/compile', {preview_id: preview.preview_id,assignments:assignments()}, 65000);
     if (await command('load_job', {job_id: job.job_id})) {
       $('feedback').textContent = '街区已载入，点击运行观察车辆。';
       setDrawer('map', false);
@@ -402,6 +479,7 @@
 
   function showPreview(data) {
     preview = data;
+    showRoutes(data.boundaries);
     $('result').hidden = false;
     const junctions = data.junctions.filter(j => j.arms >= 3);
     const named = junctions.filter(j => j.named_crossing).length;
@@ -497,6 +575,7 @@
         ctx.fill();
       }
     }
+    drawBoundaries(ctx,at);
     if (selected) {
       ctx.beginPath();
       ctx.arc(...at(selected), 8, 0, 2 * Math.PI);

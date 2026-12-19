@@ -1,6 +1,7 @@
 """Compile explicit directed movements for the native sandbox."""
 
-from collections import defaultdict, deque
+from collections import defaultdict
+from boundary_routes import select_routes
 import math
 import xml.etree.ElementTree as ET
 
@@ -60,29 +61,12 @@ def compile_neighborhood(preview, output):
     if len(boundaries) > 50 or len(crosses) > 100 or len(edges) > 100:
         raise ValueError('选区超过引擎容量（50 个边界点、100 个路口或 100 条有向路段），请缩小选区。')
 
-    enabled = [move for move in preview['movements'] if move['enabled']]
-    adjacency, moves_at = defaultdict(list), defaultdict(list)
-    for move in enabled:
-        adjacency[move['source']].append(move['target'])
-        moves_at[move['node']].append(move)
+    moves_at = defaultdict(list)
+    for move in preview['movements']:
+        if move['enabled']:
+            moves_at[move['node']].append(move)
 
-    destinations = {}
-    for key, edge in edges.items():
-        if edge['source'] not in boundaries:
-            continue
-        distance = {key: 0}
-        queue = deque([key])
-        while queue:
-            current = queue.popleft()
-            for nxt in adjacency[current]:
-                if nxt not in distance and distance[current] < 47:
-                    distance[nxt] = distance[current] + 1
-                    queue.append(nxt)
-        exits = [target for target in distance if edges[target]['target'] in boundaries]
-        if exits:
-            destinations[key] = max(exits, key=lambda target: (distance[target], target))
-    if not destinations:
-        raise ValueError('选区内没有可从入口抵达出口的合法路径。')
+    destinations, rates = select_routes(preview)
 
     road, od = ET.Element('Data'), ET.Element('Data')
     for key, index in boundaries.items():
@@ -131,7 +115,7 @@ def compile_neighborhood(preview, output):
                 Object_ID=junction_ids[node] if node in crosses else boundaries[node])
         row(link, 'Detector_Location', One=-1, Two=-1, Three=-1)
         row(link, 'Time_Distribution', Type=1, P1=30, P2=1)
-        row(od, 'flow', roadID=index, policy=0, demand=6 if key in destinations else 0, extra=0)
+        row(od, 'flow', roadID=index, policy=0, demand=rates.get(key,0), extra=0)
 
     matrix = ET.SubElement(od, 'OD')
     for key, index in edge_ids.items():

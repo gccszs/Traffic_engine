@@ -25,6 +25,7 @@ from coach_observation import CoachObservation
 from berlin_junction import LEFT_WEIGHT, REVIEW_ITEMS, compile_berlin, describe as describe_berlin
 from engine_client import EngineClient, EngineError
 from decision_provider import JevProvider
+from boundary_routes import boundary_options, fetch_boundary_extract
 from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
@@ -578,10 +579,14 @@ class Sandbox:
                 try:
                     elements = fetch_ways(bounds, topology=True)
                 except OSError:
-                    if bounds != DUBOCE_BOUNDS or not DUBOCE_EXTRACT.is_file():
-                        raise
-                    elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
-                    source = 'OpenStreetMap（离线样例）'
+                    try:
+                        elements = fetch_boundary_extract(bounds)
+                        source = 'OpenStreetMap（在线边界数据）'
+                    except (OSError,ValueError):
+                        if bounds != DUBOCE_BOUNDS or not DUBOCE_EXTRACT.is_file():
+                            raise
+                        elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
+                        source = 'OpenStreetMap（离线样例）'
         preview = neighborhood(elements, bounds, source=source, allow_left=allow_left)
         return self.save_neighborhood_preview(bounds, elements, source, preview)
 
@@ -592,11 +597,11 @@ class Sandbox:
             self.neighborhood_previews[preview_id] = bounds, elements, source, preview
             if len(self.neighborhood_previews) > 4:
                 del self.neighborhood_previews[next(iter(self.neighborhood_previews))]
-        return dict(preview, preview_id=preview_id)
+        return dict(preview, preview_id=preview_id, boundaries=boundary_options(preview))
 
     def compile_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) != {'preview_id'}
-                or not isinstance(request['preview_id'], str)):
+        if (not isinstance(request, dict) or set(request) - {'preview_id','assignments'}
+                or not isinstance(request.get('preview_id'), str)):
             raise ValueError('需要有效的预览编号。')
         with self.changed:
             entry = self.neighborhood_previews.get(request['preview_id'])
@@ -609,7 +614,12 @@ class Sandbox:
                 if state['step'] != 60 or not state['generated_vehicles']:
                     raise EngineError('原生引擎未能在街区场景中生成车辆。')
 
-        return self.map_jobs.submit_neighborhood(entry[3], prove_native)
+        preview = entry[3]
+        if 'assignments' in request:
+            if not isinstance(request['assignments'], list):
+                raise ValueError('出入口配置格式无效。')
+            preview = dict(preview, boundary_assignments=request['assignments'])
+        return self.map_jobs.submit_neighborhood(preview, prove_native)
 
     def inspect_roadnet(self, request):
         if not isinstance(request, dict) or set(request) not in ({'text'}, {'data_base64'}):
@@ -965,6 +975,8 @@ class Sandbox:
                     proposed[cross] = validate_phase_plan(plan, set(draft_phases[cross]['configurable_phases']), 5)
             if compiled.get('profile') == 'osm-neighborhood-v1':
                 geometry['directed_import'] = True
+                geometry['boundary_routes'] = {compiled['edge_ids'][origin]:compiled['edge_ids'][dest]
+                                               for origin,dest in compiled['destinations'].items()}
                 layers = {compiled['edge_ids'][edge['id']]: road['layer']
                           for road in compiled['provenance']['roads'] for edge in road['edges']}
                 for link in geometry['links']:
