@@ -1,13 +1,51 @@
 """Compile explicit directed movements for the native sandbox."""
 
-from collections import defaultdict
-from boundary_routes import select_routes
+from collections import defaultdict, deque
+from boundary_routes import boundary_options, select_routes
 import math
 import xml.etree.ElementTree as ET
 
 from roadnet import RUNTIME, child, row, write_compiled
 
 TURNS = {'left': 'L', 'through': 'S', 'right': 'R'}
+LANE_WIDTH_M = 3.5
+
+
+def connected_center(roads, center, issues):
+    """Keep one drivable component, weighting street length near the crop center."""
+    incident = defaultdict(list)
+    for index, road in enumerate(roads):
+        if road['edges']:
+            for node in road['endpoints']:
+                incident[node].append(index)
+    # Score physical segments once, regardless of direction and lane count.
+    radius = max(1, min(center))
+    visited, best = set(), set()
+    best_score = 0
+    for index, road in enumerate(roads):
+        if not road['edges'] or index in visited:
+            continue
+        component = {index}
+        queue = deque([index])
+        score = 0
+        while queue:
+            current = roads[queue.popleft()]
+            for a, b in zip(current['points'], current['points'][1:]):
+                midpoint = ((a[0]+b[0])/2, (a[1]+b[1])/2)
+                score += math.dist(a, b) / (1 + (math.dist(midpoint, center) / radius)**2)
+            for node in current['endpoints']:
+                for other in incident.pop(node, ()):
+                    if other not in component:
+                        component.add(other)
+                        queue.append(other)
+        visited.update(component)
+        if score > best_score:
+            best, best_score = component, score
+    for index in sorted(visited - best):
+        road = roads[index]
+        issues.append(dict(kind='road', id=str(road['way_id']), point=road['points'][0],
+                           reason='此路段与选区中心路网断开，已排除。'))
+    return [roads[index] for index in sorted(best)]
 
 
 def trim(points, start, end):
@@ -24,6 +62,7 @@ def trim(points, start, end):
 
 
 def prepare_gates(preview):
+    preview['lane_width'] = LANE_WIDTH_M
     crosses = {junction['id']: junction for junction in preview['junctions']}
     widest = defaultdict(int)
     edges = [edge for road in preview['roads'] for edge in road['edges']]
@@ -34,9 +73,9 @@ def prepare_gates(preview):
         line = edge['points']
         length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
         nodes = edge['source'], edge['target']
-        desired = [10 * widest[node] + 5 if node in crosses else 0 for node in nodes]
-        # Reserve ten metres for the directed link even between close junctions.
-        ratio = min(1, (length - 10) / sum(desired)) if any(desired) else 1
+        desired = [LANE_WIDTH_M * (widest[node] + .5) if node in crosses else 0 for node in nodes]
+        # Keep short connectors intact. A negative trim would extrapolate past both junctions.
+        ratio = max(0, min(1, (length - 10) / sum(desired))) if any(desired) else 1
         edge['gates'] = trim(line, *(distance * ratio for distance in desired))
         edge['short_gates'] = [node for node, distance in zip(nodes, desired) if distance and ratio < 1]
         for node in edge['short_gates']:
@@ -66,7 +105,10 @@ def compile_neighborhood(preview, output):
         if move['enabled']:
             moves_at[move['node']].append(move)
 
-    destinations, rates = select_routes(preview)
+    options = boundary_options(preview)
+    destinations, rates = select_routes(preview, options=options)
+    trial_internal = options['internal']
+    trial_exits = set(destinations.values())
 
     road, od = ET.Element('Data'), ET.Element('Data')
     for key, index in boundaries.items():
@@ -95,7 +137,7 @@ def compile_neighborhood(preview, output):
         line = edge['points']
         length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
         if len(line) > 300 or length > 4000:
-            raise ValueError(f'道路 {edge["way_id"]} 的线形超出引擎长度或点数上限。')
+            raise ValueError(f'道路 {key} 的线形超出引擎长度或点数上限。')
         fitted = edge['gates']
         for i, node in enumerate((start, end)):
             if node not in crosses:
@@ -108,8 +150,10 @@ def compile_neighborhood(preview, output):
                 repair['skipped'].append(issue)
         row(road, 'Baseline', Path_ID=index, Point_Count=len(fitted), Points=','.join(f'{x} {y}' for x, y in fitted))
         link = row(road, 'Link', Object_ID=index, Object_Label=key, Road_ID=index, Path_ID=index,
-                   Lane_Number=edge['lanes'], Explicit_Layout=1, Guidance_or_Not=0, Is_Origin=int(key in destinations),
-                   Is_Dest=int(end in boundaries), Is_Curve=int(len(fitted) > 2), Limited_Speed=edge['speed_mps'])
+                   Lane_Number=edge['lanes'], Lane_Width=LANE_WIDTH_M, Explicit_Layout=1,
+                   Guidance_or_Not=0, Is_Origin=int(key in destinations),
+                   Is_Dest=int(end in boundaries or key in trial_exits), Is_Curve=int(len(fitted) > 2),
+                   Limited_Speed=edge['speed_mps'])
         for name, node in [('Link_Start', start), ('Link_End', end)]:
             row(link, name, Object_Type='C' if node in crosses else 'M',
                 Object_ID=junction_ids[node] if node in crosses else boundaries[node])
@@ -127,5 +171,6 @@ def compile_neighborhood(preview, output):
     manifest = {'profile': 'osm-neighborhood-v1', 'runtime_requirements': RUNTIME,
                 'junction_ids': junction_ids, 'edge_ids': edge_ids,
                 'junction_repair': repair, 'destinations': destinations,
+                'trial_internal_od': bool(trial_internal),
                 'provenance': preview}
     return write_compiled(output, road, od, manifest)

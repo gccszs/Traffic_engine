@@ -463,11 +463,11 @@ Cpoint* CLane::Set_Curve_Lane_Element_Cell(Cpoint* End_Point, Cpoint Start_Point
 
 }
 
-void CLane::Set_Directed_Value(const Struct_BaseLine& baseline, int lane)
+void CLane::Set_Directed_Value(const Struct_BaseLine& baseline, int lane, double width)
 {
 	const int count = baseline.m_anchorCount;
 	const auto* anchors = baseline.m_anchors;
-	const double offset = (lane + .5) * LANE_WIDTH;
+	const double offset = (lane + .5) * width;
 	auto normal = [&](int a, int b) {
 		const double dx = anchors[2*b] - anchors[2*a], dy = anchors[2*b+1] - anchors[2*a+1];
 		const double length = std::hypot(dx, dy);

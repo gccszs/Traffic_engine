@@ -2,11 +2,12 @@
 from collections import defaultdict, deque
 from urllib.request import Request, urlopen
 
-from osm_neighborhood import read_extract
 
 
 def fetch_boundary_extract(bounds):
     """Single small, user-selected edit area if Overpass is unavailable."""
+    from osm_neighborhood import read_extract
+
     west,south,east,north = bounds
     if (east-west)*(north-south)>0.0004:
         raise OSError('在线服务繁忙，请缩小选区后重试。')
@@ -29,14 +30,8 @@ def boundary_options(preview):
     for move in preview['movements']:
         if move['enabled']:
             adjacency[move['source']].append(move['target'])
-    entries, exits = [], []
-    for index,(key,edge) in enumerate(edges.items()):
-        info = {'id':key,'link_id':index,'name':names[key]}
-        if edge['target'] not in crosses:
-            exits.append(info)
-        if edge['source'] in crosses:
-            continue
-        distance = {key:0}
+    def reachable(key):
+        distance = {key: 0}
         queue = deque([key])
         while queue:
             current = queue.popleft()
@@ -44,16 +39,40 @@ def boundary_options(preview):
                 continue
             for nxt in adjacency[current]:
                 if nxt not in distance:
-                    distance[nxt] = distance[current]+1
+                    distance[nxt] = distance[current] + 1
                     queue.append(nxt)
+        return distance
+
+    info = {key: {'id':key, 'link_id':index, 'name':names[key]} for index,key in enumerate(edges)}
+    exits = [info[key] for key,e in edges.items() if e['target'] not in crosses]
+    entries = []
+    for key,edge in edges.items():
+        if edge['source'] in crosses:
+            continue
+        distance = reachable(key)
         targets = [target for target in distance if edges[target]['target'] not in crosses]
-        targets.sort(key=lambda target:(distance[target],target), reverse=True)
-        entries.append({**info,'reachable':targets})
-    return {'entries':entries,'exits':exits}
+        # Prefer crossing the crop over returning to the original boundary.
+        targets.sort(key=lambda t:(edges[t]['target'] != edge['source'], distance[t], t), reverse=True)
+        entries.append({**info[key], 'reachable':targets})
+
+    # Cropping off stubs may leave a closed component. Expose the same
+    # inferred pair to the editor and compiler before applying user choices.
+    if (edges and (preview.get('center_only') or not (entries or exits))
+            and not any(entry['reachable'] for entry in entries)):
+        paths = {key:reachable(key) for key in edges}
+        origin = max(paths, key=lambda key:(max(paths[key].values()), key))
+        distance = paths[origin]
+        targets = sorted(distance, key=lambda t:(distance[t], t), reverse=True)
+        if len(targets) > 1:
+            targets.remove(origin)
+        return {'entries':[{**info[origin], 'reachable':targets}],
+                'exits':[info[t] for t in targets], 'internal':True}
+    return {'entries':entries, 'exits':exits, 'internal':False}
 
 
-def select_routes(preview):
-    options = boundary_options(preview)
+def select_routes(preview, *, options=None):
+    if options is None:
+        options = boundary_options(preview)
     allowed = {e['id']:e['reachable'] for e in options['entries']}
     selected = preview.get('boundary_assignments')
     if selected is None:

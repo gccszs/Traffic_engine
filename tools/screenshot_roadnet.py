@@ -1,4 +1,4 @@
-"""Conservative local road candidates from paired, continuous screenshot edges."""
+"""Rendered map import with automatic centerline tracing and manual edge review."""
 
 from collections import defaultdict
 from copy import deepcopy
@@ -6,26 +6,30 @@ from io import BytesIO
 from itertools import combinations
 import math
 
+from neighborhood_compile import connected_center
+
 MAX_SCREENSHOT_BYTES = 12 * 1024 * 1024
 
 
-def extract_lines(image):
+def extract_lines(image, *, include_border=False):
     from PIL import ImageFilter
 
-    gray = image.convert('L').filter(ImageFilter.GaussianBlur(.8))
+    gray = image.convert('L').filter(ImageFilter.GaussianBlur(1.4 if include_border else .8))
     pixels = gray.load()
     w, h = gray.size
     bins = defaultdict(list)
-    # Vote for a line using the observed normal at each contrast edge.
+    # Diagonal raster edges have staircase steps, so the local normal can drift
+    # even when the overall road is straight. Let nearby angles vote in crops.
     vectors = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in range(180)]
+    offsets = range(-16, 17) if include_border else (-2, 0, 2)
     for y in range(2, h-2, 2):
         for x in range(2, w-2, 2):
             dx = pixels[x+2, y] - pixels[x-2, y]
             dy = pixels[x, y+2] - pixels[x, y-2]
-            if dx*dx + dy*dy < 28**2:
+            if dx*dx + dy*dy < (14 if include_border else 28)**2:
                 continue
             angle = round(math.degrees(math.atan2(dy, dx))) % 180
-            for offset in (-2, 0, 2):
+            for offset in offsets:
                 key = (angle + offset) % 180
                 nx, ny = vectors[key]
                 bins[key, round((x*nx + y*ny)/3)].append(-x*ny + y*nx)
@@ -37,7 +41,7 @@ def extract_lines(image):
         stations.sort()
         runs = [[stations[0]]]
         for at in stations[1:]:
-            if at - runs[-1][-1] > 24:
+            if at - runs[-1][-1] > (32 if include_border else 24):
                 runs.append([at])
             else:
                 runs[-1].append(at)
@@ -57,7 +61,7 @@ def extract_lines(image):
         offset = (rho + other_rho) / 2
         nx, ny = vectors[angle]
         points = [(round(offset*nx - at*ny), h-1-round(offset*ny + at*nx)) for at in (low, high)]
-        if all(2 <= x < w-2 and 2 <= y < h-2 for x, y in points):
+        if include_border or all(2 <= x < w-2 and 2 <= y < h-2 for x, y in points):
             candidates.append((high-low, angle, offset, low, high, points))
     picked = []
     for candidate in sorted(candidates, key=lambda entry: -entry[0]):
@@ -94,6 +98,55 @@ def crossing(first, second):
     if -.05 <= t <= 1.05 and -.05 <= k <= 1.05:
         return round(a[0]+t*x), round(a[1]+t*y)
     return None
+
+
+def planar_network(paths, width, height, issues, center_only):
+    """Build directed edges only at shared endpoints of traced polylines."""
+    intersections, roads = {}, []
+    for index, points in enumerate(paths, 1):
+        source, target = [intersections.setdefault(p, f'img-node-{len(intersections)}')
+                          for p in (points[0], points[-1])]
+        edges = [dict(id=f'img-{index}-{suffix}', source=u, target=v, sign=sign, lanes=1, points=line,
+                      lane_source='试跑默认值', speed_mps=10, speed_source='试跑默认值')
+                 for suffix, u, v, sign, line in (('f', source, target, 1, points),
+                                                   ('b', target, source, -1, points[::-1]))]
+        roads.append(dict(way_id=index, name=f'截图路段 {index}', points=points, endpoints=[source, target],
+                          layer='0', layer_source='平面截图假设', direction_source='试跑默认双向',
+                          road_source='图像推断', edges=edges))
+
+    if center_only:
+        roads = connected_center(roads, (width/2, height/2), issues)
+    at_nodes = defaultdict(list)
+    for road in roads:
+        for edge in road['edges']:
+            at_nodes[edge['source']].append(edge)
+    junctions, movements = [], []
+    for point, node in intersections.items():
+        outgoing = at_nodes[node]
+        if len(outgoing) < 2:
+            continue
+        junctions.append(dict(id=node, point=point, arms=len(outgoing),
+                              signal=dict(tagged=False, source='试跑默认值', policy='单车依次通过')))
+        for reverse in outgoing:
+            x, y = (point[0]-reverse['points'][1][0], point[1]-reverse['points'][1][1])
+            options = {}
+            for edge in outgoing:
+                if reverse is edge:
+                    continue
+                u, v = edge['points'][1][0]-point[0], edge['points'][1][1]-point[1]
+                angle = math.degrees(math.atan2(x*v-y*u, x*u+y*v))
+                if abs(angle) > 150:
+                    continue
+                turn = 'through' if abs(angle) <= 35 else 'left' if angle > 0 else 'right'
+                error = abs(abs(angle) - (0 if turn == 'through' else 90))
+                if turn not in options or error < options[turn][0]:
+                    options[turn] = error, edge['id']
+            road_id, sign = reverse['id'].rsplit('-', 1)
+            source = road_id + ('-f' if sign == 'b' else '-b')
+            for turn, (_, target) in options.items():
+                movements.append(dict(node=node, source=source, target=target, turn=turn, lanes=[0],
+                                      provenance='平面截图试跑假设', enabled=True, reason=None))
+    return roads, junctions, movements, issues
 
 
 def review_screenshot(base, reviews, connections):
@@ -196,24 +249,63 @@ def review_screenshot(base, reviews, connections):
     return preview
 
 
-def screenshot_preview(data):
+def screenshot_preview(data, *, crop=None, auto_connect=None, center_only=True):
+    if auto_connect is None:
+        auto_connect = crop is not None
     if not 0 < len(data) <= MAX_SCREENSHOT_BYTES:
         raise ValueError('截图须小于或等于 12 MiB。')
     try:
-        from PIL import Image, UnidentifiedImageError
+        from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError as error:
         raise ValueError('截图导入需要安装 Python 包 Pillow。') from error
     try:
         with Image.open(BytesIO(data), formats=('PNG', 'JPEG', 'WEBP')) as image:
             if image.width * image.height > 16_000_000:
                 raise ValueError('截图像素数超过 1600 万，请先缩小图片。')
-            image.thumbnail((720, 720))
-            lines = extract_lines(image)
+            image = ImageOps.exif_transpose(image)
+            if crop is not None:
+                if len(crop) != 4 or any(type(coordinate) is not int for coordinate in crop):
+                    raise ValueError('截图选区的坐标无效。')
+                left, top, right, bottom = crop
+                if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height
+                        and right-left >= 40 and bottom-top >= 40):
+                    raise ValueError('截图选区须在图片内，宽和高至少 40 像素。')
+                image = image.crop(crop)
+            size = 1440 if auto_connect else 720
+            image.thumbnail((size, size))
+            if auto_connect:
+                try:
+                    from map_centerlines import extract_centerlines
+                except ImportError as error:
+                    raise ValueError('自动识别需要安装 scikit-image，请运行 python -m pip install scikit-image。') from error
+                paths, clipped, reviews = extract_centerlines(image, center_only=center_only)
+            else:
+                lines = extract_lines(image, include_border=crop is not None)
             width, height = image.size
     except (Image.DecompressionBombError, UnidentifiedImageError, OSError) as error:
         raise ValueError('无法读取 PNG、JPEG 或 WebP 截图。') from error
 
+    if auto_connect:
+        issues = [dict(kind='road', id=f'截图线 {i}', point=point, reason='裁剪边缘截断了路段，已丢弃。')
+                  for i, point in enumerate(clipped, 1)]
+        issues.extend(dict(kind='layer', id='疑似跨层道路', point=point,
+                           reason='检测到独立描边的快速路，未自动与下方道路连通。请用 OSM 核对桥隧与匝道。')
+                      for point in reviews)
+        roads, junctions, movements, issues = planar_network(paths, width, height, issues, center_only)
+        if not roads:
+            issues.append(dict(kind='road', id='截图', point=None,
+                               reason='选区内未识别到完整路段。请扩大选区，让路口或完整端点留在框内。'))
+        return dict(source='本地截图（平面路网推断）', bounds=None, attribution=None, roads=roads,
+                    junctions=junctions, movements=movements, issues=issues, image_size=[width, height],
+                    center_only=center_only, automatic=True)
+
     roads, issues = [], []
+    if crop is not None:
+        complete = [points for points in lines
+                    if all(10 < x < width-11 and 10 < y < height-11 for x, y in points)]
+        if len(complete) < len(lines):
+            issues.append(dict(kind='road', id='截图', point=None, reason='裁剪边缘截断了路段，已丢弃。'))
+        lines = complete
     if not lines:
         issues.append(dict(kind='road', id='截图', point=None,
                            reason='没有找到成对且连续的道路边线，无法生成可试跑路段。'))
