@@ -617,6 +617,7 @@ class Sandbox:
                         elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
                         source = 'OpenStreetMap（离线样例）'
         preview = neighborhood(elements, bounds, source=source, allow_left=allow_left)
+        preview['allow_unmarked_left'] = allow_left
         return self.save_neighborhood_preview(bounds, elements, source, preview)
 
     def save_neighborhood_preview(self, bounds, elements, source, preview):
@@ -629,7 +630,7 @@ class Sandbox:
         return dict(preview, preview_id=preview_id, boundaries=boundary_options(preview))
 
     def compile_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) - {'preview_id','assignments'}
+        if (not isinstance(request, dict) or set(request) - {'preview_id','assignments','seed'}
                 or not isinstance(request.get('preview_id'), str)):
             raise ValueError('需要有效的预览编号。')
         with self.changed:
@@ -637,13 +638,17 @@ class Sandbox:
         if entry is None:
             raise ValueError('预览已过期，请重新选区。')
 
+        seed = request.get('seed', 723)
+        if type(seed) is not int or not 0 <= seed <= 0xffffffff:
+            raise ValueError('请填写有效的随机种子。')
+
         def prove_native(scenario):
-            with EngineClient(self.exe, scenario, seed=723) as engine:
+            with EngineClient(self.exe, scenario, seed=seed) as engine:
                 state = engine.step(60)
                 if state['step'] != 60 or not state['generated_vehicles']:
                     raise EngineError('原生引擎未能在街区场景中生成车辆。')
 
-        preview = entry[3]
+        preview = dict(entry[3], probe_seed=seed)
         if 'assignments' in request:
             if not isinstance(request['assignments'], list):
                 raise ValueError('出入口配置格式无效。')
@@ -773,6 +778,7 @@ class Sandbox:
         fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
                   "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "lane_model": {"model","run_id"}, "policy": {"policy"},
                   "load_job": {"job_id"},
+                  "run_neighborhood": {"job_id", "session_id", "expected_revision", "seed"},
                   "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
                   "berlin_left_policy": {"allow_unmarked_left"},
@@ -833,17 +839,36 @@ class Sandbox:
                 self._refresh()
             self.berlin_trial = {**self.berlin_trial, 'allow_unmarked_left': allow}
             return {**receipt, 'affected_approaches': len(unknown), 'allow_unmarked_left': allow}
-        if action in ('load', 'load_job'):
-            if action == 'load_job':
+        if action in ('load', 'load_job', 'run_neighborhood'):
+            quick = action == 'run_neighborhood'
+            if quick:
+                # The preview and native probe run outside this lock. A stale
+                # completion must never replace a newer or running scene.
+                if (self.mode not in ('paused', 'stopped') or request['session_id'] != self.session_id
+                        or type(request['expected_revision']) is not int
+                        or request['expected_revision'] != self.revision):
+                    raise ValueError('沙盘状态已变化。请先暂停当前仿真，再从选区试跑。')
+                if type(request['seed']) is not int or not 0 <= request['seed'] <= 0xffffffff:
+                    raise ValueError('请输入 0 到 4294967295 之间的整数种子。')
+            if action != 'load':
                 job_id = request['job_id']
                 if not isinstance(job_id, str):
                     raise ValueError('Invalid map job ID')
                 name = 'job-' + job_id
                 scenario = self.map_jobs.artifact(job_id, 'road.xml').parent
+                if quick:
+                    manifest = scenario / 'manifest.json'
+                    compiled = json.loads(manifest.read_text(encoding='utf-8')) if manifest.is_file() else {}
+                    source = compiled.get('provenance', {})
+                    if (compiled.get('profile') != 'osm-neighborhood-v1' or 'allow_unmarked_left' not in source
+                            or source.get('probe_seed') != request['seed']):
+                        raise ValueError('请使用相同种子重新验证街区选区。')
             else:
                 name = request['scenario']
                 scenario = resolve_preset(name, self.data_dir / 'scenarios' / name) if isinstance(name, str) and name in ('corridor','ramp','mixed') else resolve_preset(name, None)
             self._load(name, scenario, request.get('seed'), startup_plans=request.get('phase_plans'))
+            if quick:
+                self.mode = 'running'
         elif action == "stop":
             self._stop()
         elif action == "rate":
@@ -1005,6 +1030,14 @@ class Sandbox:
                     proposed[cross] = validate_phase_plan(plan, set(draft_phases[cross]['configurable_phases']), 5)
             if compiled.get('profile') == 'osm-neighborhood-v1':
                 geometry['directed_import'] = True
+                provenance = compiled['provenance']
+                if 'allow_unmarked_left' in provenance:
+                    geometry['district'] = {
+                        'source':provenance['source'], 'attribution':provenance.get('attribution'),
+                        'named':sum(1 for j in provenance['junctions'] if j['arms'] >= 3 and j.get('named_crossing')),
+                        'entries':len(boundary_options(provenance)['entries']),
+                        'allow_left':provenance['allow_unmarked_left'],
+                    }
                 geometry['boundary_routes'] = {compiled['edge_ids'][origin]:compiled['edge_ids'][dest]
                                                for origin,dest in compiled['destinations'].items()}
                 layers = {compiled['edge_ids'][edge['id']]: road['layer']

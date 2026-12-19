@@ -783,6 +783,32 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(state['generated_vehicles'],0)
         self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
 
+    def test_quick_neighborhood_verifies_and_starts_once(self):
+        from osm_neighborhood import read_extract
+        fixture = ROOT / 'tests/roadnet/duboce.osm.json'
+        raw = read_extract(fixture.read_bytes(), fixture.name)
+        active = self.command('load', scenario='ramp', seed=123)
+        with patch('sandbox_server.fetch_ways', return_value=raw):
+            preview = self.server.sandbox.preview_neighborhood({'selection':'-122.4238,37.7675,-122.421,37.7704'})
+        payload = {'preview_id':preview['preview_id'], 'seed':934}
+        with self.assertRaises(ValueError):
+            self.server.sandbox.compile_neighborhood(dict(payload, assignments=[]))
+        self.assertEqual(json.loads(self.read('/api/state'))['run_id'], active['run_id'])
+        job = self.server.sandbox.compile_neighborhood(payload)
+        guard = dict(job_id=job['job_id'], session_id=active['session_id'],
+                     expected_revision=active['revision'], seed=934)
+        for bad in ({'session_id':'expired'}, {'expected_revision':active['revision']-1}, {'seed':-1}, {'seed':935}):
+            self.command('run_neighborhood', status=400, **{**guard, **bad})
+        self.assertEqual(json.loads(self.read('/api/state'))['run_id'], active['run_id'])
+        started = self.command('run_neighborhood', **guard)
+        self.assertEqual((started['mode'], started['state']['step'], started['state']['seed']), ('running',0,934))
+        self.assertTrue(started['geometry']['boundary_routes'])
+        self.assertEqual(started['geometry']['district']['named'], 7)
+        self.command('run_neighborhood', status=400, **{**guard, 'expected_revision':started['revision']})
+        paused = self.command('pause')
+        self.assertEqual(paused['run_id'],started['run_id'])
+        self.assertGreater(self.command('step',count=60)['state']['generated_vehicles'], 0)
+
     def test_lane_model_changes_trajectory_without_reset(self):
         traces = []
         for model in ('A','M'):

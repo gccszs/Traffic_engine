@@ -7,7 +7,7 @@ const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运�
 const stageLabels = {legacy: '固定配时', fixed: '入口轮换', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换跟驰模型', lane_model:'切换换道模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run_neighborhood:'选区试跑', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换跟驰模型', lane_model:'切换换道模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -209,14 +209,14 @@ async function command(action, data = {}) {
   if (pending) return;
   pending = true;
   feedback('');
-  if (['run', 'stop', 'load', 'load_job', 'run_berlin', 'load_coach_trial'].includes(action)) element('map-edit-status').textContent = '';
+  if (['run', 'stop', 'load', 'load_job', 'run_neighborhood', 'run_berlin', 'load_coach_trial'].includes(action)) element('map-edit-status').textContent = '';
   renderControls();
   try {
     const result = await readResponse(await fetch('/api/command', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, ...data}), signal: AbortSignal.timeout(30000),
     }));
-    if (['load', 'load_job', 'run_berlin', 'load_coach_trial', 'stop'].includes(action)) inspectObject(undefined);
+    if (['load', 'load_job', 'run_neighborhood', 'run_berlin', 'load_coach_trial', 'stop'].includes(action)) inspectObject(undefined);
     online = true;
     acceptFrame(result);
     return true;
@@ -1526,6 +1526,9 @@ function setupDrawers() {
   };
   if (!replayFrames) {
     element('map-import-slot').append(element('import-panel'));
+    const list = element('map-import-slot').parentElement;
+    element('map-area-link').onclick = () => { list.scrollTop = 0; };
+    element('map-export-link').onclick = () => { list.scrollTop = list.scrollHeight; };
     const showHash = () => {
       if (['#import-panel','#berlin-import'].includes(location.hash)) {
         setDrawer('map',true);
@@ -1567,7 +1570,7 @@ function renderEvents() {
   const expanded = toggle.getAttribute('aria-expanded') === 'true';
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
-  const keys = new Set(['load','load_job','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
+  const keys = new Set(['load','load_job','run_neighborhood','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
     'model','lane_model','demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
@@ -1638,12 +1641,14 @@ function render() {
     repairReportKey = reportKey;
     element('junction-repair-summary').textContent = [
       repaired ? `已自动整理 ${repaired} 个路口的车道端点和停止线（仿真推断）` : '',
-      skipped ? `${skipped} 个路口未调整` : '',
+      skipped ? (frame.geometry.directed_import ? `${skipped} 处道路端点长度受限` : `${skipped} 个路口未调整`) : '',
     ].filter(Boolean).join(' · ');
     const labels = {unsupported_topology:'不是受支持的四臂路口', unsupported_geometry:'曲线、共享基线或几何不明确',
       insufficient_approach_length:'车道长度不足'};
     const items = [...repairedIds.map(id => `路口 ${id}：已根据相邻行车道宽度推算停止线位置`),
-      ...(report?.skipped ?? []).map(item => `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
+      ...(report?.skipped ?? []).map(item => frame.geometry.directed_import
+        ? `路口 ${item.junction_id} · 路段 R${item.path_id} · ${labels[item.reason] ?? '请核查端点'}`
+        : `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
     element('junction-repair-list').replaceChildren(...items.map(text => {
       const li = document.createElement('li');
       li.textContent = text;
@@ -1669,8 +1674,19 @@ function render() {
   element('delay').textContent = state ? metrics.stopped_vehicle_steps : '—';
   element('conservation').textContent = state ? metrics.conservation_gap ?? '—' : '—';
   element('map-count').textContent = state && frame.geometry
-    ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个路口` : '';
+    ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个${frame.geometry.directed_import?'仿真节点':'路口'}` : '';
   element('map-message').hidden = Boolean(state);
+  const district = state && frame.geometry?.district;
+  element('district-live').hidden = !district;
+  if (district) {
+    const origins = state.editable_origins.filter(o=>o.vehicles_per_minute>0);
+    const flow = origins.reduce((sum,o)=>sum+o.vehicles_per_minute,0);
+    element('district-live').textContent = [
+      district.source, district.named+' 个具名交会点', '启用 '+origins.length+'/'+district.entries+' 个入口',
+      flow+' 辆/分', '种子 '+state.seed, '流量与配时为试跑设置',
+      '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用'),district.attribution
+    ].filter(Boolean).join(' · ');
+  }
   element('fleet-note').hidden = !frame.coach_trial && !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
   element('fleet-note').textContent = frame.coach_trial ?
     '实体车型对照 · 车头坐标来自引擎 · 黄框为合流等待 · 青色尾标表示车尾仍占合流口' :

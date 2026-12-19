@@ -73,9 +73,15 @@
     <p id="feedback" role="alert" hidden></p>
     <div class="workspace">
       <aside id="map-drawer" class="panel work-drawer" aria-labelledby="map-drawer-title" hidden>
-        <div class="drawer-head"><h2 id="map-drawer-title">地图与导出</h2><button id="map-drawer-close" type="button">收起</button></div>
+        <div class="drawer-head">
+          <h2 id="map-drawer-title">地图</h2>
+          <button id="map-area-link" type="button" aria-controls="map-import-slot">框选</button>
+          <button id="map-export-link" type="button" aria-controls="drawer-export">导出</button>
+          <button id="map-drawer-close" type="button">收起</button>
+        </div>
         <div class="drawer-content">
-          <section class="drawer-export" aria-labelledby="drawer-export-title">
+          <div id="map-import-slot"></div>
+          <section id="drawer-export" class="drawer-export" aria-labelledby="drawer-export-title">
             <h3 id="drawer-export-title">导出本次仿真</h3>
             <p class="muted">HTML 导出保留最近片段。完整回放请在顶部「本地回放库」导出 JSONL。对象轨迹与路网统计见跟踪面板。</p>
             <div class="drawer-actions">
@@ -100,7 +106,6 @@
             </details>
           </section>
           <a class="button-link" href="#experiment-panel">实验方案</a>
-          <div id="map-import-slot"></div>
         </div>
       </aside>
       <div class="workspace-monitor">
@@ -143,6 +148,7 @@
           </div>
         </div></div>
         <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span> <a id="berlin-edit-link" href="#berlin-import">查看或修改试跑规则</a></p>
+        <p id="district-live" class="fleet-note" hidden></p>
         <p id="fleet-note" class="fleet-note" hidden>混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格</p>
         <details id="junction-repair-note" class="junction-repair-note" hidden>
           <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
@@ -327,14 +333,17 @@
 
         <section class="district-import" aria-labelledby="district-title">
           <div class="district-heading">
-            <h3 id="district-title">街区导入</h3>
+            <h3 id="district-title">框选街区</h3>
             <button id="district-duboce" type="button">旧金山 Duboce / Valencia</button>
           </div>
+          <details class="district-files">
+          <summary>本地地图与截图</summary>
           <div class="district-sources">
             <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf"></label>
             <label>对应的 OSC 更新（可选）<input id="district-change" type="file" accept=".osc"></label>
             <label>道路截图 <input id="district-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
           </div>
+          </details>
           <div id="district-map" class="district-map" tabindex="0" aria-label="地图框选，方向键平移，加减键缩放">
             <div id="district-tiles" aria-hidden="true"></div>
             <canvas id="district-overview" aria-hidden="true"></canvas>
@@ -346,16 +355,22 @@
           </div>
           <p class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
           <form id="district-form" class="osm-form">
-            <label>选区坐标<input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标"></label>
-            <button id="district-preview" class="primary">拉取并预览街区</button>
+            <details class="district-position"><summary>精确输入选区坐标</summary>
+              <input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标" placeholder="西经度,南纬度,东经度,北纬度">
+            </details>
+            <div class="district-actions">
+              <button id="district-quick" type="button" class="primary">框选并试跑</button>
+              <button id="district-preview" type="submit">先预览与审核</button>
+            </div>
+            <label class="preview-confirm"><input id="district-left" type="checkbox">允许未标注左转（试跑默认禁用）</label>
+            <p class="muted" id="district-hint">自动匹配可达出口，默认每个入口 6 辆/分，种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
           <p id="district-feedback" role="status"></p>
           <div id="district-result" hidden>
             <div class="district-tools">
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
-              <label class="preview-confirm"><input id="district-left" type="checkbox">允许未标左转参与试跑</label>
-              <button id="district-run" class="primary" type="button">载入沙盘</button>
+              <button id="district-run" type="button">仅载入，暂不运行</button>
             </div>
             <p class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>

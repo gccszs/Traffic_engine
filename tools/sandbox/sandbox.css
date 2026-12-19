@@ -488,3 +488,35 @@ body.map-fullscreen > .masthead,
   .map-fullscreen .map-tools .legend, .map-fullscreen #map-title small { display:none; }
   .map-fullscreen #live-controls label:has(#rate) { display:none; }
 }
+
+.district-files summary { cursor:pointer; color:#9ed7fc; }
+.district-files[open] .district-sources { margin-top:10px; }
+#district-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+#district-form input[type=checkbox] { width:auto; }
+#district-form .preview-confirm { display:flex; align-items:center; gap:6px; }
+#district-form .district-actions { display:flex; flex-wrap:wrap; gap:8px; width:100%; }
+#district-form .district-actions button { flex:1 1 110px; padding-inline:6px; }
+#district-form .district-position { color:#9ed7fc; font-size:13px; min-width:0; }
+#district-form .district-position input { margin-top:6px; }
+#map-drawer .district-map { height:clamp(200px, 29vh, 315px); min-height:200px; }
+#map-drawer .district-files { margin-block:8px; }
+#map-drawer .drawer-head { flex-wrap:wrap; gap:4px; }
+#map-drawer .drawer-head h2 { margin-right:auto; }
+#map-drawer .drawer-head button { padding-inline:6px; }
+#district-live { line-height:1.6; overflow-wrap:anywhere; }
+#district-hint { margin:0; line-height:1.55; }
+#district-feedback:not(:empty) { color:#a7e5ff; border-left:2px solid #29a9eb; padding-left:9px; }
+
+#map-drawer #import-panel > .panel-head {
+  position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%);
+}
+#map-drawer #import-panel .experiment-body { padding-top:10px; }
+#map-drawer .district-heading { gap:6px; }
+#map-drawer .district-heading h3 { margin:0; font-size:16px; }
+#map-drawer .district-import .muted { line-height:1.5; margin-block:5px; }
+@container (max-width:244px) {
+  #map-drawer .district-map { height:210px; }
+  #map-drawer .district-heading button { width:100%; padding-inline:3px; }
+  #district-form .district-actions button { flex:1 1 80px; padding-inline:4px; font-size:13px; }
+  #district-quick:not(:only-child) { overflow-wrap:anywhere; }
+}

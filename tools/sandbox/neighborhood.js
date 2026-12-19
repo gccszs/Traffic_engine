@@ -133,12 +133,13 @@
 
   map.addEventListener('wheel', event => {
     event.preventDefault();
+    if (busy) return;
     const rect = map.getBoundingClientRect();
     shiftZoom(event.deltaY < 0 ? 1 : -1, [event.clientX - rect.left, event.clientY - rect.top]);
   }, {passive: false});
 
   map.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button, a')) return;
+    if (busy || event.button !== 0 || event.target.closest('button, a')) return;
     const px = event.clientX, py = event.clientY;
     const rect = viewportPosition();
     drag = {px, py, rect, origin: origin(), box: box.contains(event.target), corner: event.target.dataset.corner};
@@ -171,7 +172,7 @@
   }
 
   map.addEventListener('keydown', event => {
-    if (event.target !== map) return;
+    if (busy || event.target !== map) return;
     const shifts = {ArrowUp: [0, -60], ArrowDown: [0, 60], ArrowLeft: [-60, 0], ArrowRight: [60, 0]};
     if (event.key === '+' || event.key === '=' || event.key === '-') shiftZoom(event.key === '-' ? -1 : 1);
     else if (shifts[event.key]) {
@@ -185,6 +186,7 @@
   });
 
   $('bounds').addEventListener('input', clearPreview);
+  $('bounds').oninvalid = () => { $('bounds').closest('details').open = true; };
   $('plus').onclick = () => shiftZoom(1);
   $('minus').onclick = () => shiftZoom(-1);
 
@@ -208,6 +210,7 @@
 
   function clearPreview() {
     preview = selected = undefined;
+    $('quick').textContent = '框选并试跑';
     $('result').hidden = true;
   }
 
@@ -223,8 +226,10 @@
   async function perform(task) {
     if (busy) return;
     busy = true;
-    const controls = ['file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear'];
+    drag = undefined;
+    const controls = ['quick', 'bounds', 'plus', 'minus', 'file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear'];
     controls.forEach(id => { $(id).disabled = true; });
+    $('routes').inert = true;
     try {
       await task();
     } catch (error) {
@@ -232,8 +237,9 @@
     } finally {
       busy = false;
       controls.forEach(id => { $(id).disabled = false; });
+      $('routes').inert = false;
       if(preview)checkRoutes();else $('run').disabled=true;
-      $('preview').textContent=upload?'预览本地选区':'拉取并预览街区';
+      $('quick').textContent = preview ? '按当前配置试跑' : '框选并试跑';
       $('left').disabled = Boolean(screenshot);
     }
   }
@@ -276,23 +282,26 @@
 
   $('form').onsubmit = event => {
     event.preventDefault();
-    if (screenshot) return;
-    void perform(async () => {
-      clearPreview();
-      $('feedback').textContent = '正在分析选区道路…';
-      const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked};
-      if (upload) data.upload_id = upload.upload_id;
-      const result = await apiPost('/api/roadnet/neighborhood/preview', data, 90000);
-      const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
-      if (changed) fit(result.bounds);
-      showPreview(result);
-    });
+    if (!screenshot) void perform(previewSelection);
   };
+
+  async function previewSelection() {
+    clearPreview();
+    $('feedback').textContent = '正在分析选区道路…';
+    const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked};
+    if (upload) data.upload_id = upload.upload_id;
+    const result = await apiPost('/api/roadnet/neighborhood/preview', data, 90000);
+    const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
+    if (changed) fit(result.bounds);
+    showPreview(result);
+  }
 
   $('left').onchange = () => perform(async () => {
     if (!preview || screenshot) return;
+    const id = preview.preview_id;
+    clearPreview();
     showPreview(await apiPost('/api/roadnet/neighborhood/preview',
-      {preview_id: preview.preview_id, allow_left: $('left').checked}));
+      {preview_id: id, allow_left: $('left').checked}));
   });
 
   let routeRows=[];
@@ -371,16 +380,41 @@
     ctx.restore();
   }
 
-  $('run').onclick = () => perform(async () => {
-    if (!preview || pending || !checkRoutes()) return;
-    $('feedback').textContent = '正在编译并用原生引擎试跑…';
-    const job = await apiPost('/api/roadnet/neighborhood/compile', {preview_id: preview.preview_id,assignments:assignments()}, 65000);
-    if (await command('load_job', {job_id: job.job_id})) {
-      $('feedback').textContent = '街区已载入，点击运行观察车辆。';
-      setDrawer('map', false);
-      document.getElementById('live-controls').scrollIntoView({behavior: 'smooth'});
-    } else $('feedback').textContent = document.getElementById('feedback').textContent;
-  });
+  $('quick').onclick = () => {
+    if (!screenshot && $('form').reportValidity()) void perform(() => startDistrict(true));
+  };
+  $('run').onclick = () => perform(() => startDistrict(false));
+
+  async function startDistrict(quick) {
+    if (pending || !frame || replayFrames) throw new Error('请等待沙盘就绪后再试。');
+    if (quick && !['paused', 'stopped'].includes(frame.mode)) {
+      throw new Error('请先暂停当前仿真，再试跑新选区。');
+    }
+    const seed = document.getElementById('seed');
+    if (quick && !seed.checkValidity()) throw new Error('请检查顶部随机种子。');
+    const guard = {session_id:frame.session_id, expected_revision:frame.revision,
+      seed:seed.value === '' ? 723 : seed.valueAsNumber};
+    if (!preview && quick) await previewSelection();
+    if (!preview || !checkRoutes()) {
+      throw new Error('没有有效的入口流量。请扩大选区、检查转向或调整下方出入口。');
+    }
+    const routes = assignments();
+    const active = routes.filter(r => r.rate > 0).length;
+    const total = preview.boundaries.entries.length;
+    const summary = preview.source + ' · 启用 ' + active + '/' + total + ' 个入口 · ' +
+      routes.reduce((sum, r) => sum + r.rate, 0) + ' 辆/分';
+    $('feedback').textContent = summary + '。正在编译并由独立引擎检查 60 步…';
+    const job = await apiPost('/api/roadnet/neighborhood/compile',
+      {preview_id:preview.preview_id, assignments:routes, seed:quick ? guard.seed : 723}, 65000);
+    if (pending) throw new Error('沙盘有其他操作，请稍后重试。');
+    const ok = quick
+      ? await command('run_neighborhood', {job_id:job.job_id, ...guard})
+      : await command('load_job', {job_id:job.job_id});
+    if (!ok) throw new Error(document.getElementById('feedback').textContent || '载入失败，请重试。');
+    $('feedback').textContent = quick ? summary + ' · 已开始试跑。' : '街区已载入，点击运行观察车辆。';
+    setDrawer('map', false);
+    document.getElementById('live-controls').scrollIntoView({behavior:'smooth'});
+  }
 
   function renderScreenshotReview() {
     $('image-review').hidden = !screenshot || !preview.roads.length;
