@@ -675,6 +675,19 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
+    def test_road_comparison_samples_survive_poll_gaps(self):
+        frame=self.command('load',scenario='ramp',seed=123)
+        frame=self.command('step',count=28)
+        url=f"/api/road-means?run={frame['run_id']}&links=4,5&end=28"
+        rows=json.loads(self.read(url))['rows']
+        self.assertEqual([row['step'] for row in rows],list(range(29)))
+        self.assertEqual(rows[0]['means'],{})
+        for link in (4,5):
+            speeds=[v['speed_mps'] for v in frame['state']['vehicles'] if not v['in_cross'] and v['link_id']==link]
+            self.assertAlmostEqual(rows[-1]['means'][str(link)],sum(speeds)/len(speeds))
+        self.command('load',scenario='ramp')
+        self.assertEqual(self.request(url)[0],400)
+
     def test_connection_probe_is_ephemeral(self):
         config = dict(endpoint='https://example.test/v1/chat/completions', model='mock', api_key='dummy-probe-key')
         with patch('ai_lab._open_request',return_value=BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')):

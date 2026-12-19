@@ -1074,6 +1074,7 @@ function makeWatchRow(key, item) {
   trace.download='';
   check.type='checkbox';
   check.setAttribute('aria-label',`对比道路 ${item.title}`);
+  compare.className='compare-check';
   compare.append(check,label);
   locate.type=remove.type='button';
   locate.className='watch-locate';
@@ -1090,22 +1091,52 @@ function makeWatchRow(key, item) {
   return {row,compare,check,label,locate,state,alerts,trace};
 }
 
+let compareRequest, compareSnapshot;
+function comparisonSamples(items,samples) {
+  if(replayFrames||!frame?.state||!online)return samples;
+  const links=items.map(item=>item.id).join(','), end=frame.state.step;
+  const key=[frame.session_id,frame.run_id,links,end,frame.revision].join('/');
+  if(compareSnapshot?.key===key)return compareSnapshot.samples;
+  if(compareRequest?.key!==key){
+    compareRequest?.controller.abort();
+    const controller=new AbortController();
+    compareRequest={key,controller};
+    const query=new URLSearchParams({links,end,run:frame.run_id});
+    fetch('/api/road-means?'+query,{signal:controller.signal}).then(readResponse).then(result=>{
+      if(compareRequest?.key!==key||frame.run_id!==result.run||frame.state?.step!==end||replayFrames)return;
+      compareSnapshot={key,samples:result.rows.map(state=>({state}))};
+      if(!watchPanel.hidden&&watchMode==='compare')renderWatch();
+    }).catch(()=>{}); // live samples remain available while offline
+  }
+  return samples;
+}
+
 function drawWatchComparison(items,samples) {
   const svg=element('watch-chart'), summary=element('watch-chart-summary');
   svg.replaceChildren();
-  svg.hidden=items.length<2;
+  const legend=element('watch-legend');
+  legend.replaceChildren();
+  svg.toggleAttribute('hidden',items.length<2);
   if(items.length<2){
     summary.textContent='勾选至少两条已跟踪道路（最多四条）。';
     return;
   }
+  samples=comparisonSamples(items,samples);
   const metric=frame?.state?.units ? selectedSpeedUnit() : {label:'道路格/步',factor:1};
   const data=items.map(item=>samples.map(({state})=>{
+    if(state.means)return {step:state.step,speed:state.means[item.id]*metric.factor};
     const vehicles=state.vehicles.filter(v=>!v.in_cross&&v.link_id===item.id);
     return {step:state.step,speed:vehicles.length ? vehicles.reduce((sum,v)=>sum+
       (state.units?v.speed_mps:v.speed),0)*metric.factor/vehicles.length : NaN};
   }));
   const valid=data.flat().filter(p=>Number.isFinite(p.speed));
-  svg.hidden=!valid.length;
+  svg.toggleAttribute('hidden',!valid.length);
+  items.forEach((item,i)=>{
+    const entry=document.createElement('span'), value=data[i].at(-1)?.speed;
+    entry.style.color=compareColors[i];
+    entry.textContent='#'+item.number+' · R'+item.id+'  '+(Number.isFinite(value)?value.toFixed(1)+' '+metric.label:'暂无样本');
+    legend.append(entry);
+  });
   if(!valid.length){summary.textContent='还没有可对比的车辆速度样本。';return;}
   const lo=samples[0].state.step, hi=samples.at(-1).state.step;
   const peak=Math.max(1,...valid.map(p=>p.speed)), tickStep=Math.ceil(peak/3);
@@ -1129,14 +1160,16 @@ function drawWatchComparison(items,samples) {
   if(lo!==hi)label(right,94,hi,'end');
   label((left+right)/2,108,'仿真步','middle');
   data.forEach((series,i)=>{
-    let line='', linked=false;
+    let line='', previous;
     for(const p of series){
-      if(!Number.isFinite(p.speed)){linked=false;continue;}
-      line+=`${linked?'L':'M'}${xy(p).join(' ')} `;linked=true;
+      if(!Number.isFinite(p.speed)){previous=undefined;continue;}
+      const linked=previous!==undefined && p.step===previous+1;
+      line+=`${linked?'L':'M'}${xy(p).join(' ')} `;previous=p.step;
     }
     node('path',{d:line,stroke:compareColors[i],class:'watch-line'});
     for(const [index,p] of series.entries()) {
-      if(!Number.isFinite(p.speed) || (Number.isFinite(series[index-1]?.speed) && Number.isFinite(series[index+1]?.speed)))continue;
+      if(!Number.isFinite(p.speed) || (Number.isFinite(series[index-1]?.speed) && series[index-1].step===p.step-1 &&
+          Number.isFinite(series[index+1]?.speed) && series[index+1].step===p.step+1))continue;
       const [cx,cy]=xy(p);node('circle',{cx,cy,r:2,fill:compareColors[i]});
     }
   });
@@ -1188,7 +1221,7 @@ function renderWatch() {
     row.compare.hidden=watchMode!=='compare';
     row.check.checked=item.compare;
     row.check.disabled=!item.compare && compared.length>=compareColors.length;
-    row.label.textContent=item.compare?'●':'';
+    row.label.textContent=item.compare?'●':'对比';
     row.label.style.color=compareColors[compared.indexOf(item)] ?? '';
     row.locate.disabled=!state || item.kind==='vehicle'&&!vehicle;
     row.state.dataset.alert=String(matches.length>0);
@@ -1223,6 +1256,7 @@ function renderWatch() {
     watchMode==='compare' ? '勾选道路做同轴对比，不会改变主图的当前选中对象。' : '';
   element('watch-comparison').hidden=watchMode!=='compare' || !compared.length;
   if(watchMode==='compare' && compared.length)drawWatchComparison(compared,samples);
+  if(watchMode!=='compare'||compared.length<2){compareRequest?.controller.abort();compareRequest=undefined;}
 }
 
 function setDrawer(which, open) {

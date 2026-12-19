@@ -388,6 +388,30 @@ class Sandbox:
             archive = self.archive
         return kind, object_id, archive.rows(run,end,kind,object_id)
 
+    def road_means(self, query):
+        """Aggregate a bounded snapshot outside the simulation lock."""
+        if set(query) != {'run','links','end'} or any(len(v)!=1 for v in query.values()):
+            raise ValueError('Expected run, links and end')
+        run, end = int(query['run'][0]), int(query['end'][0])
+        links = {int(i) for i in query['links'][0].split(',')}
+        with self.changed:
+            if run != self.run_id or not 2 <= len(links) <= 4 or not self.state:
+                raise ValueError('请选择本轮的 2–4 条路。')
+            if not links.issubset({road['id'] for road in self.geometry['links']}):
+                raise ValueError('道路不存在。')
+            frames = [f['state'] for f in self.frames if end-179 <= f['state']['step'] <= end]
+        rows = []
+        for state in frames:
+            sums, counts = {}, {}
+            field = 'speed_mps' if state.get('units') else 'speed'
+            for vehicle in state['vehicles']:
+                link = vehicle['link_id']
+                if not vehicle['in_cross'] and link in links:
+                    sums[link] = sums.get(link,0) + vehicle[field]
+                    counts[link] = counts.get(link,0) + 1
+            rows.append({'step':state['step'], 'means':{k:sums[k]/counts[k] for k in counts}})
+        return {'run':run, 'rows':rows}
+
     def observations(self, query):
         names = {'kind', 'fields', 'from_step', 'to_step', 'id'}
         if query.keys() - names or any(len(values) != 1 for values in query.values()):
@@ -1099,6 +1123,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {'error': str(error)})
             else:
                 self.send_payload(200, payload, 'text/html; charset=utf-8')
+        elif path == '/api/road-means':
+            try:
+                self.send_json(200, sandbox.road_means(parse_qs(url.query)))
+            except ValueError as error:
+                self.send_json(400, {'error': str(error)})
         elif path == '/api/trace.csv':
             self.send_trace(sandbox, parse_qs(url.query, keep_blank_values=True))
         elif path in ('/api/observations', '/api/observations.csv'):
