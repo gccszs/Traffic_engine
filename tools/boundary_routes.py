@@ -26,6 +26,9 @@ def boundary_options(preview):
     edges = {e['id']:e for road in preview['roads'] for e in road['edges']}
     names = {e['id']:road['name'] for road in preview['roads'] for e in road['edges']}
     crosses = {j['id'] for j in preview['junctions']}
+    # A cut physical road may drain traffic, but neither direction can spawn
+    # vehicles. Apply this before both automatic OD selection and validation.
+    cut = {edge['id'] for road in preview['roads'] if road.get('truncated') for edge in road['edges']}
     adjacency = defaultdict(list)
     for move in preview['movements']:
         if move['enabled']:
@@ -47,7 +50,7 @@ def boundary_options(preview):
     exits = [info[key] for key,e in edges.items() if e['target'] not in crosses]
     entries = []
     for key,edge in edges.items():
-        if edge['source'] in crosses:
+        if key in cut or edge['source'] in crosses:
             continue
         distance = reachable(key)
         targets = [target for target in distance if edges[target]['target'] not in crosses]
@@ -57,9 +60,10 @@ def boundary_options(preview):
 
     # Cropping off stubs may leave a closed component. Expose the same
     # inferred pair to the editor and compiler before applying user choices.
-    if (edges and (preview.get('center_only') or not (entries or exits))
+    complete = [key for key in edges if key not in cut]
+    if (complete and (cut or preview.get('center_only') or not (entries or exits))
             and not any(entry['reachable'] for entry in entries)):
-        paths = {key:reachable(key) for key in edges}
+        paths = {key:reachable(key) for key in complete}
         origin = max(paths, key=lambda key:(max(paths[key].values()), key))
         distance = paths[origin]
         targets = sorted(distance, key=lambda t:(distance[t], t), reverse=True)
@@ -73,6 +77,8 @@ def boundary_options(preview):
 def select_routes(preview, *, options=None):
     if options is None:
         options = boundary_options(preview)
+    if not options['entries'] and any(road.get('truncated') for road in preview['roads']):
+        raise ValueError('截断路段不能生成来车。请扩大选框，至少保留一段完整道路。')
     allowed = {e['id']:e['reachable'] for e in options['entries']}
     selected = preview.get('boundary_assignments')
     if selected is None:

@@ -831,6 +831,12 @@ class SandboxIntegration(unittest.TestCase):
         self.command('run_neighborhood', status=400, **{**guard, 'expected_revision':started['revision']})
         paused = self.command('pause')
         self.assertEqual(paused['run_id'],started['run_id'])
+        blocked = {link['id'] for link in started['geometry']['links'] if link['truncated']}
+        self.assertIn(24, blocked)
+        self.assertTrue(blocked.isdisjoint(row['link_id'] for row in paused['state']['editable_origins']))
+        self.command('demand', status=409, link_id=24, vehicles_per_minute=6, expected_step=paused['state']['step'])
+        self.command('flow_import', status=400, run_id=paused['run_id'], expected_step=paused['state']['step'],
+                     source='[{"link_id":24,"vehicles_per_minute":10}]')
         self.assertGreater(self.command('step',count=60)['state']['generated_vehicles'], 0)
 
     def test_lane_model_changes_trajectory_without_reset(self):

@@ -709,3 +709,17 @@ body:not(.map-fullscreen) .map-panel { container-type:inline-size; }
   .model-picker [role=tooltip] { width:min(42vw,250px); }
   .console-head .watch-actions { margin-bottom:3px; }
 }
+
+.crop-key { display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; color:var(--muted); font-size:.76rem; }
+.crop-key:not(:has(> :not([hidden]))) { display:none; }
+.crop-key > * { display:inline-flex; align-items:center; gap:6px; }
+.crop-key button { min-height:27px; font-size:inherit; padding:3px 7px; border-color:var(--line); }
+.crop-key > *::before { content:''; width:15px; height:8px; border-radius:2px; }
+.crop-key .is-cut::before { background:#644c86; border:1px dashed #d0a0ff; }
+.crop-key .is-complete::before { background:#235957; border:1px solid #54e0ba; }
+.crop-key .is-cut { color:#dfc1ff; }
+.crop-key .is-complete { color:#78dfc5; }
+.selection-preview .mini-cut { stroke:#d0a0ff; }
+.selection-preview .mini-complete { stroke:#54e0ba; }
+#district-border-help { font-size:.76rem; line-height:1.6; font-weight:400; color:var(--muted); }
+#district-border { max-width:100%; width:100%; }

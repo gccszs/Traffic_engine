@@ -935,7 +935,7 @@ function renderSelectionPreview() {
     const clean=edge.points.filter((p,i,a)=>!i || p[0]!==a[i-1][0] || p[1]!==a[i-1][1]);
     if (clean.length<2) return null;
     const stripe=roadStripe(clean.map(at),-ySign*edge.lanes*(frame.geometry.lane_width ?? 10)*scale/2);
-    return shape('polyline',{points:stripe.map(p=>p.join(',')).join(' '),class:active?'mini-active':'mini-road'});
+    return shape('polyline',{points:stripe.map(p=>p.join(',')).join(' '),class:(active?'mini-active':'mini-road') + (edge.truncated?' mini-cut':edge.completed?.length?' mini-complete':'')});
   };
   const background=links.filter(l=>l!==link).map(l=>road(l,false)).filter(Boolean);
   const highlight=link&&road(link,true);
@@ -1023,12 +1023,14 @@ function renderSelection() {
     drawObjectSpeed(series.map(sample=>({...sample,speed:sample.speed*display.factor})),'单车速度趋势',speedLabel);
   } else if (selection.kind === 'link') {
     const link = frame?.geometry?.links.find(item => item.id === selection.id);
-    detail.textContent = link ? `道路 ${link.id} · ${link.label} · ${link.lanes} 条车道` : '道路已切换。';
+    detail.textContent = link ? `道路 ${link.id} · ${link.road_name ?? link.label} · ${link.lanes} 条车道` : '道路已切换。';
     if (!link || !frame?.state) { mapSelectionNote(''); return; }
     const onLink = v=>!v.in_cross && v.link_id===link.id;
     const vehicles = frame.state.vehicles.filter(onLink);
-    mapSelectionNote(link.label ? `道路 ${link.id} · ${link.label}` : `道路 ${link.id}`,
-      `${link.lanes} 条车道 · 在道 ${vehicles.length} 辆`);
+    const description = cropDescription(link);
+    if (description) detail.textContent += ' · ' + description;
+    mapSelectionNote(link.label ? `道路 ${link.id} · ${link.road_name ?? link.label}` : `道路 ${link.id}`,
+      `${link.lanes} 条车道 · 在道 ${vehicles.length} 辆` + (link.truncated ? ' · 截断禁发' : link.completed?.length ? ' · 原路补全' : ''));
     const mean = list => list.length ? list.reduce((sum,v)=>sum+(units?v.speed_mps:v.speed),0)/list.length : NaN;
     const average = mean(vehicles);
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
@@ -1809,12 +1811,13 @@ function render() {
     ? `${frame.geometry.links.length} ${linkLabel} · ${frame.geometry.junctions.length} ${nodeLabel}` : '';
   element('map-message').hidden = Boolean(state);
   const district = state && frame.geometry?.district;
+  showCropKey('map', district?.completed_roads, district?.truncated_roads);
   element('district-live').hidden = !district;
   if (district) {
     const origins = state.editable_origins.filter(o=>o.vehicles_per_minute>0);
     const flow = origins.reduce((sum,o)=>sum+o.vehicles_per_minute,0);
     element('district-live').textContent = [
-      district.source, district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
+      district.source, district.complete_edges ? '沿原路补全 · 虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
       district.named ? district.named+' 个具名交会点' : '',
       district.internal ? '内部起终点（试跑推断）' : '启用 '+origins.length+'/'+district.entries+' 个入口',
       flow+' 辆/分', '种子 '+state.seed, '流量与配时为试跑设置',
@@ -2325,6 +2328,60 @@ element('map-grid-toggle').onclick = () => {
 };
 element('map-grid-spacing').onchange = drawMap;
 
+function cropFill(road) {
+  if (road.truncated) return '#644c86';
+  return road.completed?.length ? '#235957' : null;
+}
+
+function cropDescription(road) {
+  if (road.truncated) return '截断路段 · 禁止发车，允许驶出。' + (road.cut_reason ? road.cut_reason + '。' : '');
+  return (road.completed ?? []).map(end =>
+    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node + '。').join('');
+}
+
+function showCropKey(prefix, completed, truncated) {
+  const complete = element(prefix + '-completed');
+  const cut = element(prefix + '-truncated');
+  complete.hidden = !completed;
+  cut.hidden = !truncated;
+  const action = prefix === 'map' ? '点击逐段定位。' : '';
+  if (completed) {
+    complete.textContent = '原路补全 ' + completed;
+    complete.title = action + '按物理路段计数。虚线为原选框，绿色沿 OSM 道路补至框外节点。';
+  }
+  if (truncated) {
+    cut.textContent = '截断禁发 ' + truncated;
+    cut.title = action + '紫色路段不能生成来车，已在路网上的车辆仍可驶出。按物理路段计数。';
+  }
+}
+
+// Each click advances one physical segment even when it has two directions.
+function locateBoundaryRoad(kind) {
+  const roads = new Map();
+  for (const link of frame?.geometry?.links ?? []) {
+    if (link[kind] && !roads.has(link.segment_id)) roads.set(link.segment_id,link);
+  }
+  if (!roads.size) return;
+  const current = selection?.kind === 'link' && frame.geometry.links.find(link=>link.id===selection.id);
+  const links = [...roads.values()];
+  const i = current ? links.findIndex(link=>link.segment_id===current.segment_id) : -1;
+  locateObject({kind:'link',id:links[(i+1) % links.length].id});
+}
+element('map-completed').onclick = () => locateBoundaryRoad('completed');
+element('map-truncated').onclick = () => locateBoundaryRoad('truncated');
+
+function drawCropFrame(context, project, size) {
+  if (!size) return;
+  const [x,y] = project([0,0]);
+  const [right,top] = project(size);
+  context.save();
+  context.setLineDash([6,5]);
+  context.lineWidth = 1.2;
+  context.strokeStyle = '#91bbdcaa';
+  context.strokeRect(x,y,right-x,top-y);
+  context.restore();
+}
+
 function drawMap() {
   syncCoordinateGrid();
   const {width, height} = prepareCanvas(map, ctx);
@@ -2372,6 +2429,7 @@ function drawMap() {
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
+  if (geometry.district?.complete_edges) drawCropFrame(ctx, ([x,y])=>at(x,y), geometry.district.reference_size);
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
@@ -2412,9 +2470,15 @@ function drawMap() {
   const layerOrder = [...roads.values()].sort((a, b) => (+a.link.layer || 0) - (+b.link.layer || 0));
   for (const {link, line, edge} of layerOrder) {
     const active = selected('link', link.id);
-    fillPolygon([...line, ...edge.slice().reverse()], active ? '#215e80' : '#344453');
-    stroke(line, active ? 2.6 : .75, active ? '#79d4ff' : '#9eabac');
-    stroke(edge, active ? 2.6 : .75, active ? '#79d4ff' : '#788d9e');
+    const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
+    fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? '#215e80' : '#344453'));
+    stroke(line, active ? 2.6 : .75, active ? '#79d4ff' : border ?? '#9eabac');
+    stroke(edge, active ? 2.6 : .75, active ? '#79d4ff' : border ?? '#788d9e');
+    if (link.truncated) {
+      for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
+        if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
+      }
+    }
     if (lanePixels >= 2.5) {
       for (let lane = 1; lane < link.lanes; lane++) {
         stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, '#8496a6', [lanePixels * 1.6, lanePixels * 1.3]);

@@ -132,7 +132,8 @@
       <div id="map-width" role="separator" aria-label="调整地图面板宽度" aria-controls="map-drawer" aria-orientation="vertical" tabindex="0"></div>
       <div class="workspace-monitor">
       <section class="panel map-panel" aria-labelledby="map-title">
-        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2>
+          <div class="crop-key"><button type="button" id="map-completed" class="is-complete" hidden></button><button type="button" id="map-truncated" class="is-cut" hidden></button></div><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
           <button type="button" id="full-map" aria-pressed="false" title="全屏显示沙盘，Esc 返回">全屏沙盘</button>
           <button type="button" id="full-watch">跟踪</button>
           <span id="full-progress"></span>
@@ -405,9 +406,16 @@
               <button id="district-preview" type="submit">先预览与审核</button>
             </div>
             <label id="district-image-mode" class="preview-confirm" hidden><input id="district-auto-connect" type="checkbox" checked>自动连接平面路口</label>
-            <label id="district-border-mode" class="preview-confirm"><input id="district-border" type="checkbox">保留道路至选框边缘</label>
+            <label id="district-border-mode">选框边界
+              <select id="district-border" aria-describedby="district-border-help">
+                <option value="complete">沿原路补全（推荐）</option>
+                <option value="drop">丢弃截断段 · 保留中心路网</option>
+                <option value="keep">保留截断段 · 禁止发车</option>
+              </select>
+              <span id="district-border-help">沿 OSM 道路寻找 150 m 内的共享节点或原始端点。补不全的路段标紫，禁止发车。</span>
+            </label>
             <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许未标注左转（试跑默认禁用）</label>
-            <p class="muted" id="district-hint">默认截取中心路网，每个入口 6 辆/分。种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
+            <p class="muted" id="district-hint">每个可用入口默认 6 辆/分。种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
           <p id="district-feedback" role="status"></p>
@@ -420,6 +428,10 @@
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
             <p id="district-legend" class="muted">蓝线为保留的道路中心线，橙点为连接节点。取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>
+            <div class="crop-key">
+              <span id="district-completed" class="is-complete" hidden></span>
+              <span id="district-truncated" class="is-cut" hidden></span>
+            </div>
             <section class="boundary-routes">
               <h3 id="district-boundary-title">出入口与流量</h3>
               <p id="district-route-help"></p>

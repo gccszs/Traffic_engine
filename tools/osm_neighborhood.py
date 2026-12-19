@@ -233,7 +233,41 @@ def lane_info(tags, sign, directed):
     return 1, '试跑默认值', turns
 
 
-def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', center_only=False):
+# Only the part of an existing OSM way between the crop and the next
+# known terminal may be added. Do not create intersections outside the box.
+MAX_EXTENSION_M = 150
+
+
+def extend_way(cut, refs, coords, nodes, references, bounds, project, lon_scale):
+    _, _, offset, side = cut.split(':')
+    step = -1 if side == 'a' else 1
+    index = int(offset) + int(step == 1)
+    # Measure from the actual frame crossing, not the last interior sample.
+    segment = clip(coords[int(offset)], coords[int(offset)+1], bounds)
+    previous = segment[0 if side == 'a' else 1]
+    added, distance = [], 0.
+    while 0 <= index < len(refs):
+        ref, point = refs[index], coords[index]
+        if type(ref) is not int or point is None:
+            return None, '缺少框外 OSM 节点或坐标'
+        if inside(point, bounds) or (added and clip(previous, point, bounds)):
+            return None, '道路重新进入选框，无法确定独立端点'
+        tags = nodes.get(ref, {}).get('tags', {})
+        if tags_forbidden(tags) or tags.get('barrier'):
+            return None, '框外存在通行限制'
+        distance += math.hypot((point[0]-previous[0])*lon_scale, (point[1]-previous[1])*111195)
+        if distance > MAX_EXTENSION_M or len(added) >= 128:
+            return None, f'原始端点超过 {MAX_EXTENSION_M} m 或折点过多'
+        added.append(project(point))
+        if index in (0, len(refs)-1) or references[ref] > 1:
+            return dict(points=added, node=ref, length_m=round(distance, 1)), None
+        previous = point
+        index += step
+    return None, '未找到原始端点'
+
+
+def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
+                 center_only=False, complete_edges=False):
     if len(elements) > MAX_ELEMENTS:
         raise ValueError('文件元素超过 30 万，请先裁剪到城区范围。')
     w, s, e, n = bounds
@@ -258,6 +292,13 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', 
     issues, roads, junctions, pieces = [], [], [], []
     points = {}
     truncated = set()
+    extensions, failures = {}, {}
+    references = Counter()
+    if complete_edges:
+        for way in ways:
+            refs = way.get('nodes', [])
+            if isinstance(refs, list) and way.get('tags', {}).get('highway') in HIGHWAYS:
+                references.update({ref for ref in refs if type(ref) is int})
     touches = Counter()
     seen_ways = set()
 
@@ -318,6 +359,14 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', 
                 runs.append([u, v])
             previous = i
         for run in runs:
+            if complete_edges:
+                for node in (run[0], run[-1]):
+                    if node.startswith('cut:'):
+                        extra, reason = extend_way(node, refs, coords, nodes, references, bounds, project, lon_scale)
+                        if extra:
+                            extensions[node] = extra
+                        else:
+                            failures[node] = reason
             touches.update(run)
             touches[run[0]] += 1
             touches[run[-1]] += 1
@@ -345,9 +394,35 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', 
             shape = [points[key] for key in run[start:i+1]]
             shape = [point for j, point in enumerate(shape) if j == 0 or point != shape[j-1]]
             start = i
-            if center_only and any((way_id, node) in truncated for node in ends):
+            cut = any((way_id, node) in truncated for node in ends)
+            if center_only and cut:
                 note('road', way_id, '裁剪边界或数据缺口截断了路段，已丢弃。', shape[0])
                 continue
+            completed = []
+            cut_reason = '裁剪边界或数据缺口截断了路段' if cut else ''
+            if complete_edges and cut:
+                if all(node.startswith('cut:') for node in ends):
+                    note('road', way_id, '两端均在框外且框内没有连接，已排除孤立穿越段。', shape[0])
+                    continue
+                failed = [node for node in ends if (way_id, node) in truncated and node not in extensions]
+                if failed:
+                    cut_reason = failures.get(failed[0], '节点在边线上或原始坐标缺失')
+                    note('road', way_id, cut_reason + '，保留截断路段，禁止发车。', points[failed[0]])
+                else:
+                    # Boundary keys stay local to each way. Sharing an external
+                    # node does not imply permission to turn outside the crop.
+                    for side, node in enumerate(ends):
+                        if node not in extensions:
+                            continue
+                        extra = extensions[node]
+                        added = extra['points']
+                        shape = shape + added if side else added[::-1] + shape
+                        completed.append({'node':extra['node'], 'length_m':extra['length_m'], 'side':side})
+                    shape = [pt for j, pt in enumerate(shape) if not j or pt != shape[j-1]]
+                    ends = tuple(f"outer:{extensions[node]['node']}:{node[4:]}" if node in extensions else node
+                                 for node in ends)
+                    points[ends[0]], points[ends[1]] = shape[0], shape[-1]
+                    cut = False
             label = tags.get('name') or tags['highway']
             if ends[0] == ends[1] or len(shape) < 2:
                 note('road', way_id, '路段闭合或投影后长度为零，无法布置引擎单元。', shape[0])
@@ -370,7 +445,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', 
                 lanes.append(dict(id=edge_id, source=u, target=v, sign=sign, lanes=count, lane_source=provenance,
                                   lane_turns=turns, speed_mps=max(1, min(40, speed)),
                                   speed_source='原始数据' if speed_match and 1 <= speed <= 40 else '试跑默认值'))
-            roads.append(dict(way_id=way_id, name=label, points=shape, endpoints=ends,
+            roads.append(dict(way_id=way_id, name=label, points=shape, endpoints=ends, truncated=cut,
+                              completed=completed, cut_reason=cut_reason if cut else None,
                               layer=tags.get('layer', '1' if tags.get('bridge') not in {None, 'no'} else
                                              '-1' if tags.get('tunnel') not in {None, 'no'} else '0'),
                               layer_source='原始数据' if {'layer', 'bridge', 'tunnel'} & tags.keys() else '推断',
@@ -494,7 +570,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap', 
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
                 reference_size=project((e, n)),
                 reference_paths=[[points[node] for node in run] for _, _, _, run in pieces],
-                issues=issues, attribution='© OpenStreetMap contributors', center_only=center_only)
+                issues=issues, attribution='© OpenStreetMap contributors', center_only=center_only,
+                complete_edges=complete_edges)
 
 
 def tags_forbidden(tags):

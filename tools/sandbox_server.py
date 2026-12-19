@@ -597,14 +597,17 @@ class Sandbox:
         return self.save_neighborhood_preview(bounds, base, source, preview)
 
     def preview_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only'}
+        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only', 'complete_edges'}
+                or type(request.get('complete_edges', False)) is not bool
+                or (request.get('complete_edges') and request.get('center_only'))
                 or type(request.get('center_only', True)) is not bool
                 or type(request.get('allow_left', False)) is not bool
                 or ('preset' in request and request['preset'] != 'duboce')
                 or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
         allow_left = request.get('allow_left', False)
-        center_only = request.get('center_only', True)
+        complete_edges = request.get('complete_edges', False)
+        center_only = request.get('center_only', not complete_edges)
         if 'preview_id' in request:
             if set(request) - {'preview_id', 'allow_left'} or not isinstance(request['preview_id'], str):
                 raise ValueError('需要有效的预览编号。')
@@ -616,6 +619,7 @@ class Sandbox:
             if bounds is None:
                 raise ValueError('截图没有原始转向数据，无法应用左转选项。')
             center_only = previous_preview['center_only']
+            complete_edges = previous_preview['complete_edges']
         else:
             bounds = osm_selection(request.get('selection'))
             source = 'OpenStreetMap'
@@ -646,7 +650,8 @@ class Sandbox:
                             raise
                         elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
                         source = DUBOCE_SOURCE
-        preview = neighborhood(elements, bounds, source=source, allow_left=allow_left, center_only=center_only)
+        preview = neighborhood(elements, bounds, source=source, allow_left=allow_left,
+                               center_only=center_only, complete_edges=complete_edges)
         preview['allow_unmarked_left'] = allow_left
         result = self.save_neighborhood_preview(bounds, elements, source, preview)
         if source == DUBOCE_SOURCE and 'preview_id' not in request:
@@ -1073,15 +1078,26 @@ class Sandbox:
                         'allow_left':provenance.get('allow_unmarked_left'),
                         'internal':compiled.get('trial_internal_od', False),
                         'center_only':provenance.get('center_only'),
+                        'complete_edges':provenance.get('complete_edges', False),
+                        'reference_size':provenance.get('reference_size'),
+                        'completed_roads':sum(bool(r.get('completed')) for r in provenance['roads']),
+                        'truncated_roads':sum(bool(r.get('truncated')) for r in provenance['roads']),
                         'screenshot':bool(provenance.get('image_size')),
                         'automatic':provenance.get('automatic', False),
                     }
                 geometry['boundary_routes'] = {compiled['edge_ids'][origin]:compiled['edge_ids'][dest]
                                                for origin,dest in compiled['destinations'].items()}
-                layers = {compiled['edge_ids'][edge['id']]: road['layer']
-                          for road in compiled['provenance']['roads'] for edge in road['edges']}
+                roads_by_link = {compiled['edge_ids'][edge['id']]: (i, road)
+                                 for i, road in enumerate(provenance['roads']) for edge in road['edges']}
                 for link in geometry['links']:
-                    link['layer'] = layers[link['id']]
+                    link['segment_id'], road = roads_by_link[link['id']]
+                    link['layer'] = road['layer']
+                    link['truncated'] = bool(road.get('truncated'))
+                    link['road_name'] = road['name']
+                    if link['truncated']:
+                        link['cut_reason'] = road.get('cut_reason') or '截图选区边缘截断'
+                    if road.get('completed'):
+                        link['completed'] = road['completed']
             engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
             engine.get_state(initialize=True)  # expose editable origins without generating traffic
             trial, coach_observer = None, None

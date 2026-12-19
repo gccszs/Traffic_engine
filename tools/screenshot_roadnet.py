@@ -103,14 +103,14 @@ def crossing(first, second):
 def planar_network(paths, width, height, issues, center_only):
     """Build directed edges only at shared endpoints of traced polylines."""
     intersections, roads = {}, []
-    for index, points in enumerate(paths, 1):
+    for index, (points, cut) in enumerate(paths, 1):
         source, target = [intersections.setdefault(p, f'img-node-{len(intersections)}')
                           for p in (points[0], points[-1])]
         edges = [dict(id=f'img-{index}-{suffix}', source=u, target=v, sign=sign, lanes=1, points=line,
                       lane_source='试跑默认值', speed_mps=10, speed_source='试跑默认值')
                  for suffix, u, v, sign, line in (('f', source, target, 1, points),
                                                    ('b', target, source, -1, points[::-1]))]
-        roads.append(dict(way_id=index, name=f'截图路段 {index}', points=points, endpoints=[source, target],
+        roads.append(dict(way_id=index, name=f'截图路段 {index}', points=points, endpoints=[source, target], truncated=cut,
                           layer='0', layer_source='平面截图假设', direction_source='试跑默认双向',
                           road_source='图像推断', edges=edges))
 
@@ -300,9 +300,11 @@ def screenshot_preview(data, *, crop=None, auto_connect=None, center_only=True):
                     center_only=center_only, automatic=True)
 
     roads, issues = [], []
-    if crop is not None:
-        complete = [points for points in lines
-                    if all(10 < x < width-11 and 10 < y < height-11 for x, y in points)]
+    def touches_crop(points):
+        return any(not (10 < x < width-11 and 10 < y < height-11) for x, y in points)
+
+    if crop is not None and center_only:
+        complete = [points for points in lines if not touches_crop(points)]
         if len(complete) < len(lines):
             issues.append(dict(kind='road', id='截图', point=None, reason='裁剪边缘截断了路段，已丢弃。'))
         lines = complete
@@ -314,6 +316,7 @@ def screenshot_preview(data, *, crop=None, auto_connect=None, center_only=True):
         edge = dict(id=f'img-{i}', source=source, target=target, sign=1, lanes=1, points=points,
                     lane_source='试跑默认值', speed_mps=10, speed_source='试跑默认值')
         roads.append(dict(way_id=i, name=f'截图路段 {i}', points=points, endpoints=[source, target],
+                          truncated=touches_crop(points),
                           layer='未知', layer_source='待核对', direction_source='试跑默认值', road_source='推断',
                           edges=[edge]))
         issues.append(dict(kind='layer', id=f'截图路段 {i}', point=points[0],

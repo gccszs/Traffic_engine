@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from engine_client import EngineClient
+from boundary_routes import boundary_options, select_routes
 from neighborhood_compile import compile_neighborhood, prepare_gates
 from osm_neighborhood import HIGHWAYS, apply_change, neighborhood, read_extract
 from osm_roadnet import windows_https_proxy
@@ -258,6 +259,71 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertTrue(any('中心路网断开' in issue['reason'] for issue in issues))
         for point in [(110, 120), (270, 120), (110, 260), (270, 260)]:
             self.assertLess(min(math.dist(point, j['point']) for j in junctions), 2)
+
+    def test_boundary_completion_uses_real_nodes_and_refuses_partial_or_missing_sources(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path('engine.exe'), data_dir=temp)) as sandbox:
+            request = {'selection': ','.join(map(str, BOUNDS)), 'preset': 'duboce', 'complete_edges': True}
+            preview = sandbox.preview_neighborhood(request)
+            self.assertTrue(preview['complete_edges'])
+            self.assertFalse(preview['center_only'])
+            restored = [road for road in preview['roads'] if road.get('completed')]
+            self.assertEqual(len(restored), 12)
+            west = next(r for r in restored if r['way_id'] == 341016811)
+            self.assertEqual(west['completed'][0]['node'], 65292403)
+            self.assertFalse(any(n.startswith('cut:') for r in restored for n in r['endpoints']))
+            self.assertLess(west['points'][-1][0], 0)
+            self.assertLess(west['completed'][0]['length_m'], 3)
+            cut, = [r for r in preview['roads'] if r['truncated']]
+            self.assertEqual(cut['name'], 'Julian Avenue')
+            self.assertIn('150 m', cut['cut_reason'])
+            blocked = {edge['id'] for edge in cut['edges']}
+            self.assertTrue(blocked.isdisjoint(e['id'] for e in preview['boundaries']['entries']))
+            updated = sandbox.preview_neighborhood({'preview_id':preview['preview_id'], 'allow_left':True})
+            self.assertTrue(updated['complete_edges'])
+            self.assertEqual(updated['roads'], preview['roads'])
+            for data in (dict(request, center_only=True), dict(request, complete_edges=1)):
+                with self.assertRaises(ValueError):
+                    sandbox.preview_neighborhood(data)
+
+    def test_extension_never_interpolates_missing_nodes_or_joins_roads_outside(self):
+        bounds = (0, 0, .003, .003)
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x,y) in enumerate(
+            [(.001,.001), (.001,.002), (-.0003,.0014), (-.0005,.0015)], 1)]
+        ways = [dict(type='way', id=i, nodes=refs, tags={'highway':'residential'})
+                for i, refs in enumerate(([1,3,4], [2,3]), 100)]
+        network = neighborhood(nodes + ways, bounds, complete_edges=True)
+        self.assertFalse(network['junctions'])
+        self.assertEqual([road['completed'][0]['node'] for road in network['roads']], [3,3])
+        self.assertEqual(len({road['endpoints'][1] for road in network['roads']}), 2)
+        missing = neighborhood(nodes[:-1] + ways[:1], bounds, complete_edges=True)
+        self.assertTrue(missing['roads'][0]['truncated'])
+        self.assertFalse(boundary_options(missing)['entries'])
+        self.assertIn('缺少', missing['roads'][0]['cut_reason'])
+
+    def test_cut_directions_cannot_spawn_but_may_remain_destinations(self):
+        preview = self.preview()
+        cut = {e['id'] for r in preview['roads'] if r['truncated'] for e in r['edges']}
+        self.assertEqual(len(cut), 22)
+        options = boundary_options(preview)
+        self.assertTrue(cut.isdisjoint(e['id'] for e in options['entries']))
+        destinations, _ = select_routes(preview)
+        self.assertTrue(cut.intersection(destinations.values()))
+        for edge in cut:
+            with self.assertRaises(ValueError):
+                select_routes(dict(preview, boundary_assignments=[{'entry':edge, 'exit':edge, 'rate':20}]))
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(preview, temp)
+            data = ET.parse(Path(temp)/'road.xml')
+            links = [link for link in data.findall('Link') if link.findtext('Object_Label') in cut]
+            self.assertEqual(len(links), len(cut))
+            self.assertTrue(all(link.findtext('Is_Origin') == '0' for link in links))
+            self.assertTrue(any(link.findtext('Is_Dest') == '1' for link in links))
+        # Even a sole straight way with no in-frame junction cannot become
+        # an internal source when both ends were cut.
+        only = dict(preview, roads=[r for r in preview['roads'] if r['truncated']], movements=[])
+        self.assertEqual(boundary_options(only)['entries'], [])
+        with self.assertRaisesRegex(ValueError, '截断'):
+            select_routes(only)
 
     def test_osm_discards_edges_cut_at_either_end_and_preserves_diagonal(self):
         nodes = [(0, .002), (.002, .002), (.005, .005), (.009, .009), (.012, .009),
@@ -539,6 +605,9 @@ class NeighborhoodTests(unittest.TestCase):
                 full = sandbox.screenshot_neighborhood(dict(request, center_only=False))
                 self.assertGreater(len(full['roads']), len(district['roads']))
                 self.assertTrue(any(0 in p for road in full['roads'] for p in road['points']))
+                blocked = {edge['id'] for road in full['roads'] if road['truncated'] for edge in road['edges']}
+                self.assertTrue(blocked)
+                self.assertTrue(blocked.isdisjoint(e['id'] for e in full['boundaries']['entries']))
                 yield 'full', full
 
             for case, preview in previews():
@@ -573,7 +642,9 @@ class NeighborhoodTests(unittest.TestCase):
     def test_duboce_native_traversal(self):
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
         self.assertTrue(exe.is_file(), str(exe))
-        preview = self.preview()
+        # The sandbox defaults to completing the OSM arms. Truncated-only
+        # arms must never be enabled just to obtain junction coverage.
+        preview = self.preview(complete_edges=True)
         with TemporaryDirectory() as temp:
             compile_neighborhood(preview, temp)
             manifest = json.loads((Path(temp) / 'manifest.json').read_text(encoding='utf-8'))

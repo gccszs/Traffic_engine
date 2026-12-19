@@ -210,7 +210,9 @@ def trace_graph(mask, center_only):
             samples = [points[start], *points[max(first, start+1):min(last, end)], points[end]]
             line = approximate_polygon(np.asarray(samples), tolerance=1.6)
             if len(line) >= 2 and not np.array_equal(line[0], line[-1]):
-                paths.append([tuple(point) for point in line.tolist()])
+                # Preserve the crop hit before simplifying the polyline: a
+                # boundary pixel can disappear during polygon approximation.
+                paths.append(([tuple(point) for point in line.tolist()], boundary is not None))
     return paths, clipped
 
 
@@ -223,11 +225,11 @@ def extract_centerlines(image, *, center_only=True):
             continue
         lines, cuts = trace_graph(mask, center_only)
         if mask is isolated:
-            reviews.extend(line[len(line)//2] for line in lines)
+            reviews.extend(line[len(line)//2] for line, _ in lines)
         paths.extend(lines)
         clipped.extend(cuts)
 
     def flip(line):
         return [(x, height-1-y) for x, y in line]
 
-    return [flip(path) for path in paths], flip(clipped), flip(reviews)
+    return [(flip(path), cut) for path, cut in paths], flip(clipped), flip(reviews)
