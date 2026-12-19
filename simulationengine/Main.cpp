@@ -338,6 +338,11 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (g_at_step_boundary) ApplyModelCommands();
     }
     else if (ope == "getstate") {
+        if (ope_args.if_contains("Initialize") && ope_args.at("Initialize").as_bool()) {
+            if (!g_at_step_boundary || !SimOpe::IsBlocked() || simu_time != 0)
+                throw std::invalid_argument("Initial state requires a paused step zero");
+            SimOpe::InitSimEnv();
+        }
         int64_t offset = 0, limit = 100;
         if (ope_args.if_contains("Offset")) offset = ope_args.at("Offset").as_int64();
         if (ope_args.if_contains("Limit")) limit = ope_args.at("Limit").as_int64();

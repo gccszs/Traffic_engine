@@ -675,6 +675,26 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
+    def test_import_flow_boundaries_and_validation(self):
+        frame = self.command('load', scenario='straight', seed=42)
+        data = dict(run_id=frame['run_id'], expected_step=0,
+                    source='link_id,start_step,end_step,vehicles_per_minute\n0,1,3,0\n0,4,6,60')
+        for invalid in ['0,3,7,2','0,7,8,61','999,9,10,5','0,0,2,3']:
+            self.command('flow_import', status=400, **{**data,'source':data['source']+'\n'+invalid})
+        self.assertEqual(self.request('/api/flow/preview', json.dumps(data).encode())[0], 200)
+        self.assertEqual(self.request('/api/flow/apply', json.dumps(data).encode())[0], 200)
+        self.assertEqual(self.command('step',count=3)['state']['active_vehicles'], 0)
+        frame = self.command('step',count=1)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],60)
+        self.assertGreater(frame['state']['active_vehicles'],0)
+        frame = self.command('step',count=3)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],30)
+        self.command('flow_import',run_id=frame['run_id'],expected_step=7,
+                     source='[{"link_id":0,"vehicles_per_minute":10}]')
+        self.assertEqual(self.command('step',count=1)['state']['editable_origins'][0]['vehicles_per_minute'],10)
+        frame=self.command('flow_clear',run_id=frame['run_id'],expected_step=8)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],30)
+
     def test_map_jobs_runtime_demand_events_and_replay(self):
         endpoint = '/api/v1/map-jobs'
         status, body = self.request(endpoint, b'{"prompt":"A signalized intersection"}')

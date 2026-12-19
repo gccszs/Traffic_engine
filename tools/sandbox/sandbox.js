@@ -7,7 +7,7 @@ const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运�
 const stageLabels = {legacy: '固定配时', fixed: '入口轮换', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -268,6 +268,7 @@ function renderControls() {
   element('stop').disabled = pending || !online || frame?.mode === 'stopped';
   element('model').disabled = pending || !loaded || trialLocked;
   element('policy').disabled = pending || !loaded || trialLocked;
+  if(frame && !replayFrames) refreshFlowControls(frame.state?.editable_origins??[]);
   element('apply-demand').disabled = pending || !loaded || running || trialLocked;
   if (frame?.provider_available && !element('policy').querySelector('[value="jev"]')) {
     element('policy').append(new Option('Jev', 'jev'));
@@ -310,19 +311,71 @@ function setOriginRate() {
   element('demand-rate').value = origin?.vehicles_per_minute ?? '';
 }
 
+let flowPreview, flowKey;
+function refreshFlowControls(origins) {
+  const profile=frame.flow_profile, active=profile?.origins?.length>0;
+  const key=[frame.session_id,frame.run_id,frame.state?.step].join('/');
+  if(key!==flowKey || active) {
+    flowKey=key;
+    flowPreview=null;
+    element('flow-file').value='';
+    element('flow-preview').textContent='';
+  }
+  const locked=frame.mode!=='paused'||Boolean(frame.coach_trial)||pending;
+  element('flow-panel').hidden=active||!origins.length||Boolean(frame.coach_trial);
+  element('flow-file').disabled=locked;
+  element('flow-apply').disabled=locked||!flowPreview;
+  element('flow-clear').hidden=element('flow-status').hidden=!active;
+  element('flow-clear').disabled=locked;
+  if(active)element('flow-status').textContent=profile.origins.length+' 个入口由流量表控制'+
+    (profile.next?' · 第 '+profile.next+' 步切换':' · 持续生效');
+}
+element('flow-file').onchange=async event=>{
+  const file=event.target.files[0], preview=element('flow-preview'), key=flowKey;
+  flowPreview=null;
+  element('flow-apply').disabled=true;
+  if(!file)return;
+  try {
+    if(file.size>131072)throw new Error('文件不能超过 128 KiB。');
+    const data={run_id:frame.run_id,expected_step:frame.state.step,source:await file.text()};
+    const result=await readResponse(await fetch('/api/flow/preview',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}));
+    if(key!==flowKey||event.target.files[0]!==file)return;
+    flowPreview=data;
+    preview.textContent=result.rows.length+' 个时段\n'+result.rows.map(row=>
+      'R'+row.link_id+' · '+row.start_step+'–'+(row.end_step??'结束')+' 步 · '+row.vehicles_per_minute+' 辆/分').join('\n');
+    element('flow-apply').disabled=false;
+  } catch(error) { if(key===flowKey && event.target.files[0]===file)preview.textContent=error.message; }
+};
+element('flow-apply').onclick=async()=>{
+  if(!flowPreview||pending)return;
+  const data=flowPreview;
+  pending=true;
+  renderControls();
+  try {
+    acceptFrame(await readResponse(await fetch('/api/flow/apply',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})));
+    feedback('流量表已校验，将在指定仿真步生效。');
+  } catch(error) { feedback(error.message); }
+  finally {pending=false;renderControls();}
+};
+element('flow-clear').onclick=()=>command('flow_clear',{run_id:frame.run_id,expected_step:frame.state.step});
+
 function renderDemand() {
   const origins = frame.state?.editable_origins ?? [];
   element('demand-form').hidden = !origins.length;
-  element('demand-hint').textContent = !origins.length ? '场景推进一仿真步后可查看入口。' :
+  element('demand-hint').textContent = !origins.length ? '请载入含可编辑入口的场景。' :
     '暂停后可修改到达率，下一仿真步采用新值。';
   const key = JSON.stringify([frame.scenario, origins]);
   if (key === originKey) return;
   originKey = key;
+  element('flow-template').href='data:text/csv;charset=utf-8,'+encodeURIComponent(
+    'link_id,start_step,end_step,vehicles_per_minute\n'+origins.map(o=>o.link_id+',,,'+o.vehicles_per_minute).join('\n'));
   const picker = element('origin');
   const selected = picker.value;
   picker.replaceChildren(...origins.map(origin => {
     const label = frame.geometry.links.find(link => link.id === origin.link_id)?.label;
-    return new Option(label || `道路 ${origin.link_id}`, origin.link_id);
+    return new Option('R'+origin.link_id+(label?' · '+label:''), origin.link_id);
   }));
   if (origins.some(origin => String(origin.link_id) === selected)) picker.value = selected;
   setOriginRate();
@@ -1287,7 +1340,7 @@ function renderEvents() {
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
   const keys = new Set(['load','load_job','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
-    'demand','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
+    'demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
   if (key === eventRenderKey) return;

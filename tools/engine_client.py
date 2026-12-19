@@ -99,11 +99,11 @@ class EngineClient:
             if event.get('result') == 'command_err':raise EngineError('Engine rejected command')
             if predicate(event):return event
 
-    def get_state(self, offset=0, limit=100):
+    def get_state(self, offset=0, limit=100, *, initialize=False):
         if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=1000:
             raise ValueError('offset >= 0 and limit 1..1000 must be integers')
         with self.lock:
-            self._send('getstate',{'Offset':offset,'Limit':limit})
+            self._send('getstate',{'Offset':offset,'Limit':limit, **({'Initialize':True} if initialize else {})})
             return self._wait(lambda x:x.get('result')=='state',time.monotonic()+self.timeout,
                               waiting_for='getstate')
 

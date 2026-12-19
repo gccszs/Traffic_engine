@@ -25,6 +25,7 @@ from coach_observation import CoachObservation
 from berlin_junction import LEFT_WEIGHT, REVIEW_ITEMS, compile_berlin, describe as describe_berlin
 from engine_client import EngineClient, EngineError
 from decision_provider import JevProvider
+from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, segments, selection as osm_selection
@@ -205,6 +206,7 @@ class Sandbox:
         self.berlin_trial = None
         self.coach_trial = None
         self.coach_observer = None
+        self.flow_schedule, self.flow_baseline = {}, {}
         self.events = deque(maxlen=128)
         self.frames = deque()
         self.replay_vehicle_samples = 0
@@ -258,6 +260,14 @@ class Sandbox:
         if self.coach_trial:
             count = min(count, COACH_TRIAL_STEPS-self.state['step'])
         for _ in range(count):
+            step = self.state['step'] + 1
+            changes = self.flow_schedule.pop(step, {})
+            for link, rate in changes.items():
+                self.engine.set_demand(link, rate, step-1)
+            if changes:
+                self._record('flow_change', step=step, rates=changes)
+                if not self.flow_schedule and not self.flow_open:
+                    self.flow_baseline.clear()
             self.engine.step(1)
             self._refresh(advance=True)
             if self.startup_plans:
@@ -667,6 +677,7 @@ class Sandbox:
                 "run_id":self.run_id, "has_recording":bool(self.frames or self.state),
                 "trace_available":self.archive_ready,
                 "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
+                "flow_profile": {"origins":list(self.flow_baseline), "next":min(self.flow_schedule, default=None)},
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
                 "experiment": self.experiment, "berlin_trial": self.berlin_trial, "coach_trial": self.coach_trial,
@@ -701,6 +712,8 @@ class Sandbox:
                   "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
                   "berlin_left_policy": {"allow_unmarked_left"},
+                  "flow_import": {"source", "run_id", "expected_step"},
+                  "flow_clear": {"run_id", "expected_step"},
                   "demand": {"link_id", "vehicles_per_minute", "expected_step"},
                   "phase": {"cross_id", "phase_id", "expected_step"},
                   "phase_intervene": {"cross_id", "phase_id", "run_id", "hold_steps"},
@@ -729,7 +742,7 @@ class Sandbox:
                 raise ValueError('对照种子必须是 0–4294967295 的整数。')
             scenario = resolve_preset('ramp', self.data_dir/'scenarios'/'coach-trial')
             return self._load('ramp', scenario, seed, coach={'stream':stream,'vehicle':vehicle})
-        if self.coach_trial and action in ('model','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
+        if self.coach_trial and action in ('model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
             raise ValueError('对照模式锁定车流、配时和车辆位置。普通匝道模式可自行调参。')
         if action == 'run_berlin':
             flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
@@ -816,7 +829,25 @@ class Sandbox:
                                                    request['expected_step'])
                 self._refresh()
                 return receipt
+            elif action in ('flow_import', 'flow_clear'):
+                if (self.mode != 'paused' or request['run_id'] != self.run_id
+                        or request['expected_step'] != self.state['step']):
+                    raise EngineError('请暂停并重新预览当前场景。')
+                if action == 'flow_import':
+                    if self.flow_baseline:
+                        raise ValueError('请先撤销上一份流量表。')
+                    rows, self.flow_schedule, self.flow_baseline = parse_profile(request['source'], self.state)
+                    self.flow_open = any(row['end_step'] is None for row in rows)
+                    return {'rows':len(rows), 'origins':list(self.flow_baseline)}
+                for link, rate in self.flow_baseline.items():
+                    self.engine.set_demand(link, rate, self.state['step'])
+                self.flow_baseline, self.flow_schedule = {}, {}
+                self._refresh()
             elif action == 'demand':
+                if type(request['link_id']) is not int:
+                    raise ValueError('入口编号需为整数。')
+                if request['link_id'] in self.flow_baseline:
+                    raise ValueError('该入口由流量表控制，请先撤销流量表。')
                 if self.mode != 'paused':
                     raise EngineError('Pause before editing demand')
                 receipt = self.engine.set_demand(request['link_id'], request['vehicles_per_minute'], request['expected_step'])
@@ -909,6 +940,7 @@ class Sandbox:
                 for link in geometry['links']:
                     link['layer'] = layers[link['id']]
             engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
+            engine.get_state(initialize=True)  # expose editable origins without generating traffic
             trial, coach_observer = None, None
             if coach:
                 edge = compiled['edge_ids']
@@ -972,6 +1004,7 @@ class Sandbox:
         self.berlin_trial = None
         self.coach_trial = None
         self.coach_observer = None
+        self.flow_schedule, self.flow_baseline = {}, {}
         self.mode, self.error = "stopped", None
 
     def close(self):
@@ -1156,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Use the loopback server URL"})
             return
         path = urlsplit(self.path).path
-        if path not in ('/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
+        if path not in ('/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
                         '/api/roadnet/osm/preview', '/api/roadnet/osm/compile',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
@@ -1178,6 +1211,17 @@ class Handler(BaseHTTPRequestHandler):
             sandbox = self.server.sandbox
             if path == '/api/command':
                 result = sandbox.command(request)
+            elif path in ('/api/flow/preview','/api/flow/apply'):
+                if not isinstance(request, dict) or set(request) != {'source','run_id','expected_step'}:
+                    raise ValueError('流量文件格式无效。')
+                if path.endswith('/preview'):
+                    with sandbox.changed:
+                        if (not sandbox.state or sandbox.mode != 'paused' or sandbox.coach_trial
+                                or request['run_id'] != sandbox.run_id or request['expected_step'] != sandbox.state['step']):
+                            raise ValueError('请暂停普通场景后预览。')
+                        result = {'rows':parse_profile(request['source'],sandbox.state)[0]}
+                else:
+                    result = sandbox.command(dict(action='flow_import', **request))
             elif path == '/api/v1/map-jobs':
                 result = sandbox.map_jobs.submit(request)
             elif path == '/api/ai/config':
