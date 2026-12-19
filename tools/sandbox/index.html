@@ -268,10 +268,19 @@
         <details class="agent-config">
           <summary>模型 API 设置</summary>
           <form id="agent-config">
-            <label>API 地址<input id="agent-endpoint" type="url" placeholder="https://example.com/v1/chat/completions" required></label>
-            <label>模型名称<input id="agent-model" required></label>
-            <label>API Key<input id="agent-key" type="password" autocomplete="off" required></label>
-            <button>保存到当前会话</button>
+            <div class="api-intro"><strong>模型连接</strong><small>兼容 Chat Completions · 仅当前服务会话</small></div>
+            <label>服务选择<select id="agent-provider"><option value="">自定义兼容服务</option><option value="http://127.0.0.1:1234/v1/chat/completions">本地服务 · 1234</option><option value="https://api.openai.com/v1/chat/completions">OpenAI</option></select></label>
+            <label>模型名称<input id="agent-model" placeholder="服务提供的模型 ID" spellcheck="false" required></label>
+            <label class="api-wide">API 地址<input id="agent-endpoint" type="url" placeholder="https://example.com/v1/chat/completions" spellcheck="false" required></label>
+            <label class="api-wide" for="agent-key">API Key</label>
+            <div class="api-wide api-key-row"><input id="agent-key" type="password" placeholder="输入密钥" spellcheck="false" autocomplete="off" required>
+              <button type="button" id="agent-reveal" aria-pressed="false">显示</button></div>
+            <details class="api-wide"><summary>高级设置与连接说明</summary>
+              <label>浏览器等待上限（秒）<input type="number" id="agent-timeout" min="5" max="120" value="30" required></label>
+              <small>测试会向上方地址发送一条简短请求，可能计费。请核对地址。仅本机允许 HTTP，保存后输入框会清空。</small>
+            </details>
+            <div class="api-wide actions"><button type="button" id="agent-test">测试连接</button><button class="primary">保存到当前会话</button></div>
+            <output id="agent-result" class="api-wide" role="status"></output>
           </form>
         </details>
         <form id="agent-request">

@@ -2669,12 +2669,49 @@ function setupExperimentAgent() {
     setDraft(undefined);
     renderAgentControls();
   };
-  element('agent-config').onsubmit = onSubmit(async () => {
+  const config=element('agent-config'), keyField=element('agent-key'), result=element('agent-result');
+  const hideKey=()=>{
+    keyField.type='password';
+    element('agent-reveal').textContent='显示';
+    element('agent-reveal').setAttribute('aria-pressed','false');
+  };
+  element('agent-reveal').onclick=()=>{
+    if(keyField.type==='text')return hideKey();
+    keyField.type='text';
+    element('agent-reveal').textContent='隐藏';
+    element('agent-reveal').setAttribute('aria-pressed','true');
+  };
+  config.oninput=()=>{result.textContent='';};
+  element('agent-provider').onchange=event=>{
+    element('agent-endpoint').value=event.target.value;
+    keyField.value='';
+    hideKey();
+  };
+  element('agent-endpoint').oninput=()=>{element('agent-provider').value='';};
+  function apiSettings() {
+    return {endpoint:element('agent-endpoint').value.trim(),
+      model:element('agent-model').value.trim(),api_key:keyField.value};
+  }
+  const probe=onSubmit(async()=>{
+    hideKey();
+    result.textContent='正在测试…';
+    try {
+      const data=await apiPost('/api/ai/test',apiSettings(),element('agent-timeout').valueAsNumber*1000);
+      result.dataset.ok=String(data.connected);
+      result.textContent=data.connected?'模型已响应 · 尚未保存':
+        '连接失败'+(data.status?' · HTTP '+data.status:'')+'，请核对地址、模型与密钥。';
+    } catch {
+      result.dataset.ok='false';
+      result.textContent='测试失败，请检查输入格式或等待上限。';
+    } finally {message.textContent='';}
+  });
+  element('agent-test').onclick=event=>{if(config.reportValidity())probe(event);};
+  config.onsubmit = onSubmit(async () => {
     const key = element('agent-key');
-    const data = await apiPost('/api/ai/config', {
-      endpoint: element('agent-endpoint').value.trim(),
-      model: element('agent-model').value.trim(), api_key: key.value,
-    });
+    hideKey();
+    const data = await apiPost('/api/ai/config', apiSettings());
+    result.dataset.ok='true';
+    result.textContent='设置已保存 · 仅当前会话有效';
     key.value = '';
     message.textContent = '模型设置已保存到当前会话。';
     reportStatus(data);
@@ -2682,7 +2719,7 @@ function setupExperimentAgent() {
   element('agent-request').onsubmit = onSubmit(async () => {
     const request = {prompt: element('agent-prompt').value.trim()};
     if (draftEditor.value.trim()) request.draft = readDraft();
-    showResult(await apiPost('/api/ai/suggest', request, 120000));
+    showResult(await apiPost('/api/ai/suggest', request, element('agent-timeout').valueAsNumber*1000));
   });
   element('agent-review').onsubmit = onSubmit(async () => {
     setDraft(undefined);

@@ -1189,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Use the loopback server URL"})
             return
         path = urlsplit(self.path).path
-        if path not in ('/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/suggest',
+        if path not in ('/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
                         '/api/roadnet/osm/preview', '/api/roadnet/osm/compile',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
@@ -1224,6 +1224,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = sandbox.command(dict(action='flow_import', **request))
             elif path == '/api/v1/map-jobs':
                 result = sandbox.map_jobs.submit(request)
+            elif path == '/api/ai/test':
+                result = AiLab.from_config(request).test_connection()
             elif path == '/api/ai/config':
                 result = sandbox.configure_ai(request)
             elif path == '/api/ai/suggest':

@@ -174,7 +174,20 @@ aside { display: grid; gap: 12px; }
 .experiment textarea { resize: vertical; line-height: 1.5; }
 #agent-status, #agent-feedback, #import-feedback { color: var(--muted); font-size: .82rem; }
 #agent-errors { margin: 0; padding-left: 22px; color: #ffb4ad; font-size: .82rem; }
-#agent-config { grid-template-columns: 2fr 1fr 1fr auto; margin-top: 10px; align-items: end; }
+#agent-config {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); margin-top:12px;
+  background:#101f30; border:1px solid #36516b; border-radius:10px; padding:clamp(10px,2vw,20px);
+  justify-items:stretch; gap:12px; max-width:700px;
+}
+#agent-config .api-wide, .api-intro { grid-column:1/-1; min-width:0; }
+.api-intro { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid #2e4559; }
+#agent-config small { color:#a1bbd0; line-height:1.6; }
+#agent-config input,#agent-config select { width:100%; min-width:0; }
+.api-key-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin-top:-7px; }
+#agent-config details label { margin:10px 0; max-width:240px; }
+#agent-result { font-size:.84rem; color:#f8bc7a; }
+#agent-result:empty { display:none; }
+#agent-result[data-ok="true"] { color:#7de1bb; }
 #agent-draft { font-family: Consolas, monospace; tab-size: 2; }
 .preview-options { display: flex; flex-wrap: wrap; gap: 10px; }
 .preview-options label { min-width: 120px; width: auto; }

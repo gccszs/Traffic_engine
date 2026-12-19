@@ -149,20 +149,34 @@ class OpenAICompatibleProvider:
         self.endpoint, self.model, self._api_key = endpoint, model.strip(), api_key
         self._request_function = _open_request if request_function is None else request_function
 
+    def probe(self):
+        """A minimal explicit test. Never expose provider content or credentials."""
+        body = {'model': self.model, 'messages': [{'role':'user','content':'Reply OK.'}]}
+        try:
+            content = self._chat(body, timeout=10)
+            return {'connected': bool(content.strip())}
+        except urllib.error.HTTPError as exc:
+            return {'connected': False, 'status': exc.code}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+            return {'connected': False}
+
     def __call__(self, prompt, draft):
         body = {'model': self.model, 'messages': [
             {'role': 'system', 'content': SYSTEM_PROMPT},
             {'role': 'user', 'content': _json_bytes({'prompt': prompt, 'draft': draft}).decode('utf-8')},
         ]}
+        return _decode(self._chat(body))
+
+    def _chat(self, body, timeout=15):
         request = urllib.request.Request(self.endpoint, method='POST', data=_json_bytes(body), headers={
             'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json',
         })
-        with self._request_function(request, 15) as response:
+        with self._request_function(request, timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
         _require(len(raw) <= MAX_RESPONSE_BYTES, 'oversize model response')
         content = _decode(raw)['choices'][0]['message']['content']
         _require(isinstance(content, str), 'missing model draft')
-        return _decode(content)
+        return content
 
 
 class AiLab:
@@ -186,6 +200,9 @@ class AiLab:
             return cls.from_config(config)
         except ValueError:
             return cls(configuration_error=True)
+
+    def test_connection(self):
+        return self._provider.probe()
 
     def status(self):
         return {'configured': self._provider is not None, 'configuration_error': self._configuration_error}

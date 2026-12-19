@@ -675,6 +675,16 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
+    def test_connection_probe_is_ephemeral(self):
+        config = dict(endpoint='https://example.test/v1/chat/completions', model='mock', api_key='dummy-probe-key')
+        with patch('ai_lab._open_request',return_value=BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')):
+            status, body = self.request('/api/ai/test',json.dumps(config).encode())
+            self.assertEqual((status,json.loads(body)),(200,{'connected':True}))
+        with patch('ai_lab._open_request',side_effect=OSError('dummy-probe-key')):
+            _, body = self.request('/api/ai/test',json.dumps(config).encode())
+            self.assertEqual(json.loads(body),{'connected':False})
+        self.assertFalse(self.server.sandbox.ai_lab.status()['configured'])
+
     def test_import_flow_boundaries_and_validation(self):
         frame = self.command('load', scenario='straight', seed=42)
         data = dict(run_id=frame['run_id'], expected_step=0,
