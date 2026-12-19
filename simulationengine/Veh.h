@@ -13,6 +13,16 @@ class CVeh
 {
 public:
 	int Veh_Type;
+    double BodyLengthM() const { return Veh_Type == 3 ? 14.0 : VEHICLE_LENGTH; }
+    int merge_tail_cross = -1;
+    int trial_origin_ordinal = 0;
+    int merge_wait_steps = 0;
+    int tail_block_steps = 0;
+    int last_tail_leader = -1;
+    int last_tail_block_step = -1;
+    bool MergeTailInCross(int cross) const;
+    bool MergeOutletRoom(int link, int lane, int from_cross);
+    bool RoadFootprintRoom(int link, int lane, int cell) const;
 	int Driver_Type;
 	double Rely_param;
 	int Current_Route_Array[MAX_ROUTE_LENGTH];	//route composed of link id, -1 means no link.

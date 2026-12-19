@@ -1,6 +1,7 @@
 #include "DLLExport.h"
 #include "Global.h"
 #include "pch.h"
+#include "CoachTrial.h"
 #include "TrafficSim.h"
 #include <fstream>
 #include <iostream>
@@ -166,7 +167,44 @@ std::string HandleOpe(std::string msg, std::string addition)
 	boost::json::object ope_args;// 获取参数
 	if (json_obj.as_object().contains("data")) ope_args = json_obj.at("data").as_object();
 	
-    if (ope == "getsignals") {
+    if (ope == "setcoachtrial") {
+        const auto main = ope_args.at("Main").as_int64(), ramp = ope_args.at("Ramp").as_int64();
+        const auto outlet = ope_args.at("Outlet").as_int64(), target = ope_args.at("Target").as_int64();
+        const auto ordinal = ope_args.at("Ordinal").as_int64();
+        const auto as_coach = ope_args.at("Coach").as_bool();
+        if (coach_trial.enabled || !g_at_step_boundary || !SimOpe::IsBlocked() || simu_time != 0)
+            throw std::invalid_argument("Coach trial must be configured before stepping");
+        SimOpe::InitSimEnv();
+        if (Car_Moving_Model_Type != 'F' || Meter_Per_Cell != 1 || Pixel_Per_Cell != 1 ||
+            main < 0 || ramp < 0 || outlet < 0 || main >= G_Link_Number || ramp >= G_Link_Number ||
+            outlet >= G_Link_Number || main == ramp || (target != main && target != ramp) ||
+            ordinal < 1 || ordinal > 1000)
+            throw std::invalid_argument("Coach trial requires an unstarted metric F ramp fixture");
+        auto* a = Link_Array[main]; auto* b = Link_Array[ramp]; auto* out = Link_Array[outlet];
+        if (!a || !b || !out || !a->Is_Origin || !b->Is_Origin || !out->Is_Dest ||
+            a->End_Object != b->End_Object || a->End_Object != out->Start_Object ||
+            a->End_Object->Object_Type != 'C')
+            throw std::invalid_argument("Expected two approaches and a common receiving road");
+        const int cross = a->End_Object->Object_ID;
+        int chosen = -1;
+        for (int l=0; l<out->Lane_Number; ++l) {
+            bool from_a=false, from_b=false;
+            for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+                auto* line=Cross_Lane_Array[cross][i];
+                if (line && line->End_Link_ID == outlet && line->End_Lane_ID == l && line->Cell_Number>0) {
+                    from_a |= line->Start_Link_ID == main;
+                    from_b |= line->Start_Link_ID == ramp;
+                }
+            }
+            if (from_a && from_b) { chosen=l; break; }
+        }
+        if (chosen < 0) throw std::invalid_argument("No shared merge outlet lane");
+        const auto* probe = ope_args.if_contains("Probe");
+        coach_trial = {true,as_coach,int(main),int(ramp),int(outlet),int(target),int(ordinal),cross,chosen,-1,
+                       probe && probe->as_bool()};
+        SendOpeMsg(boost::json::serialize(boost::json::object{{"result","coach_trial"},{"outlane",chosen},{"cross_id",cross}}), "handleope");
+    }
+    else if (ope == "getsignals") {
         boost::json::array signals;
         for (int i = 0; i < G_Cross_Number; ++i) {
             if (!Cross_Array[i] || !Cross_Array[i]->Controller) continue;
@@ -306,6 +344,17 @@ std::string HandleOpe(std::string msg, std::string addition)
             const auto* v = info.p_veh;
             boost::json::object item;
             item["id"] = info.veh_id;
+            if (coach_trial.enabled) {
+                item["vehicle_type"] = v->Veh_Type == 3 ? "coach" : "car";
+                item["body_length_m"] = v->BodyLengthM();
+                item["origin_link_id"] = v->Start_Link_ID;
+                item["origin_ordinal"] = v->trial_origin_ordinal;
+                item["tail_in_merge"] = v->MergeTailInCross(coach_trial.cross);
+                item["merge_wait_steps"] = v->merge_wait_steps;
+                item["tail_block_steps"] = v->tail_block_steps;
+                item["last_tail_leader"] = v->last_tail_leader;
+                item["last_tail_block_step"] = v->last_tail_block_step;
+            }
             item["speed"] = v->Cur_Spd;
             if (calibrated) item["speed_mps"] = v->Cur_Spd * (v->is_in_cross ? cross_cell_m : Meter_Per_Cell);
             item["in_cross"] = v->is_in_cross;
@@ -337,6 +386,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             }
             vehicles.push_back(std::move(item));
         }
+        if (coach_trial.enabled) state["trial_vehicle_id"] = coach_trial.subject;
         state["active_vehicles"] = active;
         state["generated_vehicles"] = Total_Veh_Number;
         state["exited_vehicles"] = Out_Veh_Number;

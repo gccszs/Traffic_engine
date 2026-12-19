@@ -12,6 +12,7 @@ public:
 	~COrigin(void);
 
 public:
+	int trial_departures = 0;
 	int Located_Link_ID;
 	int Located_Cell_ID;
 	int Demand;

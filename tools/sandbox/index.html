@@ -24,6 +24,7 @@
       <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false">地图</button>
       <label>场景<select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
       <button id="scenario-preview-open" type="button" aria-controls="scenario-preview" aria-expanded="false">路网预览</button>
+      <button id="coach-open" type="button" aria-controls="coach-config" aria-expanded="false">匝道车型对照</button>
       <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
       <button id="load">载入场景</button>
       <div class="actions">
@@ -35,6 +36,17 @@
       <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
       <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
       <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>
+    </section>
+    <section id="coach-config" class="panel detail coach-config" aria-labelledby="coach-config-title" hidden>
+      <h2 id="coach-config-title">高架匝道 · 单车替换对照</h2>
+      <p class="muted">主线 16 辆/分钟，匝道 8 辆/分钟，固定配时和 Gipps 跟驰。只替换所选入口的第一辆车，每轮 240 步。</p>
+      <form id="coach-form" class="toolbar">
+        <label>替换入口<select id="coach-stream"><option value="ramp">客车从匝道并入</option><option value="main">客车在主线行驶</option></select></label>
+        <label>目标车型<select id="coach-vehicle"><option value="coach">长途大客车 · 14 m</option><option value="car">轿车对照 · 5 m</option></select></label>
+        <label>对照种子<input id="coach-seed" type="number" min="0" max="4294967295" required value="723"></label>
+        <button class="primary" id="coach-load" type="submit">载入对照</button>
+      </form>
+      <p class="muted">载入后可运行或单步。切换车型会开始新一轮，要保留上一轮请先导出离线回放。</p>
     </section>
     <section id="scenario-preview" class="panel scenario-preview" aria-labelledby="scenario-preview-title" hidden>
       <div>
@@ -135,6 +147,31 @@
         <section id="replay-controls" class="toolbar panel" aria-label="回放控制" hidden>
           <button id="replay-play" class="primary" type="button">播放</button>
           <label class="timeline">回放时间轴<input id="timeline" type="range" min="0" value="0"></label>
+        </section>
+        <section id="coach-observations" class="panel detail coach-observations" aria-labelledby="coach-observe-title" hidden>
+          <div class="event-head"><div><h2 id="coach-observe-title">合流观测</h2>
+            <p id="coach-observe-label" class="muted"></p></div>
+            <a id="coach-replay-download" class="button-link" href="/api/replay.html" download="coach-merge-replay.html">导出本轮回放</a>
+          </div>
+          <div class="coach-readouts">
+            <p><span>目标车尾</span><strong id="coach-tail-state"></strong></p>
+            <p><span>本步等待</span><strong id="coach-wait-count"></strong></p>
+            <p><span>本步净车距</span><strong id="coach-gap-now"></strong></p>
+            <p><span>本步制动</span><strong id="coach-brake-now"></strong></p>
+          </div>
+          <div class="coach-observe-actions">
+            <label>观察车辆<select id="coach-observe-car"></select></label>
+            <button id="coach-jump-tail" type="button" hidden>跳到车尾清空</button>
+            <button id="coach-jump-wait" type="button" hidden>跳到首个等待</button>
+            <a id="coach-vehicle-export" class="button-link" hidden>导出车辆 CSV</a>
+          </div>
+          <div class="coach-plots">
+            <svg id="coach-gap-chart" role="img" aria-label="观察车辆的净车距趋势" viewBox="0 0 360 112"></svg>
+            <svg id="coach-brake-chart" role="img" aria-label="观察车辆的制动趋势" viewBox="0 0 360 112"></svg>
+          </div>
+          <p id="coach-wait-label" class="muted"></p>
+          <ul id="coach-waiting" aria-label="本步受阻车辆"></ul>
+          <p class="muted">只统计合流空间等待，不含红灯。净距量到同车道前车的车尾；制动只在连续同路段采样时计算。图表缺样处不连线。</p>
         </section>
         <section class="panel detail event-panel" aria-labelledby="event-title">
           <div class="event-head"><h2 id="event-title">控制记录</h2><div class="watch-actions">

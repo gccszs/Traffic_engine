@@ -107,6 +107,14 @@ class EngineClient:
             return self._wait(lambda x:x.get('result')=='state',time.monotonic()+self.timeout,
                               waiting_for='getstate')
 
+    def configure_coach_trial(self, *, main, ramp, outlet, target, ordinal, coach, probe=False):
+        """Configure the opt-in metric merge fixture before its first step."""
+        with self.lock:
+            self._send('setcoachtrial', {'Main':main, 'Ramp':ramp, 'Outlet':outlet,
+                'Target':target, 'Ordinal':ordinal, 'Coach':coach, 'Probe':probe})
+            return self._wait(lambda x:x.get('result')=='coach_trial',
+                              time.monotonic()+self.timeout, waiting_for='coach trial')
+
     def step(self, count=1):
         if type(count) is not int or not 1<=count<=10000:raise ValueError('count must be integer 1..10000')
         with self.lock:

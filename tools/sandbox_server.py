@@ -21,6 +21,7 @@ import webbrowser
 import xml.etree.ElementTree as ET
 
 from ai_lab import AiLab
+from coach_observation import CoachObservation
 from berlin_junction import LEFT_WEIGHT, REVIEW_ITEMS, compile_berlin, describe as describe_berlin
 from engine_client import EngineClient, EngineError
 from decision_provider import JevProvider
@@ -57,6 +58,7 @@ OBSERVATION_FIELDS = {
 }
 MAX_REPLAY_FRAMES = 180
 MAX_REPLAY_VEHICLE_SAMPLES = 60_000
+COACH_TRIAL_STEPS = 240
 
 
 def invalid_constant(value):
@@ -193,6 +195,8 @@ class Sandbox:
         self.error = None
         self.experiment = None
         self.berlin_trial = None
+        self.coach_trial = None
+        self.coach_observer = None
         self.events = deque(maxlen=128)
         self.frames = deque()
         self.replay_vehicle_samples = 0
@@ -229,16 +233,22 @@ class Sandbox:
         # A stable, illustrative mix for sandbox inspection. This only annotates
         # snapshots; the native engine does not apply type-specific dynamics.
         for vehicle in state["vehicles"]:
-            vehicle["display_vehicle_type"] = {3: 'bus', 7: 'truck'}.get(vehicle["id"] % 12, 'car')
+            native_type = vehicle.get('vehicle_type')
+            vehicle["display_vehicle_type"] = ('bus' if native_type == 'coach' else 'car') if native_type else (
+                {3: 'bus', 7: 'truck'}.get(vehicle["id"] % 12, 'car'))
         return state, engine.get_signals()["signals"]
 
     def _refresh(self, *, advance=False):
         self.state, self.signals = self._snapshot(self.engine)
+        if self.coach_observer:
+            self.coach_observer.update(self.state)
         self.metrics, self.demand = self.traffic.read(self.state, self.signals, advance=advance)
 
     def _advance(self, count):
         if self.experiment:
             count = min(count, self.experiment['duration_steps'] - self.state['step'])
+        if self.coach_trial:
+            count = min(count, COACH_TRIAL_STEPS-self.state['step'])
         for _ in range(count):
             self.engine.step(1)
             self._refresh(advance=True)
@@ -263,7 +273,8 @@ class Sandbox:
             self._capture()
 
     def _experiment_finished(self):
-        return self.experiment is not None and self.state['step'] >= self.experiment['duration_steps']
+        return ((self.experiment is not None and self.state['step'] >= self.experiment['duration_steps']) or
+                (self.coach_trial is not None and self.state['step'] >= COACH_TRIAL_STEPS))
 
     def _apply_policy(self):
         for controller in self.signals:
@@ -315,7 +326,8 @@ class Sandbox:
                 self.replay_vehicle_samples -= len(self.frames.pop()['state']['vehicles'])
             self.frames.append(frame)
             self.replay_vehicle_samples += len(self.state['vehicles'])
-            while len(self.frames) > 1 and (len(self.frames) > MAX_REPLAY_FRAMES or
+            window = COACH_TRIAL_STEPS + 1 if self.coach_trial else MAX_REPLAY_FRAMES
+            while len(self.frames) > 1 and (len(self.frames) > window or
                                            self.replay_vehicle_samples > MAX_REPLAY_VEHICLE_SAMPLES):
                 self.replay_vehicle_samples -= len(self.frames.popleft()['state']['vehicles'])
             if self.archive_ready:
@@ -537,7 +549,7 @@ class Sandbox:
                 "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
-                "experiment": self.experiment, "berlin_trial": self.berlin_trial,
+                "experiment": self.experiment, "berlin_trial": self.berlin_trial, "coach_trial": self.coach_trial,
                 "startup_signals": [{**item, 'fixed_plan': self.startup_plans.get(cross),
                                      'fixed_order': list(self.startup_plans[cross]) if cross in self.startup_plans else None}
                                     for cross,item in self.startup_phases.items()] if self.state and self.state['step'] == 0 else [],
@@ -566,6 +578,7 @@ class Sandbox:
         fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
                   "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "policy": {"policy"},
                   "load_job": {"job_id"},
+                  "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
                   "berlin_left_policy": {"allow_unmarked_left"},
                   "demand": {"link_id", "vehicles_per_minute", "expected_step"},
@@ -588,6 +601,16 @@ class Sandbox:
             return self._view()
 
     def _command(self, action, request):
+        if action == 'load_coach_trial':
+            stream, vehicle, seed = (request[key] for key in ('stream','vehicle','seed'))
+            if stream not in ('ramp','main') or vehicle not in ('car','coach'):
+                raise ValueError('请选择客车来源和对照车型。')
+            if type(seed) is not int or not 0 <= seed <= 0xffffffff:
+                raise ValueError('对照种子必须是 0–4294967295 的整数。')
+            scenario = resolve_preset('ramp', self.data_dir/'scenarios'/'coach-trial')
+            return self._load('ramp', scenario, seed, coach={'stream':stream,'vehicle':vehicle})
+        if self.coach_trial and action in ('model','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
+            raise ValueError('对照模式锁定车流、配时和车辆位置。普通匝道模式可自行调参。')
         if action == 'run_berlin':
             flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
             if (flow not in ('quick', 'review') or type(allow) is not bool or not isinstance(reviewed, list)
@@ -730,7 +753,7 @@ class Sandbox:
                 return receipt
         return None
 
-    def _load(self, name, scenario, seed, *, variant=None, startup_plans=None):
+    def _load(self, name, scenario, seed, *, variant=None, startup_plans=None, coach=None):
         timeout = 60 if os.name == 'posix' and os.environ.get('SIMENGPI_WINE') else 15
         stage, engine = None, None
         traffic = TrafficMetrics()
@@ -760,7 +783,20 @@ class Sandbox:
                     cross, plan = entry
                     proposed[cross] = validate_phase_plan(plan, set(draft_phases[cross]['configurable_phases']), 5)
             engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
+            trial, coach_observer = None, None
+            if coach:
+                edge = compiled['edge_ids']
+                main, ramp, outlet = (edge[key] for key in ('west_to_merge','ramp_to_merge','merge_to_east'))
+                receipt = engine.configure_coach_trial(main=main, ramp=ramp, outlet=outlet,
+                    target=ramp if coach['stream']=='ramp' else main, ordinal=1, coach=coach['vehicle']=='coach')
+                engine.set_following('G',0)
+                trial = {**coach,'seed':seed,'main':main,'ramp':ramp,'outlet':outlet,
+                         'cross_id':receipt['cross_id'],'outlane':receipt['outlane'],
+                         'duration_steps':COACH_TRIAL_STEPS}
+                coach_observer = CoachObservation()
             state, signals = self._snapshot(engine)
+            if coach_observer:
+                coach_observer.update(state)
             if variant:
                 engine.set_following(variant['model'], state['step'])
                 state, signals = self._snapshot(engine)
@@ -775,6 +811,7 @@ class Sandbox:
         self.engine = engine
         self.map_stage = stage
         self.state, self.signals = state, signals
+        self.coach_trial, self.coach_observer = trial, coach_observer
         self.scenario, self.geometry = name, geometry
         self.run_id = self.revision + 1
         try:
@@ -793,6 +830,7 @@ class Sandbox:
         self.signal_plans.clear()
         self.signal_overrides.clear()
         self.startup_phases, self.startup_plans = draft_phases, proposed
+        return trial
 
     def _stop(self):
         if self.engine:
@@ -806,6 +844,8 @@ class Sandbox:
         self.metrics = {}
         self.experiment = None
         self.berlin_trial = None
+        self.coach_trial = None
+        self.coach_observer = None
         self.mode, self.error = "stopped", None
 
     def close(self):

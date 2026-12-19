@@ -543,6 +543,52 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(stopped["mode"], "stopped")
         self.assertIsNone(stopped["state"])
 
+    def test_coach_trial_live_and_replay_observations(self):
+        self.command('load_coach_trial', stream='ramp', vehicle='truck', seed=723, status=400)
+        timelines = {}
+        for stream in ('ramp','main'):
+            for kind in ('car','coach'):
+                loaded = self.command('load_coach_trial', stream=stream, vehicle=kind, seed=723)
+                run = loaded['run_id']
+                self.assertEqual((loaded['scenario'], loaded['mode'], loaded['state']['step']), ('ramp','paused',0))
+                self.assertEqual((loaded['coach_trial']['stream'],loaded['coach_trial']['vehicle']), (stream,kind))
+                self.command('policy', status=400, policy='pressure')
+                final = self.command('step',count=80)
+                replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+                frames = json.loads(replay)['frames']
+                subject = final['state']['trial_vehicle_id']
+                cars = [v for row in frames for v in row['state']['vehicles'] if v['id']==subject]
+                self.assertTrue(cars)
+                self.assertTrue(all(v['vehicle_type']==kind and v['body_length_m']==(14 if kind=='coach' else 5) for v in cars))
+                self.assertEqual(max(sum(v['vehicle_type']=='coach' for v in row['state']['vehicles']) for row in frames),
+                                 1 if kind=='coach' else 0)
+                live = final['state']['coach_merge']
+                self.assertIsNotNone(live['tail_clear_step'])
+                before = frames[live['tail_clear_step']-1]['state']['coach_merge']
+                self.assertEqual(before['tail_state'],'tail_occupies')
+                clear = frames[live['tail_clear_step']]['state']['coach_merge']
+                self.assertEqual(clear['tail_state'],'cleared')
+                waiters = [v for row in frames for v in row['state']['coach_merge']['waiting']
+                           if v['blocker_id']==subject]
+                if kind=='coach':
+                    self.assertTrue(waiters)
+                self.assertTrue(any(v['net_gap_m'] is not None and v['braking_mps2'] is not None
+                                    for row in frames for v in row['state']['vehicles']))
+                timelines[stream,kind]=[(row['state']['step'], row['state']['generated_vehicles']) for row in frames]
+                path = f'/api/trace.csv?run={run}&kind=vehicle&to_step=80&id={subject}'
+                trace = self.read(path).decode('utf-8-sig')
+                self.assertIn('body_length_m',trace)
+                self.assertIn('braking_mps2',trace)
+            self.assertEqual(timelines[stream,'car'],timelines[stream,'coach'])
+        for count in [100,100]:
+            final=self.command('step',count=count)
+        self.assertEqual((final['mode'],final['state']['step']),('paused',240))
+        replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+        self.assertEqual([f['state']['step'] for f in json.loads(replay)['frames']], list(range(241)))
+        self.command('run',status=409)
+        normal=self.command('load',scenario='ramp',seed=723)
+        self.assertIsNone(normal['coach_trial'])
+
     def test_preset_preview_and_pre_run_plan(self):
         before = json.loads(self.read('/api/state'))
         junction = json.loads(self.read('/api/scenario-preview?scenario=junction'))

@@ -7,7 +7,7 @@ const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运�
 const stageLabels = {legacy: '固定配时', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -204,14 +204,14 @@ async function command(action, data = {}) {
   if (pending) return;
   pending = true;
   feedback('');
-  if (['run', 'stop', 'load', 'load_job', 'run_berlin'].includes(action)) element('map-edit-status').textContent = '';
+  if (['run', 'stop', 'load', 'load_job', 'run_berlin', 'load_coach_trial'].includes(action)) element('map-edit-status').textContent = '';
   renderControls();
   try {
     const result = await readResponse(await fetch('/api/command', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, ...data}), signal: AbortSignal.timeout(30000),
     }));
-    if (['load', 'load_job', 'run_berlin', 'stop'].includes(action)) inspectObject(undefined);
+    if (['load', 'load_job', 'run_berlin', 'load_coach_trial', 'stop'].includes(action)) inspectObject(undefined);
     online = true;
     acceptFrame(result);
     return true;
@@ -257,15 +257,18 @@ function renderControls() {
   speedUnitSelector.disabled = !frame?.state?.units;
   speedUnitSelector.title = speedUnitSelector.disabled ? '当前数据没有可验证的物理量纲' : '只切换显示单位，不改变仿真';
   const loaded = !replayFrames && online && Boolean(frame?.state) && frame.mode !== 'error';
+  const trialLocked = Boolean(frame?.coach_trial);
+  const trialEnded = trialLocked && frame.state?.step >= frame.coach_trial.duration_steps;
+  element('coach-load').disabled = pending || !online;
   element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
   syncBerlinControls();
-  element('run').disabled = pending || !loaded || running;
+  element('run').disabled = pending || !loaded || running || trialEnded;
   element('pause').disabled = pending || !loaded || !running;
-  element('step').disabled = pending || !loaded || running;
+  element('step').disabled = pending || !loaded || running || trialEnded;
   element('stop').disabled = pending || !online || frame?.mode === 'stopped';
-  element('model').disabled = pending || !loaded;
-  element('policy').disabled = pending || !loaded;
-  element('apply-demand').disabled = pending || !loaded || running;
+  element('model').disabled = pending || !loaded || trialLocked;
+  element('policy').disabled = pending || !loaded || trialLocked;
+  element('apply-demand').disabled = pending || !loaded || running || trialLocked;
   if (frame?.provider_available && !element('policy').querySelector('[value="jev"]')) {
     element('policy').append(new Option('Jev', 'jev'));
   }
@@ -284,10 +287,12 @@ function renderControls() {
   if (frame) element('rate').value = frame.rate;
   if (frame) element('policy').value = frame.policy;
   document.querySelectorAll('[data-signal-save], [data-signal-clear]').forEach(button => {
-    button.disabled = pending || (!loaded && !previewSignalContext) || button.dataset.available === 'false';
+    button.disabled = pending || (!loaded && !previewSignalContext) || (trialLocked && !previewSignalContext) ||
+      button.dataset.available === 'false';
   });
   document.querySelectorAll('[data-phase]').forEach(button => {
     const reason = replayFrames ? '回放是只读的，不能干预实时信号。' :
+      trialLocked ? '车型对照锁定信号配时，以便比较同一空当。' :
       previewSignalContext || frame?.state?.step === 0 ? '开跑前可配置配时，临时放行需要引擎先推进一仿真步。' :
       !loaded ? '当前没有可控制的实时场景。' :
       pending ? '正在等待引擎返回上一项操作的结果。' : button.dataset.reason || '';
@@ -1177,6 +1182,7 @@ function inspectObject(target) {
   selection = target;
   setDrawer('detail', Boolean(target) || detailsPinned);
   renderSelection();
+  renderCoachObservation();
   if (frame) { renderSignals(); renderControls(); }
   drawMap();
 }
@@ -1280,7 +1286,7 @@ function renderEvents() {
   const expanded = toggle.getAttribute('aria-expanded') === 'true';
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
-  const keys = new Set(['load','load_job','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
+  const keys = new Set(['load','load_job','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
     'demand','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
@@ -1384,7 +1390,10 @@ function render() {
   element('map-count').textContent = state && frame.geometry
     ? `${frame.geometry.links.length} 条路段 · ${frame.geometry.junctions.length} 个路口` : '';
   element('map-message').hidden = Boolean(state);
-  element('fleet-note').hidden = !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
+  element('fleet-note').hidden = !frame.coach_trial && !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
+  element('fleet-note').textContent = frame.coach_trial ?
+    '实体车型对照 · 车头坐标来自引擎 · 黄框为合流等待 · 青色尾标表示车尾仍占合流口' :
+    '混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格';
   if (frame.error) feedback(frame.error);
   renderSignals();
   renderDemand();
@@ -1393,9 +1402,129 @@ function render() {
   renderEvents();
   renderWatch();
   renderSelection();
+  renderCoachObservation();
   drawMap();
   drawTrend();
 }
+
+let coachObservationKey;
+const coachCarSelect = element('coach-observe-car');
+const coachTailLabels = {not_arrived:'尚未入网', approach:'接近合流口', inside:'车头在连接道内',
+  tail_occupies:'车头已进入出口，车尾仍占口', cleared:'车尾已清空', exited:'已离网'};
+const coachStreamLabel = (link, trial) => link === trial.ramp ? '匝道' : link === trial.main ? '主线' : '未知入口';
+const coachMetric = (value, unit) => Number.isFinite(value) ? `${value.toFixed(1)} ${unit}` : '—';
+
+function coachChart(svg, samples, step, field, title, unit) {
+  const ns = 'http://www.w3.org/2000/svg';
+  svg.replaceChildren();
+  const put = (tag, attrs, value) => {
+    const child = document.createElementNS(ns, tag);
+    for (const [name,value] of Object.entries(attrs)) child.setAttribute(name, value);
+    if (value != null) child.textContent = value;
+    svg.append(child);
+  };
+  const lo = samples[0]?.step ?? step;
+  const hi = Math.max(lo+1,samples.at(-1)?.step ?? step);
+  const valid = samples.filter(s=>Number.isFinite(s[field]));
+  const cap = Math.max(1, Math.ceil(Math.max(0,...valid.map(s=>s[field]))));
+  const x = t=>38+(t-lo)/(hi-lo)*301;
+  const y = v=>84-v/cap*57;
+  const text = (a,b,s) => put('text',{x:a,y:b,fill:'#c4d7e8','font-size':10},s);
+  text(9,15,`${title}（${unit}）`);
+  for (const tick of [0,cap/2,cap]) {
+    put('line',{x1:38,y1:y(tick),x2:339,y2:y(tick),stroke:'#324c62'});
+    text(8,y(tick)+4,`${tick}`);
+  }
+  text(37,103,`${lo}`);
+  text(307,103,`${hi} 步`);
+  const cursor = x(step);
+  put('line',{x1:cursor,x2:cursor,y1:23,y2:86,stroke:'#ffcf71','stroke-dasharray':'3 3'});
+  if (!valid.length) { text(106,62,'这辆车暂无有效采样'); return; }
+  let path='', previous;
+  for (const sample of valid) {
+    const a=x(sample.step), b=y(sample[field]);
+    path += `${previous===sample.step-1?'L':'M'}${a},${b} `;
+    if (previous!==sample.step-1) put('circle',{cx:a,cy:b,r:1.4,fill:'#72cffb'});
+    previous=sample.step;
+  }
+  put('path',{d:path,fill:'none',stroke:'#72cffb','stroke-width':1.8});
+}
+
+function renderCoachObservation() {
+  const trial=frame?.coach_trial, state=frame?.state, obs=state?.coach_merge;
+  const panel=element('coach-observations');
+  panel.hidden=!(trial && obs);
+  if (panel.hidden) return;
+  const history=(replayFrames ?? watchFrames).filter(f=>f.run_id===frame.run_id && f.state?.coach_merge);
+  const available = new Map();
+  for (const sample of history) for (const v of sample.state.vehicles) available.set(v.id,v);
+  for (const v of state.vehicles) available.set(v.id,v);
+  const subject = obs.subject_id >= 0 ? obs.subject_id :
+    history.find(f=>f.state.coach_merge.subject_id>=0)?.state.coach_merge.subject_id;
+  const key=`${frame.session_id}/${frame.run_id}`;
+  let chosen = coachObservationKey===key ? coachCarSelect.value : '';
+  coachObservationKey=key;
+  const selectionId = selection?.kind==='vehicle' ? selection.id : null;
+  if (selectionId != null && available.has(selectionId)) chosen=String(selectionId);
+  if (!chosen || !available.has(Number(chosen))) chosen = available.has(subject) ? String(subject) : String(available.keys().next().value ?? '');
+  const optionIds=[...available.keys()].sort((a,b)=>a-b);
+  if (coachCarSelect.dataset.ids !== `${key}/${optionIds.join(',')}`) {
+    coachCarSelect.dataset.ids=`${key}/${optionIds.join(',')}`;
+    coachCarSelect.replaceChildren(...(optionIds.length ? optionIds.map(id=>{
+      const v=available.get(id);
+      return new Option(`${id===subject?'目标车 · ':''}车辆 ${id} · ${coachStreamLabel(v.origin_link_id,trial)}`,id);
+    }) : [new Option('暂无车辆','')]));
+  }
+  coachCarSelect.value=chosen;
+  coachCarSelect.disabled=!optionIds.length;
+  const active=state.vehicles.find(v=>chosen!=='' && v.id===Number(chosen));
+  const samples=history.map(f=>{
+    const v=f.state.vehicles.find(car=>chosen!=='' && car.id===Number(chosen));
+    return {step:f.state.step,net_gap_m:v?.net_gap_m,braking_mps2:v?.braking_mps2};
+  });
+  const round = trial.vehicle==='coach'?'长途大客车':'轿车对照';
+  element('coach-observe-label').textContent =
+    `${trial.stream==='ramp'?'匝道并入':'主线行驶'} · ${round} · 种子 ${trial.seed} · 第 ${state.step}/${trial.duration_steps} 步`;
+  element('coach-tail-state').textContent = `${coachTailLabels[obs.tail_state] ?? '—'}${obs.tail_clear_step==null?'':` · 第 ${obs.tail_clear_step} 步`}`;
+  element('coach-wait-count').textContent = `${obs.waiting.length} 辆`;
+  element('coach-gap-now').textContent = coachMetric(active?.net_gap_m,'m');
+  element('coach-brake-now').textContent = coachMetric(active?.braking_mps2,'m/s²');
+  element('coach-wait-label').textContent = obs.waiting.length ? '正在等合流空当，点击车辆可定位。' : '本步没有记录到合流空当等待。';
+  element('coach-waiting').replaceChildren(...obs.waiting.map(item=>{
+    const row=document.createElement('li'), btn=document.createElement('button');
+    btn.type='button';
+    btn.textContent=`车辆 ${item.id} · ${coachStreamLabel(item.origin_link_id,trial)} · ${item.blocker_id==null?'接收空间不足':`等待车辆 ${item.blocker_id} 车尾清空`}`;
+    btn.onclick=()=>locateObject({kind:'vehicle',id:item.id});
+    row.append(btn);
+    return row;
+  }));
+  coachChart(element('coach-gap-chart'),samples,state.step,'net_gap_m','净车距','m');
+  coachChart(element('coach-brake-chart'),samples,state.step,'braking_mps2','制动幅度','m/s²');
+  element('coach-replay-download').hidden=Boolean(replayFrames);
+  const link=chosen!=='' && traceLink('vehicle',Number(chosen));
+  element('coach-vehicle-export').hidden=!link;
+  if (link) element('coach-vehicle-export').href=link;
+  const cleared = replayFrames?.findIndex(f=>f.state?.coach_merge?.tail_clear_step===f.state.step) ?? -1;
+  let firstWait = replayFrames?.findIndex(f=>f.state?.coach_merge?.waiting.some(v=>v.blocker_id===subject)) ?? -1;
+  if (firstWait < 0) firstWait=replayFrames?.findIndex(f=>f.state?.coach_merge?.waiting.length) ?? -1;
+  for (const [id,idx] of [['coach-jump-tail',cleared],['coach-jump-wait',firstWait]]) {
+    const button=element(id);
+    button.hidden=idx<0;
+    button.onclick=()=>{
+      const timeline=element('timeline');
+      timeline.value=idx;
+      const waiters=replayFrames[idx].state.coach_merge.waiting;
+      const target=id==='coach-jump-tail'?subject:(waiters.find(v=>v.blocker_id===subject) ?? waiters[0])?.id;
+      if (target!=null) coachCarSelect.value=String(target);
+      timeline.dispatchEvent(new Event('input'));
+      if (target!=null) locateObject({kind:'vehicle',id:target});
+    };
+  }
+}
+coachCarSelect.onchange=()=>{
+  if (selection?.kind==='vehicle') inspectObject(undefined);
+  renderCoachObservation();
+};
 
 function prepareCanvas(canvas, context) {
   const {width, height} = canvas.getBoundingClientRect();
@@ -1550,19 +1679,24 @@ function queueSpriteScale(vehicles, laneWidth) {
   return common;
 }
 
-function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
+function drawVehicle(vehicle, center, selected, lanePixels, preview = false, nativeLength = null) {
   const pose = vehiclePoses.get(vehicle.id);
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
   const type = vehicle.display_vehicle_type;
   const image = type === 'truck' || type === 'bus' ? fleetArt[type] : vehicleArt[index];
-  const nominal = vehicleDimensions(lanePixels, type);
+  const nominal = nativeLength ? {length:nativeLength,width:lanePixels*.56} : vehicleDimensions(lanePixels, type);
   const ready = image?.complete && image.naturalWidth && image.naturalHeight && nominal.length >= 7;
   let length = nominal.length, width = nominal.width, source;
   if (ready) {
     source = fleetCrop[type] ?? [0,0,image.naturalWidth,image.naturalHeight];
-    const fit = Math.min(length / source[2], width / source[3]);
-    length = source[2] * fit;
-    width = source[3] * fit;
+    if (nativeLength) width=Math.min(width,length*source[3]/source[2]);
+    else {
+      const fit = Math.min(length / source[2], width / source[3]);
+      length = source[2] * fit;
+      width = source[3] * fit;
+    }
+  } else if (nativeLength) {
+    width=Math.min(width,length*.39);
   }
   const stopped = vehicle.speed === 0;
   ctx.save();
@@ -1572,6 +1706,7 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
   if (preview) ctx.globalAlpha = .75;
   const heading = pose?.heading ?? 0;
   ctx.rotate(heading);
+  if (nativeLength) ctx.translate(-length/2,0);
   if (source) {
     ctx.drawImage(image, ...source, -length / 2, -width / 2, length, width);
   } else {
@@ -1580,17 +1715,23 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false) {
     ctx.roundRect(-length / 2, -width / 2, length, width, width * .22);
     ctx.fill();
   }
-  if (selected || (stopped && length >= 7)) {
+  if (selected || vehicle.merge_wait_now || (stopped && length >= 7)) {
     const pad = Math.min(selected ? 1.5 : .6, length*.095);
     ctx.beginPath();
     ctx.roundRect(-length / 2 - pad, -width / 2 - pad, length + 2 * pad, width + 2 * pad, width * .3);
-    ctx.strokeStyle = selected ? '#8adeff' : '#ffd070';
+    ctx.strokeStyle = vehicle.merge_wait_now ? '#ffbf62' : selected ? '#8adeff' : '#ffd070';
     ctx.lineWidth = selected ? 1.25 : .8;
     ctx.stroke();
   }
+  if (nativeLength && vehicle.tail_in_merge) {
+    ctx.beginPath();
+    ctx.arc(-length/2,0,3.3,0,Math.PI*2);
+    ctx.fillStyle='#66f5e5'; ctx.fill();
+  }
   ctx.restore();
+  const hitCenter = nativeLength ? [center[0]-Math.cos(heading)*length/2,center[1]-Math.sin(heading)*length/2] : center;
   if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id,
-    center, heading, halfLength: Math.max(4, length / 2 + 1.5), halfWidth: Math.max(3, width / 2 + 1.5)});
+    center:hitCenter, heading, halfLength: Math.max(4, length / 2 + 1.5), halfWidth: Math.max(3, width / 2 + 1.5)});
 }
 
 function signalBar(point, endpoint, previous, lanePixels) {
@@ -1825,7 +1966,11 @@ function drawMap() {
         confirmed[1]>=-5 && confirmed[1]<=height+5) coordinates.push(confirmed);
     if (center[0]<-spriteMargin || center[0]>width+spriteMargin ||
         center[1]<-spriteMargin || center[1]>height+spriteMargin) continue;
-    drawVehicle(vehicle, center, moving || inspected, vehicleLanePixels, Boolean(moving));
+    const nativeLength = frame.coach_trial && frame.state.units && vehicle.body_length_m ?
+      vehicle.body_length_m / frame.state.units.meters_per_coordinate * scale : null;
+    const subject=frame.coach_trial && vehicle.id===frame.state.trial_vehicle_id;
+    drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
+      Boolean(moving), nativeLength);
   }
   const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
   const marked = new Set();
@@ -1881,7 +2026,7 @@ function vehicleAt(point) {
 map.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !event.isPrimary || drag) return;
   suppressClick = false;
-  const vehicle = !replayFrames && online && !pending && ['paused', 'running'].includes(frame?.mode)
+  const vehicle = !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
     ? vehicleAt(pointOnMap(event)) : undefined;
   drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
           mapX: viewport.x, mapY: viewport.y, vehicle, scenario: frame?.scenario,
@@ -1968,6 +2113,22 @@ new ResizeObserver(()=>{
   }
 }).observe(element('watch-chart'));
 element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
+element('coach-open').onclick = () => {
+  const panel = element('coach-config');
+  panel.hidden = !panel.hidden;
+  element('coach-open').setAttribute('aria-expanded',String(!panel.hidden));
+};
+element('coach-form').onsubmit = async event => {
+  event.preventDefault();
+  const seed = element('coach-seed');
+  if (!seed.reportValidity()) return;
+  const ok = await command('load_coach_trial', {stream:element('coach-stream').value,
+    vehicle:element('coach-vehicle').value,seed:seed.valueAsNumber});
+  if (ok) {
+    showScenarioPreview(false);
+    element('run').focus({preventScroll:true});
+  }
+};
 element('load').onclick = async () => {
   const seedInput = element('seed');
   if (!seedInput.reportValidity()) return;

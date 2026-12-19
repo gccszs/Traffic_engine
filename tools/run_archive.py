@@ -10,7 +10,9 @@ from traffic_metrics import QUEUE_CELLS
 TRACE_FIELDS = {
     'vehicle': ('step', 'id', 'lifecycle', 'link_id', 'lane_id', 'cell_id', 'in_cross', 'cross_id',
                 'cross_lane_id', 'cross_cell_id', 'x', 'y', 'speed', 'speed_mps', 'destination_link_id',
-                'display_vehicle_type'),
+                'display_vehicle_type', 'vehicle_type', 'body_length_m', 'origin_link_id', 'origin_ordinal',
+                'tail_in_merge', 'merge_wait_steps', 'merge_wait_now', 'merge_blocking_vehicle_id',
+                'leader_id', 'net_gap_m', 'braking_mps2'),
     'road': ('step', 'link_id', 'active_vehicles', 'stationary', 'approach_queue', 'mean_speed_mps'),
     'network': ('step', 'active_vehicles', 'generated', 'exited', 'stationary', 'approach_queue',
                 'mean_speed_mps', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap'),
