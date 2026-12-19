@@ -25,6 +25,9 @@ public:
 	int Road_Id; // on this road
 	int Path_Id; // curve points
 	bool Is_Curve;
+	bool Explicit_Layout = false;
+	bool Explicit_Approach = false;
+	int Explicit_Signal_Slot = -1;
 	int Next_Left_Link;            //next link id, if turn left on this link
 	int Next_Straight_Link;
 	int Next_Right_Link;

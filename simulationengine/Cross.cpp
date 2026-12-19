@@ -4,18 +4,7 @@
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
 
-CCross::CCross()
-	:ACross()
-{
-	int i;
-	for (i = 0; i < 2 * MAX_ENTER_LINK; i++)
-	{
-		Cross_Point[i].x = -1;
-		Cross_Point[i].y = -1;
-	}
-
-	Conflict_Area_Number = 0;
-}
+CCross::CCross() = default;
 CCross::~CCross()
 {
 

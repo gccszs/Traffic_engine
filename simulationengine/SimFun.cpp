@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "SimFun.h"
+#include <cstdlib>
+#include <cmath>
+#include <stdexcept>
 #include <stdexcept>
 #include "EngineOut.h"
 
@@ -594,7 +597,7 @@ int CSimuFun::Get_XML_Cross(xmlDocPtr doc)
 
 		// Cross_Type -> Type of p
 		cross_type = atoi(content);
-		if (cross_type == 0)
+		if (cross_type == 0 || cross_type == EXPLICIT_MOVEMENT_CROSS)
 			p = new CCross;
 		else if (cross_type == 1)
 			p = new CTCross;
@@ -936,6 +939,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 
 	for (int i = 0; i < Length; i++)
 	{
+		bool explicit_layout = false;
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
 		while (cur)
@@ -956,6 +960,8 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					Road_Id = atoi(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Lane_Number"))
 					Lane_Number = atoi(content);
+				else if (!xmlStrcmp(cur->name, BAD_CAST "Explicit_Layout"))
+					explicit_layout = atoi(content) == 1;
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Guidance_or_Not"))
 					Guidance_or_Not = atoi(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Is_Origin"))
@@ -1102,6 +1108,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 		//p = new CLink(pMPA[Link_Start_ID], pMPA[Link_End_ID]);
 
 
+		p->Explicit_Layout = p->Explicit_Layout || explicit_layout;
 		p->Object_ID = Object_Id;
 		//printf("p->Object_ID = %d\n", p->Object_ID);
 		p->Object_Type = 'R';
@@ -1650,7 +1657,9 @@ void CSimuFun::Set_Linking_Object()
 {
 	///put CLink into table
 	for (int i = 0; i < G_Link_Number; i++)
-		if (Link_Array[i]->Start_Object->Object_Type == 'M')
+		if (Link_Array[i]->Explicit_Layout)
+			continue;
+		else if (Link_Array[i]->Start_Object->Object_Type == 'M')
 			if (Link_Array[i]->End_Object->Object_Type == 'M')  //M,M
 				Node_Relation[100 + Link_Array[i]->Start_Object->Object_ID][100 + Link_Array[i]->End_Object->Object_ID] = Link_Array[i];
 			else   //M,C
@@ -2037,6 +2046,81 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 	return Flag;
 }
 
+namespace {
+int MovementAttribute(xmlNodePtr node, const char* name)
+{
+	auto* value = xmlGetProp(node, BAD_CAST name);
+	if (!value) throw std::runtime_error("Missing explicit movement attribute");
+	char* end = nullptr;
+	const long number = std::strtol(reinterpret_cast<const char*>(value), &end, 10);
+	const bool valid = end != reinterpret_cast<char*>(value) && *end == '\0' && number >= 0 && number < 1000;
+	xmlFree(value);
+	if (!valid) throw std::runtime_error("Invalid explicit movement attribute");
+	return static_cast<int>(number);
+}
+}
+
+void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
+{
+	auto* result = getNodeset(doc, BAD_CAST "/Data/Cross[Cross_Type=4]");
+	if (!result) return;
+	for (int i = 0; i < G_Link_Number; ++i)
+	{
+		auto* link = Link_Array[i];
+		if (!link->Explicit_Approach) continue;
+		for (int lane = 0; lane < link->Lane_Number; ++lane)
+		{
+			auto* entry = Lane_Array[i][lane];
+			entry->Left_Turn = entry->Straight_Turn = entry->Right_Turn = false;
+		}
+	}
+	for (int i = 0; i < result->nodesetval->nodeNr; ++i)
+	{
+		auto* node = result->nodesetval->nodeTab[i];
+		for (auto* move = node->children; move; move = move->next)
+		{
+			if (move->type != XML_ELEMENT_NODE) continue;
+			if (!xmlStrcmp(move->name, BAD_CAST "SignalApproach"))
+			{
+				const int source = MovementAttribute(move, "source");
+				const int slot = MovementAttribute(move, "slot");
+				if (source >= G_Link_Number || !Link_Array[source]->Explicit_Approach || slot >= MAX_LINK_NUMBER)
+					throw std::runtime_error("Invalid explicit signal approach");
+				auto* link = Link_Array[source];
+				auto* cross = static_cast<ACross*>(link->End_Object);
+				link->Explicit_Signal_Slot = slot;
+				cross->Explicit_Signal_Approaches = (std::max)(cross->Explicit_Signal_Approaches, slot + 1);
+				continue;
+			}
+			if (xmlStrcmp(move->name, BAD_CAST "Movement")) continue;
+			const int source = MovementAttribute(move, "source");
+			const int target = MovementAttribute(move, "target");
+			const int lanes = MovementAttribute(move, "lanes");
+			auto* value = xmlGetProp(move, BAD_CAST "turn");
+			const char turn = value && xmlStrlen(value) == 1 ? value[0] : 0;
+			xmlFree(value);
+			if (source >= G_Link_Number || target >= G_Link_Number || !Link_Array[source]->Explicit_Approach ||
+				Link_Array[source]->End_Object != Link_Array[target]->Start_Object ||
+				lanes < 1 || lanes >= (1 << Link_Array[source]->Lane_Number) ||
+				(turn != 'L' && turn != 'S' && turn != 'R'))
+				throw std::runtime_error("Invalid explicit movement");
+			auto* link = Link_Array[source];
+			int& next = turn == 'L' ? link->Next_Left_Link : turn == 'S' ? link->Next_Straight_Link : link->Next_Right_Link;
+			if (next >= 0) throw std::runtime_error("Duplicate explicit movement class");
+			next = target;
+			for (int lane = 0; lane < link->Lane_Number; ++lane)
+			{
+				if (!(lanes & (1 << lane))) continue;
+				auto* entry = Lane_Array[source][lane];
+				if (turn == 'L') entry->Left_Turn = true;
+				if (turn == 'S') entry->Straight_Turn = true;
+				if (turn == 'R') entry->Right_Turn = true;
+			}
+		}
+	}
+	xmlXPathFreeObject(result);
+}
+
 void CSimuFun::OnInitObject()
 {
 	//地图文件名，Global.cpp中声明
@@ -2093,6 +2177,7 @@ void CSimuFun::OnInitObject()
 	}
 	Set_Linking_Object();
 	Get_XML_Controller(pDOM);
+	Read_Explicit_Movements(pDOM);
 }
 //将baseline与link关联，建立道路
 void CSimuFun::Enlarge_Link()
@@ -2111,6 +2196,7 @@ void CSimuFun::Set_Object_Relation()
 	CLink* p;
 	for (i = 0; i < G_Cross_Number; i++)	//单交叉口G_Cross_Number=1
 	{
+		if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
 		w = 0;
 		// process column
 		for (j = 0; j < MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER; j++)
@@ -2149,6 +2235,7 @@ void CSimuFun::CCwise_Sort_Link()
 	int q;
 	for (i = 0; i < G_Cross_Number; i++)
 	{
+		if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
 		Segment_Number = Cross_Array[i]->Connected_Segment_Number;
 		p0 = Cross_Array[i]->Object_Coodinate;
 		for (t = 0; t < Segment_Number; t++)
@@ -2422,6 +2509,7 @@ void CSimuFun::Set_Connected_Point()
 	int max_enter_link = -1;
 	for (i = 0; i < G_Cross_Number; ++i)
 	{
+		if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
 		if (0 == Cross_Array[i]->Cross_type || 2 == Cross_Array[i]->Cross_type) {
 			max_enter_link = 8;
 		}
@@ -2497,7 +2585,11 @@ void CSimuFun::Set_Lane_Cell_Coordinate()
 		}*/
 		for (j = 0; j < Link_Array[i]->Lane_Number; j++)
 		{
-			if (!Link_Array[i]->Is_Curve)//straight
+			if (Link_Array[i]->Explicit_Layout)
+			{
+				Lane_Array[i][j]->Set_Directed_Value(BaseLine_Array[Link_Array[i]->Path_Id], j);
+			}
+			else if (!Link_Array[i]->Is_Curve)//straight
 			{
 				if (Lane_Array[i][j] == NULL)
 					std::cout << __LINE__ << __FUNCTION__ << "Err Occurred\n";
@@ -2528,6 +2620,23 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 	Cross_Array[Cross_ID]->Cross_Lane_Number++;
 	Start_Point = Link_Array[Enter_Link_ID]->Lane_Middle_End_Point[Enter_Lane_ID];
 	End_Point = Link_Array[Next_Link_ID]->Lane_Middle_Start_Point[Next_Lane_ID];
+	if (Cross_Array[Cross_ID]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
+	{
+		auto* connector = Cross_Lane_Array[Cross_ID][Cross_Lane_ID];
+		const double dx = End_Point.x - Start_Point.x, dy = End_Point.y - Start_Point.y;
+		connector->Cell_Number = (std::max)(1, static_cast<int>(std::hypot(dx, dy) / Pixel_Per_Cell));
+		if (connector->Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
+			throw std::runtime_error("Explicit movement connector exceeds cell capacity");
+		connector->Turn_Direction = Cross_Lane_Type == 'L' ? 0 : Cross_Lane_Type == 'S' ? 1 : 2;
+		for (int cell = 0; cell < connector->Cell_Number; ++cell)
+		{
+			const double t = (cell + .5) / connector->Cell_Number;
+			auto* entry = new CCell(Start_Point.x + t * dx, Start_Point.y + t * dy, cell);
+			entry->Cross_Lane_ID = Cross_Lane_ID;
+			connector->Cross_Lane_Cell[cell] = entry;
+		}
+		return;
+	}
 	switch (Cross_Lane_Type)
 	{
 	case 'L':
@@ -2585,7 +2694,33 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 	int cross_lane_id = 0;
 	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)
 	{
-		if (0 == Cross_Array[cross_i]->Cross_type) {
+		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
+		{
+			for (int source = 0; source < G_Link_Number; ++source)
+			{
+				auto* link = Link_Array[source];
+				if (link->End_Object != Cross_Array[cross_i]) continue;
+				for (int lane = 0; lane < link->Lane_Number; ++lane)
+				{
+					const auto* entry = Lane_Array[source][lane];
+					const int targets[] = {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link};
+					const bool allowed[] = {entry->Left_Turn, entry->Straight_Turn, entry->Right_Turn};
+					const char turns[] = {'L', 'S', 'R'};
+					for (int turn = 0; turn < 3; ++turn)
+					{
+						if (!allowed[turn] || targets[turn] < 0) continue;
+						const int count = Link_Array[targets[turn]]->Lane_Number;
+						for (int exit = 0; exit < count; ++exit)
+						{
+							if (cross_lane_id >= MAX_CROSS_LANE_NUMBER)
+								throw std::runtime_error("Too many explicit movement connectors");
+							Add_Cross_Lane(cross_i, cross_lane_id++, source, lane, targets[turn], exit, turns[turn]);
+						}
+					}
+				}
+			}
+		}
+		else if (0 == Cross_Array[cross_i]->Cross_type) {
 			for (connect_link_i = 0; connect_link_i < 2 * MAX_ENTER_LINK; connect_link_i++)  //iteration entering link
 			{
 				Enter_Link_ID = Cross_Array[cross_i]->Connected_Link[connect_link_i];
@@ -3078,6 +3213,7 @@ void CSimuFun::Set_Conflict_Area()
 	int max_enter_link;
 	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)   //iterate intersection
 	{
+		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
 		if (0 == Cross_Array[cross_i]->Cross_type || 2 == Cross_Array[cross_i]->Cross_type) {
 			max_enter_link = 4;
 		}
@@ -3151,6 +3287,7 @@ void CSimuFun::Set_Straight_Conflict()
 	double Distance = 0;
 	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)
 	{
+		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
 		if (0 == Cross_Array[cross_i]->Cross_type || 2 == Cross_Array[cross_i]->Cross_type) {
 			max_enter_link = 4;
 		}

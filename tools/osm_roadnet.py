@@ -1,9 +1,12 @@
 """Clip OpenStreetMap driving ways to a small WGS84 selection."""
 import json
 import math
+import os
+from pathlib import Path
 import re
+import subprocess
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, getproxies, proxy_bypass, urlopen
 import xml.etree.ElementTree as ET
 
 from roadnet import COORDINATES, compile_roadnet
@@ -59,26 +62,48 @@ def clip(a, b, bounds):
     return tuple((a[0]+t*dx, a[1]+t*dy) for t in (low, high))
 
 
-def fetch_ways(bounds):
+def fetch_ways(bounds, *, topology=False):
     w, s, e, n = bounds
     query = f'[out:json][timeout:10][maxsize:4194304];way["highway"~"^({DRIVABLE})$"]({s:.7f},{w:.7f},{n:.7f},{e:.7f});out geom;'
+    if topology:
+        box = f'{s:.7f},{w:.7f},{n:.7f},{e:.7f}'
+        query = ('[out:json][timeout:15][maxsize:16777216];'
+                 f'way["highway"]({box})->.roads;'
+                 '(.roads;node(w.roads);rel(bw.roads)["type"~"^restriction"];);out geom;')
     lon, lat = (w+e)/2, (s+n)/2
     regional = ('api' if -25 <= lon <= 45 and 34 <= lat <= 72 else
                 'api-as' if 45 < lon <= 150 and lat >= 0 else None)
     endpoints = (f'{REGIONAL}/{regional}/interpreter', OVERPASS) if regional else (OVERPASS,)
+    if topology:
+        kumi = 'https://overpass.kumi.systems/api/interpreter'
+        endpoints = (*endpoints[:-1], kumi, OVERPASS, 'https://overpass-api.de/api/interpreter')
     empty = None
     for endpoint in endpoints:
         url = endpoint + '?' + urlencode({'data':query})
+        user_agent = 'SimEngPI/1.0 (github.com/gccszs/Traffic_engine)'
         try:
-            req = Request(url, headers={'User-Agent':'SimEngPI/1.0 (github.com/gccszs/Traffic_engine)',
-                                        'Accept':'application/json'})
-            with urlopen(req, timeout=12) as response:
+            req = Request(url, headers={'User-Agent': user_agent, 'Accept': 'application/json'})
+            with urlopen(req, timeout=8 if topology else 12) as response:
                 data = response.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise ValueError('地图数据过大，请缩小范围。')
-            payload = json.loads(data)
-        except (OSError, TimeoutError, json.JSONDecodeError, UnicodeError):
-            continue
+            payload = decode_overpass(data)
+        except (OSError, json.JSONDecodeError, UnicodeError):
+            # The system HTTP client can still work with Windows TLS/proxy configuration
+            # when the bundled Python TLS transport fails.
+            if not topology or os.name != 'nt':
+                continue
+            try:
+                curl = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/curl.exe'
+                proxy = windows_https_proxy(endpoint)
+                env = {**os.environ, 'HTTPS_PROXY': proxy} if proxy else None
+                response = subprocess.run(
+                    [str(curl), '--fail', '--silent', '--connect-timeout', '3', '--max-time', '8',
+                     '--max-filesize', str(MAX_BYTES), '--user-agent', user_agent, '--get',
+                     '--data-urlencode', 'data=' + query, endpoint],
+                    capture_output=True, check=True, timeout=10, env=env,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+                payload = decode_overpass(response.stdout)
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError):
+                continue
         if isinstance(payload, dict) and isinstance(payload.get('elements'), list) and not payload.get('remark'):
             if payload['elements']:
                 return payload['elements']
@@ -86,6 +111,26 @@ def fetch_ways(bounds):
     if empty is not None:
         return empty
     raise OSError('暂时无法从 OpenStreetMap 获取道路。请稍后重试，或使用文件导入。')
+
+
+def windows_https_proxy(endpoint):
+    if proxy_bypass(urlsplit(endpoint).hostname):
+        return None
+    settings = getproxies()
+    plain = urlsplit(settings.get('http', ''))
+    secure = urlsplit(settings.get('https', ''))
+    # Windows can label an ordinary HTTP CONNECT proxy as HTTPS in the registry.
+    if (plain.scheme == 'http' and secure.scheme == 'https'
+            and plain.hostname in ('localhost', '127.0.0.1', '::1')
+            and plain.netloc == secure.netloc):
+        return settings['http']
+    return settings.get('https')
+
+
+def decode_overpass(data):
+    if len(data) > MAX_BYTES:
+        raise ValueError('地图数据过大，请缩小范围。')
+    return json.loads(data)
 
 
 def segments(bounds, ways):

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from osm_roadnet import compile_segment
+from neighborhood_compile import compile_neighborhood
 from roadnet import RoadnetError, compile_roadnet
 
 
@@ -54,12 +55,21 @@ class MapJobs:
         return status
 
     def submit_osm(self, bounds, segment, reverse, verify):
+        return self._submit_verified(lambda stage: compile_segment(segment, bounds, stage, reverse=reverse), verify)
+
+    def submit_neighborhood(self, preview, verify):
+        def compile_stage(stage):
+            compile_neighborhood(preview, stage)
+            return json.loads((stage / 'manifest.json').read_text(encoding='utf-8'))
+        return self._submit_verified(compile_stage, verify)
+
+    def _submit_verified(self, compile_stage, verify):
         job_id = uuid4().hex
         self.root.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=self.root, prefix='stage-') as temp:
             stage = Path(temp) / 'job'
             stage.mkdir()
-            provenance = compile_segment(segment, bounds, stage, reverse=reverse)
+            provenance = compile_stage(stage)
             verify(stage)
             status = {'api_version': '1', 'job_id': job_id, 'status': 'compiled', 'issues': [],
                       'provenance': provenance, 'artifacts': {
