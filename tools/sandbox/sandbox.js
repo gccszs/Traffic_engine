@@ -461,7 +461,9 @@ setupFloatingPanel(watchPanel);
 element('signal-wide').onclick = () => setSignalSize(!signalDialog.classList.contains('tool-wide'));
 element('signal-close').onclick = () => signalDialog.close();
 signalDialog.addEventListener('close', () => {
+  if (!signalDialog.open) { phaseFocus=undefined; drawMap(); }
   if (!signalDialog.open && previewSignalContext) {
+    drawScenarioPreview(previewSignalContext.geometry);
     previewSignalContext = null;
     renderSignals(); renderControls();
   }
@@ -480,11 +482,68 @@ element('watch-wide').onclick = () => {
   if (!wide) floatPlacement(watchPanel);
 };
 
+const phaseCode=id=>'P'+(id+1);
+let phaseFocus;
+function phaseDiagram(phase,geometry,ySign) {
+  const ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg'), sides=new Set();
+  svg.setAttribute('viewBox','-32 -32 64 64');
+  svg.setAttribute('aria-hidden','true');
+  const lines=new Map(geometry.links.map(link=>[link.id,link.points]));
+  const bearing=(points,incoming)=>{
+    if(!points?.length)return;
+    const p=incoming?points.at(-1):points[0];
+    for(let i=1;i<points.length;i++){
+      const q=incoming?points.at(-1-i):points[i];
+      if(q[0]!==p[0]||q[1]!==p[1])return Math.atan2(ySign*(q[1]-p[1]),q[0]-p[0]);
+    }
+  };
+  const path=(d,color)=>{
+    const shape=document.createElementNS(ns,'path');
+    shape.setAttribute('d',d);shape.setAttribute('stroke',color);shape.setAttribute('fill','none');
+    shape.setAttribute('stroke-width','2.7');shape.setAttribute('stroke-linecap','round');svg.append(shape);
+  };
+  const point=(angle,r,offset=0)=>[Math.cos(angle)*r-Math.sin(angle)*offset,Math.sin(angle)*r+Math.cos(angle)*offset].join(' ');
+  const dirs=['东','东南','南','西南','西','西北','北','东北'];
+  let incomplete=false;
+  for(const a of phase.approaches){
+    const incoming=bearing(lines.get(a.link_id),true);
+    if(incoming===undefined)continue;
+    sides.add(dirs[(Math.round(incoming*4/Math.PI)+8)%8]);
+    const outgoing=bearing(lines.get(a.exit_link_id),false);
+    const color='#7ee4ce';
+    if(outgoing===undefined){
+      incomplete=true;
+      path('M'+point(incoming,27)+' L'+point(incoming,5)+' M'+point(incoming,11,4)+' L'+point(incoming,5)+' L'+point(incoming,11,-4),'#8cb6d7');
+    }else{
+      path('M'+point(incoming,27,-3)+' L'+point(incoming,9,-3)+' Q0 0 '+point(outgoing,9,3)+' L'+point(outgoing,25,3)+' M'+point(outgoing,19,-1)+' L'+point(outgoing,25,3)+' L'+point(outgoing,19,7),color);
+    }
+  }
+  const direction=['左转','直行','右转'][phase.direction]??'入口放行';
+  const name=[...sides].join('、');
+  return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
+}
+
+function signalCountdown(c,step,policy) {
+  if(!Number.isInteger(c.earliest_switch_time)||c.earliest_switch_time<0||c.stage==='legacy'||c.stage==='fixed')return '';
+  let deadline=c.earliest_switch_time;
+  let label='最早切换还需';
+  if(c.stage==='green'){
+    const start=deadline-c.min_green, held=c.manual_override;
+    if(held && held.phase_id===c.current_phase){
+      deadline=Math.max(held.requested_step,start)+held.hold_steps;label='临时保持剩余';
+    }else if(policy==='fixed' && c.fixed_plan?.[c.current_phase]){
+      deadline=start+c.fixed_plan[c.current_phase];label='计划绿灯剩余';
+    }
+  }
+  return deadline>step?' · '+label+' '+(deadline-step)+' 步':'';
+}
+
 function renderSignals() {
   const container = element('signals');
   const preview = previewSignalContext;
   const startup = !replayFrames && !preview && frame?.state?.step === 0;
-  const signals = preview?.signals ?? (startup ? frame.startup_signals ?? [] : frame?.signals ?? []);
+  const signals = preview?.signals ?? (startup && frame.startup_signals?.length ? frame.startup_signals : frame?.signals ?? []);
   const contextKey = preview ? `preset:${preview.scenario}` : `run:${frame?.run_id}:${startup ? 'setup' : 'active'}`;
   const desired = !preview && selection?.kind === 'junction' ? selection.id : null;
   const key = JSON.stringify([contextKey, signals.map(c => [c.cross_id, c.configurable_phases])]);
@@ -496,12 +555,13 @@ function renderSignals() {
     const ids = junction.configurable_phases ?? [];
     const savedDraft = preview && presetDrafts.get(preview.scenario)?.get(junction.cross_id);
     const order = savedDraft?.map(row => row[0]) ?? junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
+    phaseFocus=undefined;
     form.replaceChildren();
     const orderLabel = document.createElement('label');
     const orderInput = document.createElement('input');
     orderInput.type = 'text';
-    orderInput.value = order.join(', ');
-    orderLabel.append('相位顺序（逗号分隔）', orderInput);
+    orderInput.value = order.map(phaseCode).join(', ');
+    orderLabel.append('轮转顺序（P 编号，逗号分隔）', orderInput);
     const rows = document.createElement('div');
     rows.className = 'signal-phase-grid';
     const duration = new Map();
@@ -523,14 +583,27 @@ function renderSignals() {
     for (const phase of junction.phases) {
       const row = document.createElement('div');
       row.className = 'signal-phase-row';
-      const label = document.createElement('span');
-      label.className = 'signal-phase-title';
-      const direction = ['左转', '直行', '右转'][phase.direction];
-      label.textContent = `相位 ${phase.id}${direction ? ' · ' + direction : ''}`;
+      const label = document.createElement('button');
+      label.type='button';
+      label.className='signal-phase-title';
+      const diagram=phaseDiagram(phase,preview?.geometry??frame.geometry,!preview&&frame.berlin_trial?1:-1);
+      const caption=document.createElement('span');
+      caption.textContent=phaseCode(phase.id)+' · '+diagram.caption;
+      label.append(diagram.svg,caption);
+      label.setAttribute('aria-pressed','false');
+      label.onclick=()=>{
+        const active=label.getAttribute('aria-pressed')!=='true';
+        rows.querySelectorAll('.signal-phase-title').forEach(el=>el.setAttribute('aria-pressed','false'));
+        label.setAttribute('aria-pressed',String(active));
+        const live=frame?.signals?.find(c=>c.cross_id===junction.cross_id)?.phases.find(p=>p.id===phase.id);
+        phaseFocus=active&&!preview ? (live??phase).approaches : undefined;
+        if(preview)drawScenarioPreview(preview.geometry,active?phase.approaches:[]);
+        else drawMap();
+      };
       const roads = [...new Set(phase.approaches.map(a => (preview?.geometry ?? frame?.geometry)?.links.find(l=>l.id===a.link_id)?.label || `道路 ${a.link_id}`))];
-      label.title = roads.join('、');
+      label.title = '点击高亮进口 · 引擎 ID '+phase.id+(diagram.incomplete?' · 蓝箭头仅表示入口，出口未确认':'');
       const roadNames = document.createElement('small');
-      roadNames.textContent = roads.join('、') || '没有关联入口';
+      roadNames.textContent = 'ID '+phase.id+' · '+(roads.join('、') || '没有关联入口')+(diagram.incomplete?' · 蓝箭头仅示入口':'');
       const state = document.createElement('span');
       state.dataset.phaseState = phase.id;
       const editor = document.createElement('label');
@@ -585,8 +658,8 @@ function renderSignals() {
     }
     const submitPlan = async closeAfter => {
       const raw = orderInput.value.trim().split(/[,，]/).map(v => v.trim());
-      const sequence = raw.map(Number);
-      if (raw.some(v=>!/^\d+$/.test(v)) || sequence.length !== ids.length ||
+      const sequence = raw.map(v=>/^P/i.test(v)?Number(v.slice(1))-1:Number(v));
+      if (raw.some(v=>!/^P?\d+$/i.test(v)) || sequence.length !== ids.length ||
           new Set(sequence).size !== ids.length || sequence.some(id => !duration.has(id))) {
         message.textContent = '请在轮转顺序中填写所有可配置的相位编号，每个一次。';
         return;
@@ -602,7 +675,7 @@ function renderSignals() {
     saveClose.dataset.signalSave = '';
     const clear = makeButton('清除自定义方案', async () => {
       if (await signalCommand('phase_plan', {plan:null}, '已清除自定义方案。')) {
-        orderInput.value = [0,3,1,4,2,5].filter(id => ids.includes(id)).join(', ');
+        orderInput.value = [0,3,1,4,2,5].filter(id => ids.includes(id)).map(phaseCode).join(', ');
         for (const field of duration.values()) field.value = Math.max(junction.min_green, 10);
       }
     });
@@ -647,7 +720,7 @@ function renderSignals() {
     message.setAttribute('role', 'status');
     config.append(note, form, message, defaults);
     container.append(label, status, config);
-    picker.onchange = () => { showJunction(); renderSignals(); renderControls(); };
+    picker.onchange = () => { showJunction(); renderSignals(); renderControls(); if(preview)drawScenarioPreview(preview.geometry);else drawMap(); };
     container.dataset.mapJunction = '';
     showJunction();
   }
@@ -661,12 +734,12 @@ function renderSignals() {
   }
   const junction = current();
   const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
-  const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待相位 ${junction.target_phase}` : '';
-  const strategy = preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · 相位 ${junction.manual_override.phase_id} / ${junction.manual_override.hold_steps} 步` :
+  const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待 ${phaseCode(junction.target_phase)}` : '';
+  const strategy = preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · ${phaseCode(junction.manual_override.phase_id)} / ${junction.manual_override.hold_steps} 步` :
     frame.policy !== 'fixed' ? '自动策略' : junction.fixed_plan ? '自定义固定轮转' :
     junction.managed_fixed ? '默认安全轮转' : '场景原始配时';
   const waiting = junction.stage === 'all_red' && junction.earliest_switch_time < 0 ? ' · 等待路口清空' : '';
-  container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步`;
+  container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.map(phaseCode).join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步` + (startup||preview?'':signalCountdown(junction,frame.state.step,frame.policy));
   if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}`;
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
@@ -2041,6 +2114,16 @@ function drawMap() {
     stroke(near,2,'#ffc071');
     stroke(far,2,'#ffc071');
   }
+  for(const approach of phaseFocus??[]){
+    const arm=roads.get(approach.link_id);
+    if(!arm)continue;
+    const lane=approach.lane_id;
+    if(!Number.isInteger(lane)||lane<0||lane>=arm.link.lanes)continue;
+    const a=roadStripe(arm.line,stripeSign*lane*lanePixels);
+    const b=roadStripe(arm.line,stripeSign*(lane+1)*lanePixels);
+    fillPolygon([...a,...b.slice().reverse()],'rgba(84,237,224,.31)');
+    stroke(a,2,'#60e6de');stroke(b,2,'#60e6de');
+  }
   const coordinates = [];
   // Apply a single scale to the fleet, never shrink just one long vehicle.
   const vehicleLanePixels = lanePixels * queueSpriteScale(frame.state.vehicles, laneWidth);
@@ -2229,7 +2312,7 @@ element('load').onclick = async () => {
   if (await command(imported ? 'load_job' : 'load', data)) showScenarioPreview(false);
 };
 
-function drawScenarioPreview(geometry) {
+function drawScenarioPreview(geometry,focus=[]) {
   const svg = element('scenario-preview-map'), ns = 'http://www.w3.org/2000/svg';
   const roads = geometry.links.filter(link=>link.points.length>1);
   if (!roads.length) { svg.replaceChildren(); return; }
@@ -2245,7 +2328,7 @@ function drawScenarioPreview(geometry) {
   };
   svg.replaceChildren(
     ...roads.map(link=>create('polyline',{points:link.points.map(p=>at(...p).join(',')).join(' '),
-      stroke:'#84bbdc','stroke-width':Math.min(8,2+link.lanes),fill:'none','stroke-linejoin':'round','stroke-linecap':'round'})),
+      stroke:focus.some(a=>a.link_id===link.id)?'#45ffb2':'#84bbdc','stroke-width':Math.min(8,2+link.lanes),fill:'none','stroke-linejoin':'round','stroke-linecap':'round'})),
     ...geometry.junctions.map(j=>{const [cx,cy]=at(j.x,j.y);return create('circle',{cx,cy,r:4,fill:'#e3f4ff',stroke:'#376685'});})
   );
 }

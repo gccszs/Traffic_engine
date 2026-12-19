@@ -400,3 +400,11 @@ aside { display: grid; gap: 12px; }
 #watch-legend { display:flex; flex-wrap:wrap; gap:4px 14px; padding:6px 0; font-variant-numeric:tabular-nums; }
 .watch-body .compare-check { display:flex; align-items:center; flex-direction:row; gap:5px; min-width:48px; cursor:pointer; }
 .compare-check input { width:16px; height:16px; margin:0; min-height:0; }
+
+.signal-phase-title { display:flex; align-items:center; gap:9px; text-align:left; padding:4px; line-height:1.45;
+  background:transparent; border-color:transparent; color:#dff2ff; white-space:normal; }
+.signal-phase-title svg { flex:none; width:46px; height:46px; background:#0f1b29; border-radius:9px; }
+.signal-phase-title:hover,.signal-phase-title[aria-pressed=true] { border-color:#61dbce; background:#16403f; }
+.signal-phase-row:has([aria-pressed=true]) { border-color:#61dbce; }
+
+.signal-phase-row .signal-color { justify-self:end; padding:3px 8px; font-size:.8rem; }
