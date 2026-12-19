@@ -68,14 +68,14 @@ class SandboxIntegration(unittest.TestCase):
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.opener = build_opener(ProxyHandler({}))
 
-    def request(self, path, body=None, *, host=None, origin=None):
+    def request(self, path, body=None, *, host=None, origin=None, content_type='application/json'):
         headers = {}
         if host:
             headers['Host'] = host
         if origin:
             headers['Origin'] = origin
         if body:
-            headers['Content-Type'] = 'application/json'
+            headers['Content-Type'] = content_type
         if USE_TCP:
             try:
                 with self.opener.open(Request(self.url + path, body, headers), timeout=10) as response:
@@ -675,6 +675,52 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreaterEqual(first_resume - target_green, 17)
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
+
+    def test_recordings_survive_restart_seek_archive_and_roundtrip(self):
+        from replay_library import ReplayLibrary
+        self.command('load',scenario='ramp',seed=723)
+        self.command('step',count=100)
+        before=self.command('step',count=100)
+        auto=before['recording_id']
+        def change(action,key,name='归档'):
+            return self.request('/api/replays',json.dumps(dict(id=key,action=action,name=name)).encode())
+        self.assertEqual(change('delete',auto)[0],400)
+        status,body=change('archive',auto)
+        self.assertEqual(status,200)
+        copy=json.loads(body)['id']
+        self.command('step',count=40)
+        data=self.read('/api/replays/export?id='+copy)
+        self.assertEqual(len(data.splitlines()),202)
+        self.assertEqual(json.loads(data.splitlines()[-1])['state'],before['state'])
+        status,body=self.request('/api/replays/import',data,content_type='application/x-ndjson')
+        self.assertEqual(status,200)
+        uploaded=json.loads(body)['id']
+        self.assertEqual(self.request('/api/replays/import',data[:-200],content_type='application/x-ndjson')[0],400)
+        self.assertEqual(len(json.loads(self.read('/api/replays'))['records']),3)
+        self.assertEqual(change('rename',uploaded,'导入样本')[0],200)
+        page=json.loads(self.read('/api/replays/window?id='+uploaded+'&step=91'))
+        self.assertLess(len(page['frames']),130)
+        self.assertIn(91,[f['state']['step'] for f in page['frames']])
+        self.assertEqual(change('delete',copy)[0],200)
+        self.assertEqual(self.request('/api/replays/window?id='+copy)[0],400)
+        self.assertNotIn(b'src="/neighborhood.js"',self.read('/api/replay.html'))
+        self.command('stop')
+        root=self.server.sandbox.replay_root
+        reopened=ReplayLibrary(root)
+        try:
+            self.assertEqual(reopened.metadata(auto)['last_step'],240)
+            self.assertEqual(reopened.metadata(uploaded)['name'],'导入样本')
+            self.assertEqual(reopened.window(uploaded,200)['frames'][-1]['state'],before['state'])
+            self.assertEqual(reopened.window(auto,0)['frames'][0]['state']['seed'],723)
+        finally:
+            reopened.close()
+
+    def test_recording_failure_does_not_stop_live_engine(self):
+        with patch('replay_library.ReplayLibrary.reserve',side_effect=OSError('full')):
+            data=self.command('step',count=3)
+            self.assertTrue(data['recording_error'])
+            self.assertEqual(data['state']['step'],3)
+            self.assertIn(b'replay-data',self.read('/api/replay.html'))
 
     def test_boundary_assignments_reach_native_od(self):
         from osm_neighborhood import read_extract

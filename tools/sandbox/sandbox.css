@@ -446,3 +446,13 @@ aside { display: grid; gap: 12px; }
   .boundary-routes { padding:7px; }
   #district-result-map { height:250px; }
 }
+
+#local-library { width:min(670px,94vw); max-height:88dvh; color:var(--text,#eef7ff); background:#101c2b;
+  border:1px solid #3b556c; border-radius:12px; padding:0; }
+#local-library::backdrop { background:#030b14b8; }
+#local-library header { position:sticky; top:0; background:#15273b; }
+.library-content { padding:0 18px 16px; font-size:.86rem; line-height:1.6; overflow-wrap:anywhere; }
+#library-list article { padding:13px; background:#16283a; margin-top:9px; border-radius:8px; }
+#library-list p { color:var(--muted); margin:3px 0 10px; }
+#library-status { color:#92cdff; display:block; margin-top:11px; }
+#library-list button, #library-list a { min-height:31px; padding:5px 9px; }

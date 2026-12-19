@@ -35,6 +35,7 @@ from neighborhood_compile import prepare_gates
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
 from replay import VEHICLE_ASSET_NAMES, render_replay
+from replay_library import ReplayLibrary
 from roadnet import compile_roadnet, load, repair_junction_gates
 from run_archive import RunArchive, TRACE_FIELDS
 from traffic_metrics import TrafficMetrics
@@ -183,7 +184,7 @@ def validate_phase_plan(plan, supported, minimum):
 
 
 class Sandbox:
-    def __init__(self, exe, *, data_dir=ROOT / 'build', provider=None, ai_lab=None):
+    def __init__(self, exe, *, data_dir=ROOT / 'build', provider=None, ai_lab=None, replay_dir=None):
         self.exe = exe
         self.provider = BoundedProvider(provider) if provider else None
         self.data_dir = Path(data_dir)
@@ -213,6 +214,10 @@ class Sandbox:
         self.replay_vehicle_samples = 0
         self.session_id = uuid4().hex
         self.run_id = None
+        self.replay_root = Path(replay_dir) if replay_dir else self.data_dir / 'replays'
+        self.library = None
+        self.recording_id = None
+        self.recording_error = None
         self.archive = None
         self.archive_ready = False
         self.traffic = TrafficMetrics()
@@ -338,8 +343,32 @@ class Sandbox:
                 self.managed_signals.add(controller['cross_id'])
             self._refresh()
 
+    def _library(self):
+        with self.changed:
+            if self.library is None:
+                self.library = ReplayLibrary(self.replay_root)
+            return self.library
+
+    def _save_local(self, frame):
+        if not self.state or self.recording_error or not self.state['step']:
+            return
+        try:
+            lib = self._library()
+            if self.recording_id is None:
+                # Skip empty previews. Persist the configured initial frame before step one.
+                if not self.frames or self.frames[-1]['state']['step']!=0:
+                    raise ValueError('初始帧不可用')
+                self.recording_id = uuid4().hex
+                lib.capture(self.recording_id,self.frames[-1])
+            lib.capture(self.recording_id,frame)
+        except (OSError,sqlite3.Error,ValueError):
+            self.recording_error = '本地录制中断，请检查目录权限与剩余空间，仍可导出最近片段。'
+        frame['recording_id'] = self.recording_id
+        frame['recording_error'] = self.recording_error
+
     def _capture(self):
         frame = self._view()
+        self._save_local(frame)
         if self.state:
             if self.frames and self.frames[-1]['state']['step'] == frame['state']['step']:
                 self.replay_vehicle_samples -= len(self.frames.pop()['state']['vehicles'])
@@ -709,6 +738,7 @@ class Sandbox:
     def _view(self):
         return {"revision": self.revision, "session_id": self.session_id, "scenario": self.scenario, "mode": self.mode,
                 "run_id":self.run_id, "has_recording":bool(self.frames or self.state),
+                "recording_id":self.recording_id, "recording_error":self.recording_error,
                 "trace_available":self.archive_ready,
                 "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
                 "flow_profile": {"origins":list(self.flow_baseline), "next":min(self.flow_schedule, default=None)},
@@ -1014,6 +1044,7 @@ class Sandbox:
         self.coach_trial, self.coach_observer = trial, coach_observer
         self.scenario, self.geometry = name, geometry
         self.run_id = self.revision + 1
+        self.recording_id = self.recording_error = None
         try:
             if self.archive is None:
                 self.archive = RunArchive(self.data_dir)
@@ -1057,6 +1088,8 @@ class Sandbox:
         self.worker.join()
         if self.archive:
             self.archive.close()
+        if self.library:
+            self.library.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1134,10 +1167,42 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {'error': str(error)})
             else:
                 self.send_json(200, sandbox.event_delta(after))
+        elif path in ('/api/replays','/api/replays/window','/api/replays/export'):
+            query = parse_qs(url.query)
+            key = query.get('id',[''])[0]
+            try:
+                library = sandbox._library()
+                if path.endswith('window'):
+                    self.send_json(200,library.window(key,int(query.get('step',['0'])[0])))
+                elif path.endswith('export'):
+                    lines = library.export(key)
+                    head = next(lines)
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/x-ndjson')
+                    self.send_header('Content-Disposition','attachment; filename="simulation.jsonl"')
+                    self.send_header('Cache-Control','no-store')
+                    self.send_header('Connection','close')
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        self.wfile.write(head)
+                        for line in lines:
+                            self.wfile.write(line)
+                    finally:
+                        lines.close()
+                else:
+                    self.send_json(200,{'records':library.catalog(),'directory':str(library.root)})
+            except ValueError as error:
+                self.send_json(400,{'error':str(error)})
+            except (sqlite3.Error,OSError):
+                if not path.endswith('export'):
+                    self.send_json(503,{'error':'无法读取本地回放库。'})
         elif path == '/api/replay.html':
             try:
-                payload = sandbox.replay().encode('utf-8')
-            except FileNotFoundError as error:
+                key = parse_qs(url.query).get('recording',[''])[0]
+                payload = (render_replay([],recording=sandbox._library().metadata(key)) if key
+                           else sandbox.replay()).encode('utf-8')
+            except (ValueError,sqlite3.Error,OSError) as error:
                 self.send_json(404, {'error': str(error)})
             else:
                 self.send_payload(200, payload, 'text/html; charset=utf-8')
@@ -1236,7 +1301,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Use the loopback server URL"})
             return
         path = urlsplit(self.path).path
-        if path not in ('/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
+        if path == '/api/replays/import':
+            if self.headers.get_content_type()!='application/x-ndjson':
+                self.send_json(415,{'error':'请选择 JSONL 全程回放。'})
+                return
+            try:
+                result = self.server.sandbox._library().load(self.rfile,int(self.headers.get('Content-Length',0)))
+                self.send_json(200,result)
+            except (ValueError,RecursionError,OverflowError,sqlite3.Error,OSError) as error:
+                self.send_json(400,{'error':str(error)})
+            return
+        if path not in ('/api/replays','/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
                         '/api/roadnet/osm/preview', '/api/roadnet/osm/compile',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
@@ -1258,6 +1333,9 @@ class Handler(BaseHTTPRequestHandler):
             sandbox = self.server.sandbox
             if path == '/api/command':
                 result = sandbox.command(request)
+            elif path == '/api/replays':
+                active = sandbox.recording_id if sandbox.state else None
+                result = sandbox._library().change(request,active)
             elif path in ('/api/flow/preview','/api/flow/apply'):
                 if not isinstance(request, dict) or set(request) != {'source','run_id','expected_step'}:
                     raise ValueError('流量文件格式无效。')
@@ -1305,7 +1383,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(409, {"error": str(error)})
         except FileNotFoundError as error:
             self.send_json(404, {"error": str(error)})
-        except OSError as error:
+        except (OSError,sqlite3.Error) as error:
             self.send_json(503, {"error": str(error)})
         else:
             self.send_json(201 if path == '/api/v1/map-jobs' else 200, result)
@@ -1317,6 +1395,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    default_dir = Path(os.environ['LOCALAPPDATA'])/'SimEngPI'/'replays' if os.getenv('LOCALAPPDATA') else ROOT/'build'/'replays'
+    parser.add_argument('--replay-dir', type=Path, default=default_dir, help='Directory for persistent local replays')
     parser.add_argument('--container', action='store_true', help='Listen on the container network for loopback port publishing')
     parser.add_argument('--public-port', type=int, help='Additional loopback Host port when published by Docker')
     parser.add_argument("--exe", type=Path, default=ROOT / "build/x64/Release/SimulationEngine.exe")
@@ -1337,7 +1417,7 @@ def main():
         parser.exit(1, f'Could not listen on {bind}:{args.port}: {error}\n')
     with server:
         server.public_port = args.public_port or server.server_port
-        sandbox = Sandbox(args.exe, provider=JevProvider() if args.jev else None)
+        sandbox = Sandbox(args.exe, provider=JevProvider() if args.jev else None, replay_dir=args.replay_dir)
         server.sandbox = sandbox
         try:
             sandbox.command({'action':'run_berlin', 'flow':'quick', 'reviewed':[], 'allow_unmarked_left':False}

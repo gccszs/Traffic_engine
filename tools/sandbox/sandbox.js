@@ -11,6 +11,9 @@ const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_j
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
+const localRecording=replayData?.recording;
+let replayOffset=0;
+const localIndex=()=>Number(element('timeline').value)-replayOffset;
 if (replayFrames) element('vehicle-drag-hint').hidden = true;
 function loadVehicleArt(name) {
   const source = replayData ? replayData.asset_urls?.[name] : `/assets/${name}.webp`;
@@ -282,9 +285,11 @@ function renderControls() {
     element(id).tabIndex = canExport ? 0 : -1;
   }
   const recording = element('recording-status');
-  recording.dataset.active = String(!replayFrames && online && running && canExport);
+  recording.dataset.active = String(!replayFrames && online && running && canExport && !frame?.recording_error);
+  recording.title=frame?.recording_error??'自动保存至本地回放库';
+  element('open-replay').href='/api/replay.html'+(frame?.recording_id&&!frame.recording_error?'?recording='+frame.recording_id:'');
   recording.textContent = replayFrames ? '录制回放' : !online ? '录制状态未知' : !canExport ? '未录制' :
-    running ? '自动录制中' : frame?.state ? '暂停 · 录制保留' : '录制已保留';
+    frame?.recording_error ? '本地录制中断' : running ? '自动录制中' : frame?.state ? '暂停 · 录制保留' : '录制已保留';
   element('observation-form').querySelector('button').disabled = !canExport || observationDownloading;
   if (frame?.state) {
     element('model').value = frame.state.following_model;
@@ -967,8 +972,8 @@ function renderSelection() {
   speedView = undefined;
   metrics.hidden = laneChart.hidden = speedChart.hidden = element('selection-preview').hidden = true;
   const history = replayFrames
-    ? replayFrames.slice(Math.max(0, Number(element('timeline').value)-OBJECT_HISTORY_LIMIT+1),
-        Number(element('timeline').value)+1).map(sample=>sample.state).filter(Boolean)
+    ? replayFrames.slice(Math.max(0, localIndex()-OBJECT_HISTORY_LIMIT+1),
+        localIndex()+1).map(sample=>sample.state).filter(Boolean)
     : objectFrames;
   const units = frame?.state?.units;
   const display = units ? selectedSpeedUnit() : {factor:1,label:'道路格/步'};
@@ -1104,7 +1109,7 @@ for(const view of ['alerts','all','compare']){
 }
 
 function trackSamples() {
-  const at=Number(element('timeline').value);
+  const at=localIndex();
   return replayFrames ? replayFrames.slice(Math.max(0,at-OBJECT_HISTORY_LIMIT+1),at+1) : watchFrames;
 }
 
@@ -1787,7 +1792,7 @@ function renderCoachObservation() {
     button.hidden=idx<0;
     button.onclick=()=>{
       const timeline=element('timeline');
-      timeline.value=idx;
+      timeline.value=idx+replayOffset;
       const waiters=replayFrames[idx].state.coach_merge.waiting;
       const target=id==='coach-jump-tail'?subject:(waiters.find(v=>v.blocker_id===subject) ?? waiters[0])?.id;
       if (target!=null) coachCarSelect.value=String(target);
@@ -3013,6 +3018,68 @@ function setupLiveReplay() {
   const viewer = element('replay-viewer');
   const replayDocument = element('replay-document');
   const close = () => { if (viewer.open) viewer.close(); };
+  const library=element('local-library'), status=element('library-status');
+  const launch=url=>{
+    if(viewer.open)return;
+    viewer.showModal();
+    url.searchParams.set('embedded','1');
+    replayDocument.src=url.href;
+  };
+  async function act(task) {
+    status.textContent='正在处理…';
+    try {await task();await refreshLibrary();}
+    catch(error){status.textContent=error.message;}
+  }
+  function mutate(action,id,name){
+    return act(()=>apiPost('/api/replays',{action,id,name}));
+  }
+  async function refreshLibrary(){
+    const data=await readResponse(await fetch('/api/replays'));
+    element('library-directory').textContent='存储位置 · '+data.directory;
+    element('library-save').disabled=!frame?.recording_id||Boolean(frame?.recording_error);
+    status.textContent=frame?.recording_error??(data.records.length?data.records.length+' 条回放':'推进仿真后，第一条记录将显示在这里。');
+    element('library-list').replaceChildren(...data.records.map(record=>{
+      const row=document.createElement('article'), heading=document.createElement('strong');
+      const detail=document.createElement('p'), actions=document.createElement('div');
+      heading.textContent=record.name;
+      detail.textContent=({auto:'自动保存',archive:'归档',import:'导入'})[record.kind]+' · '+record.scenario+
+        ' · 第 0–'+record.last_step+' 步 · '+new Date(record.created/1e6).toLocaleString('zh-CN');
+      actions.className='actions';
+      const button=(label,action)=>{
+        const btn=document.createElement('button');
+        btn.textContent=label;btn.onclick=action;actions.append(btn);return btn;
+      };
+      button('播放',()=>{library.close();launch(new URL('/api/replay.html?recording='+record.id,location.href));});
+      const link=document.createElement('a');
+      link.className='button-link';link.textContent='导出全程';
+      link.download=record.name+'.jsonl';link.href='/api/replays/export?id='+record.id;
+      actions.append(link);
+      button('重命名',()=>{
+        const name=prompt('回放名称',record.name);
+        if(name!=null)mutate('rename',record.id,name);
+      });
+      const remove=button('删除',()=>{
+        if(confirm('确认删除本地回放「'+record.name+'」？此操作无法撤销。'))mutate('delete',record.id);
+      });
+      remove.disabled=Boolean(frame?.state)&&record.id===frame?.recording_id;
+      if(remove.disabled)remove.title='请先停止本轮录制。';
+      row.append(heading,detail,actions);return row;
+    }));
+  }
+  element('library-close').onclick=()=>library.close();
+  element('library-open').onclick=()=>{library.showModal();act(async()=>{});};
+  element('library-refresh').onclick=()=>act(async()=>{});
+  element('library-save').onclick=()=>{
+    const name=prompt('保存当前进度为独立副本',frame.scenario+' · 第 '+(frame.state?.step??frame.trace_last_step)+' 步');
+    if(name!=null)mutate('archive',frame.recording_id,name);
+  };
+  element('library-import').onclick=()=>element('library-file').click();
+  element('library-file').onchange=event=>{
+    const file=event.target.files[0];
+    event.target.value='';
+    if(file)act(async()=>readResponse(await fetch('/api/replays/import',{method:'POST',
+      headers:{'Content-Type':'application/x-ndjson'},body:file})));
+  };
   opener.addEventListener('click', event => {
     if (opener.getAttribute('aria-disabled') === 'true') {
       event.preventDefault();
@@ -3020,11 +3087,7 @@ function setupLiveReplay() {
     }
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !viewer.showModal) return;
     event.preventDefault();
-    if (viewer.open) return;
-    viewer.showModal();
-    const url = new URL(opener.href);
-    url.searchParams.set('embedded', '1');
-    replayDocument.src = url.href;
+    launch(new URL(opener.href));
   });
   element('replay-exit').addEventListener('click', close);
   viewer.addEventListener('close', () => {
@@ -3057,9 +3120,28 @@ if (replayFrames) {
   element('replay-controls').hidden = false;
   const timeline = element('timeline');
   const play = element('replay-play');
-  let timer;
-  const show = () => {
-    const index = Number(timeline.value);
+  let timer, reading;
+  const show = async () => {
+    const step=Number(timeline.value);
+    if(reading){reading.abort();reading=undefined;}
+    if(localRecording && (!replayFrames[step-replayOffset] || (step===replayOffset&&step>0))){
+      const request=reading=new AbortController();
+      try{
+        const query=new URLSearchParams({id:localRecording.id,step});
+        const batch=await readResponse(await fetch('/api/replays/window?'+query,{signal:request.signal}));
+        if(request.signal.aborted || Number(timeline.value)!==step)return;
+        replayOffset=batch.frames[0].state.step;
+        for(const f of batch.frames)f.geometry=batch.geometry;
+        replayFrames.splice(0,replayFrames.length,...batch.frames);
+        feedback('');
+      }catch(error){
+        if(request.signal.aborted)return;
+        feedback('本地回放读取失败 · '+error.message);
+        if(timer)play.onclick();
+        return;
+      }finally{if(reading===request)reading=undefined;}
+    }
+    const index = step-replayOffset;
     frame = replayFrames[index];
     if (!frame) return;
     const start = Math.max(0, index - 89);
@@ -3074,7 +3156,8 @@ if (replayFrames) {
     timeline.setAttribute('aria-valuetext', String(frame.state.step));
     render();
   };
-  timeline.max = replayFrames.length - 1;
+  timeline.max = localRecording?.last_step ?? (replayFrames.length-1);
+  if(localRecording)element('replay-controls').title=localRecording.name;
   timeline.oninput = show;
   play.onclick = () => {
     if (timer) {
@@ -3087,6 +3170,7 @@ if (replayFrames) {
     show();
     play.textContent = '暂停';
     timer = setInterval(() => {
+      if(reading)return;
       if (timeline.value === timeline.max) { play.onclick(); return; }
       timeline.stepUp();
       show();

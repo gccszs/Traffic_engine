@@ -48,6 +48,7 @@
       <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
       <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
       <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>
+      <button id="library-open" type="button">本地回放库</button>
     </section>
     <section id="coach-config" class="panel detail coach-config" aria-labelledby="coach-config-title" hidden>
       <h2 id="coach-config-title">高架匝道 · 单车替换对照</h2>
@@ -76,7 +77,7 @@
         <div class="drawer-content">
           <section class="drawer-export" aria-labelledby="drawer-export-title">
             <h3 id="drawer-export-title">导出本次仿真</h3>
-            <p class="muted">回放保留最近片段。需要全程数据时，从跟踪面板导出对象轨迹或路网统计 CSV。</p>
+            <p class="muted">HTML 导出保留最近片段。完整回放请在顶部「本地回放库」导出 JSONL。对象轨迹与路网统计见跟踪面板。</p>
             <div class="drawer-actions">
               <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
               <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">下载总体指标 CSV</a>
@@ -449,6 +450,21 @@
     <div id="signals"></div>
   </dialog>
   <a id="replay-return-direct" class="button-link" href="/#live-controls" hidden>返回实时仿真</a>
+  <dialog id="local-library" aria-labelledby="library-title">
+    <header class="panel-head"><h2 id="library-title">本地回放库</h2><button id="library-close">关闭</button></header>
+    <div class="library-content">
+      <p id="library-directory" class="muted"></p>
+      <p>首次推进后自动保存全程。归档会保留当前进度的独立副本。记录持续占用本机磁盘，可手动删除。</p>
+      <div class="actions">
+        <button id="library-save" class="primary">归档本轮</button>
+        <button id="library-refresh">刷新</button>
+        <button id="library-import">导入 JSONL</button>
+        <input type="file" hidden id="library-file" accept=".jsonl,.ndjson">
+      </div>
+      <output id="library-status" role="status"></output>
+      <div id="library-list"></div>
+    </div>
+  </dialog>
   <dialog id="replay-viewer" aria-labelledby="replay-viewer-title">
     <header class="replay-viewer-bar">
       <button id="replay-exit" type="button" autofocus>← 返回实时仿真</button>
