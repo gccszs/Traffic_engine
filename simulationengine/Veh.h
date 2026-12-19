@@ -23,6 +23,8 @@ public:
     int last_tail_leader = -1;
     int last_tail_block_step = -1;
     bool MergeTailInCross(int cross) const;
+    bool MergeConnectorOccupied() const;
+    double MergeApproachSpeed(int link, int lane, int cell, double proposed) const;
     bool MergeOutletRoom(int link, int lane, int from_cross);
     bool RoadFootprintRoom(int link, int lane, int cell) const;
 	int Driver_Type;

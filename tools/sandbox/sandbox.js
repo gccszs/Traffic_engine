@@ -1769,6 +1769,7 @@ function renderCoachObservation() {
   element('coach-tail-state').textContent = `${coachTailLabels[obs.tail_state] ?? '—'}${obs.tail_clear_step==null?'':` · 第 ${obs.tail_clear_step} 步`}`;
   element('coach-wait-count').textContent = `${obs.waiting.length} 辆`;
   element('coach-gap-now').textContent = coachMetric(active?.net_gap_m,'m');
+  element('coach-speed-now').textContent = coachMetric(active?.speed_mps,'m/s');
   element('coach-brake-now').textContent = coachMetric(active?.braking_mps2,'m/s²');
   element('coach-wait-label').textContent = obs.waiting.length ? '正在等合流空当，点击车辆可定位。' : '本步没有记录到合流空当等待。';
   element('coach-waiting').replaceChildren(...obs.waiting.map(item=>{
@@ -1786,8 +1787,20 @@ function renderCoachObservation() {
   element('coach-vehicle-export').hidden=!link;
   if (link) element('coach-vehicle-export').href=link;
   const cleared = replayFrames?.findIndex(f=>f.state?.coach_merge?.tail_clear_step===f.state.step) ?? -1;
-  let firstWait = replayFrames?.findIndex(f=>f.state?.coach_merge?.waiting.some(v=>v.blocker_id===subject)) ?? -1;
-  if (firstWait < 0) firstWait=replayFrames?.findIndex(f=>f.state?.coach_merge?.waiting.length) ?? -1;
+  const firstWait = replayFrames?.findIndex(f=>f.state?.coach_merge?.waiting.some(v=>v.blocker_id===subject)) ?? -1;
+  // The same-origin follower may roll through without a hard refusal.
+  // Select it as the subject enters the connector, even with no same-link gap.
+  const approach = replayFrames?.findIndex(f=>f.state?.coach_merge?.tail_state==='inside') ?? -1;
+  const follower = replayFrames?.[approach]?.state.vehicles.find(v=>
+    v.origin_link_id===trial[trial.stream] && v.origin_ordinal===2);
+  element('coach-jump-approach').hidden = !follower;
+  element('coach-jump-approach').onclick = () => {
+    if (!follower) return;
+    const timeline=element('timeline');
+    timeline.value=approach+replayOffset;
+    timeline.dispatchEvent(new Event('input'));
+    locateObject({kind:'vehicle',id:follower.id});
+  };
   for (const [id,idx] of [['coach-jump-tail',cleared],['coach-jump-wait',firstWait]]) {
     const button=element(id);
     button.hidden=idx<0;

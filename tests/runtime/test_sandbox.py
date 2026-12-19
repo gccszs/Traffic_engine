@@ -569,10 +569,21 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertEqual(before['tail_state'],'tail_occupies')
                 clear = frames[live['tail_clear_step']]['state']['coach_merge']
                 self.assertEqual(clear['tail_state'],'cleared')
-                waiters = [v for row in frames for v in row['state']['coach_merge']['waiting']
-                           if v['blocker_id']==subject]
-                if kind=='coach':
-                    self.assertTrue(waiters)
+                # Identify the same follower after the leader leaves its road.
+                # A successful rolling approach must not fabricate a refusal.
+                follower = [(row['state']['step'], v) for row in frames for v in row['state']['vehicles']
+                            if v['origin_link_id'] == loaded['coach_trial'][stream] and v['origin_ordinal'] == 2]
+                entered = next(step for step,v in follower if v['in_cross'])
+                self.assertGreaterEqual(entered, live['tail_clear_step'])
+                self.assertLess(entered, live['tail_clear_step'] + 5)
+                approach = [v for step,v in follower if step < entered]
+                self.assertLessEqual(max(v['braking_mps2'] or 0 for v in approach), 3)
+                self.assertEqual(approach[-1]['merge_wait_steps'], 0)
+                for a,b in zip(approach,approach[1:]):
+                    self.assertEqual(b['cell_id'] - a['cell_id'], b['speed_mps'])
+                    self.assertEqual(b['braking_mps2'], max(0, a['speed_mps'] - b['speed_mps']))
+                if kind=='coach' and stream=='main':
+                    self.assertGreater(min(v['speed_mps'] for v in approach[-10:]), 0)
                 self.assertTrue(any(v['net_gap_m'] is not None and v['braking_mps2'] is not None
                                     for row in frames for v in row['state']['vehicles']))
                 timelines[stream,kind]=[(row['state']['step'], row['state']['generated_vehicles']) for row in frames]
@@ -589,6 +600,27 @@ class SandboxIntegration(unittest.TestCase):
         self.command('run',status=409)
         normal=self.command('load',scenario='ramp',seed=723)
         self.assertIsNone(normal['coach_trial'])
+
+    def test_cross_stream_coach_tail_reserves_shared_outlet(self):
+        from run_coach_merge import compile_roadnet, load, run_case
+        sandbox = self.server.sandbox
+        scenario = compile_roadnet(load(ROOT/'tests/roadnet/ramp.json'), sandbox.data_dir/'contention')
+        ids = json.loads((scenario/'manifest.json').read_text())['edge_ids']
+        for origin,ordinal in [('west_to_merge',2), ('ramp_to_merge',1)]:
+            # Simultaneous greens are a test-only contention probe.
+            run = run_case(sandbox.exe, scenario, ids, ids[origin], ordinal, True, 723, 100, probe=True)
+            self.assertTrue(run['opposite_blocks'])
+            for event in run['opposite_blocks']:
+                frame = run['frames'][event['to_step']-1]
+                # Link traversal order can clear the tail later in this tick.
+                self.assertTrue(any(run['frames'][i-1][run['subject']]['tail_in_merge']
+                                    for i in (event['from_step'],event['to_step'])))
+                other = frame[event['stream'],event['ordinal']]
+                self.assertFalse(other['in_cross'])
+                self.assertEqual(other['last_tail_leader'], run['subject_id'])
+                self.assertGreater(other['merge_wait_steps'], 0)
+                self.assertTrue(any(f.get(other['key'],{}).get('link_id') == ids['merge_to_east']
+                                    for f in run['frames'][max(run['tail_window']):]))
 
     def test_preset_preview_and_pre_run_plan(self):
         before = json.loads(self.read('/api/state'))

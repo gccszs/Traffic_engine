@@ -20,10 +20,10 @@ def snapshot(engine):
     return state
 
 
-def run_case(exe, scenario, ids, origin, ordinal, coach, seed, steps, *, probe=False):
+def run_case(exe, scenario, ids, origin, ordinal, coach, seed, steps, *, probe=False, historical=False):
     main, ramp, outlet = (ids[key] for key in ('west_to_merge','ramp_to_merge','merge_to_east'))
     keys = {main:'main', ramp:'ramp'}
-    frames, arrivals, tail_events = [], {}, set()
+    frames, arrivals, tail_events, overlaps = [], {}, set(), []
     with EngineClient(exe, scenario, seed=seed) as engine:
         receipt = engine.configure_coach_trial(main=main, ramp=ramp, outlet=outlet, target=origin,
                                                ordinal=ordinal, coach=coach, probe=probe)
@@ -58,6 +58,12 @@ def run_case(exe, scenario, ids, origin, ordinal, coach, seed, steps, *, probe=F
                     follower['leader_key'] = leader['key']
                     if lane_key == (outlet,receipt['outlane']) and rear == 0 and leader['tail_in_merge']:
                         raise RuntimeError(f'Premature admission at step {step}')
+            # Both connector paths serve one receiving lane. Check entry,
+            # not just the final transfer to outlet cell zero.
+            if any(v['tail_in_merge'] for v in cars) and any(v['in_cross'] for v in cars):
+                overlaps.append(step)
+                if not historical:
+                    raise RuntimeError(f'Connector occupied during tail clearance at step {step}')
             frames.append({v['key']:v for v in cars})
     subject = (keys[origin],ordinal)
     path = [(step,v[subject]) for step,v in enumerate(frames,1) if subject in v]
@@ -84,9 +90,36 @@ def run_case(exe, scenario, ids, origin, ordinal, coach, seed, steps, *, probe=F
         {'stream':id_to_key[v][0], 'ordinal':id_to_key[v][1], 'vehicle_id':v, 'from_step':at, 'to_step':at+1}
         for v,at in sorted(blockers) if id_to_key[v][0] != subject[0]]
     return {'frames':frames,'arrivals':arrivals_by_origin,'subject':subject,'subject_id':subject_id,
+            'overlaps':overlaps,
             'receipt':receipt,'admitted_step':admitted,'tail_window':tail_rows,
             'blocks':sorted(blockers),'opposite_blocks':opposite_blocks,
             'first_other':first_other,'relevant':relevant}
+
+
+def approach_metrics(run):
+    # Follow the next vehicle from the same origin, even after the subject
+    # changes link. A missing same-lane leader is not a missing brake sample.
+    stream, ordinal = run['subject']
+    key = (stream, ordinal + 1)
+    approach = []
+    for step, vehicles in enumerate(run['frames'], 1):
+        v = vehicles.get(key)
+        if not v:
+            continue
+        if v['in_cross'] or v['link_id'] != v['origin_link_id']:
+            break
+        approach.append((step, v))
+    if not approach:
+        return None
+    brakes = [(a['speed_mps'] - b['speed_mps'], step) for (prev, a), (step, b)
+              in zip(approach, approach[1:]) if prev + 1 == step]
+    peak, at = max([(0, 0), *brakes], key=lambda sample:sample[0])
+    return {'vehicle_id':approach[0][1]['id'], 'ordinal':key[1],
+            'last_approach_step':approach[-1][0],
+            'merge_wait_s':approach[-1][1]['merge_wait_steps'],
+            'stopped_s':sum(v['speed_mps'] == 0 for _,v in approach),
+            'min_net_gap_m':min((v['gap_m'] for _,v in approach if 'gap_m' in v), default=None),
+            'max_braking_mps2':peak, 'peak_step':at or None}
 
 
 def summarize(run, compared):
@@ -95,7 +128,7 @@ def summarize(run, compared):
     samples, previous = [], {}
     seen = set()
     for step,vehicles in enumerate(frames,1):
-        for key in compared | {subject}:
+        for key in sorted(compared | {subject, (subject[0], subject[1] + 1)}):
             car = vehicles.get(key)
             if not car:
                 continue
@@ -106,7 +139,7 @@ def summarize(run, compared):
                 braking = max(0,old[1]['speed_mps']-car['speed_mps'])
             previous[key] = step,car
             row = {'step':step,'stream':key[0],'ordinal':key[1],'id':car['id'],'type':car['vehicle_type'],
-                   'link':car['link_id'],'cell':car['cell_id'],'speed_mps':car['speed_mps'],
+                   'link':car['link_id'],'cell':car['cell_id'],'in_cross':car['in_cross'],'speed_mps':car['speed_mps'],
                    'braking_mps2':braking,'net_gap_m':car.get('gap_m'),
                    'following_subject':car.get('leader_key')==subject,
                    'tail_in_merge':car['tail_in_merge'],'merge_wait_steps':car['merge_wait_steps']}
@@ -124,6 +157,14 @@ def summarize(run, compared):
         first_other = {'stream':key[0], 'ordinal':key[1], 'admitted_step':step,
                        'merge_wait_s':frames[step-1][key]['merge_wait_steps']}
     return {'subject_id':run['subject_id'],'subject_admitted_step':run['admitted_step'],
+            'direct_follower_approach':approach_metrics(run),
+            'connector_tail_overlap_steps':run['overlaps'],
+            'exited_vehicles':sum(map(len,run['arrivals'].values())) - len(frames[-1]),
+            'fleet_min_net_gap_m':min((v['gap_m'] for f in frames for v in f.values() if 'gap_m' in v), default=None),
+            'fleet_max_road_braking_mps2':max((max(0, a['speed_mps'] - b['speed_mps'])
+                for left,right in zip(frames, frames[1:]) for k,a in left.items()
+                if (b:=right.get(k)) and not a['in_cross'] and not b['in_cross']
+                and a['link_id']==b['link_id']), default=None),
             'subject_merge_wait_s':max(v['merge_wait_steps'] for v in passage),
             'tail_window_steps':run['tail_window'],'tail_blocks_by_subject':len(run['blocks']),
             'blocked_vehicle_steps':run['blocks'],
@@ -139,6 +180,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', required=True,type=Path)
     parser.add_argument('--output', required=True,type=Path)
+    parser.add_argument('--baseline-exe',type=Path,
+                        help='Run the same metered trials on an earlier binary and report historical conflicts')
     parser.add_argument('--seed',default=723,type=int)
     parser.add_argument('--steps',default=240,type=int)
     parser.add_argument('--ramp-ordinal',default=1,type=int)
@@ -151,17 +194,28 @@ def main():
     report={'seed':args.seed,'steps':args.steps,'demand_vpm':{'main':16,'ramp':8},
             'fixture_sha256':hashlib.sha256(fixture.read_bytes()).hexdigest(),
             'engine_sha256':hashlib.sha256(args.exe.read_bytes()).hexdigest(),'cases':{}}
-    rows=[]
+    rows, history = [], []
+    if args.baseline_exe:
+        report['baseline_sha256'] = hashlib.sha256(args.baseline_exe.read_bytes()).hexdigest()
     for name,key,ordinal in (('ramp','ramp_to_merge',args.ramp_ordinal),('main','west_to_merge',args.main_ordinal)):
         base=run_case(args.exe,scenario,ids,ids[key],ordinal,False,args.seed,args.steps)
         coach=run_case(args.exe,scenario,ids,ids[key],ordinal,True,args.seed,args.steps)
         matching=base['relevant'] | coach['relevant']
         grp={'selected_ordinal':ordinal,'outlet_lane':base['receipt']['outlane'],
              'identical_admission_schedule':base['arrivals']==coach['arrivals'],
+             'admission_steps':base['arrivals'],
              'actual_admission_counts':{label:{k:len(v) for k,v in run['arrivals'].items()}
                                         for label,run in (('car',base),('coach',coach))}}
         for label,run in (('car',base),('coach',coach)):
             grp[label], samples=summarize(run,matching)
+            if args.baseline_exe:
+                old = run_case(args.baseline_exe, scenario, ids, ids[key], ordinal, label=='coach',
+                               args.seed, args.steps, historical=True)
+                if old['arrivals'] != run['arrivals']:
+                    raise RuntimeError(f'Admission schedules differ for {name} {label}')
+                summary, trace = summarize(old, matching | old['relevant'])
+                grp.setdefault('baseline', {})[label] = summary
+                history.extend({'case':name,'variant':label,**row} for row in trace)
             rows.extend({'case':name,'variant':label,**row} for row in samples)
         report['cases'][name]=grp
     probes = {}
@@ -184,6 +238,9 @@ def main():
     (args.output/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     with (args.output/'trace.csv').open('w',newline='',encoding='utf-8-sig') as stream:
         writer=csv.DictWriter(stream,fieldnames=rows[0]);writer.writeheader();writer.writerows(rows)
+    if history:
+        with (args.output/'baseline-trace.csv').open('w',newline='',encoding='utf-8-sig') as stream:
+            writer=csv.DictWriter(stream,fieldnames=history[0]);writer.writeheader();writer.writerows(history)
     print(json.dumps(report,indent=2))
 
 

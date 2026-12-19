@@ -172,10 +172,12 @@
             <p><span>目标车尾</span><strong id="coach-tail-state"></strong></p>
             <p><span>本步等待</span><strong id="coach-wait-count"></strong></p>
             <p><span>本步净车距</span><strong id="coach-gap-now"></strong></p>
+            <p><span>观察车速度</span><strong id="coach-speed-now"></strong></p>
             <p><span>本步制动</span><strong id="coach-brake-now"></strong></p>
           </div>
           <div class="coach-observe-actions">
             <label>观察车辆<select id="coach-observe-car"></select></label>
+            <button id="coach-jump-approach" type="button" hidden>查看后车减速</button>
             <button id="coach-jump-tail" type="button" hidden>跳到车尾清空</button>
             <button id="coach-jump-wait" type="button" hidden>跳到首个等待</button>
             <a id="coach-vehicle-export" class="button-link" hidden>导出车辆 CSV</a>

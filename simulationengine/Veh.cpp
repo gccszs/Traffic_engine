@@ -249,6 +249,58 @@ bool CVeh::RoadFootprintRoom(int link, int lane_id, int cell) const
     return true;
 }
 
+// The two approaches can have distinct connector IDs but share one outlet.
+// Reserve the conflict area even on the tick a leader leaves its connector.
+bool CVeh::MergeConnectorOccupied() const
+{
+    for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+        const auto* path = Cross_Lane_Array[coach_trial.cross][i];
+        if (!path || path->End_Link_ID != coach_trial.outlet || path->End_Lane_ID != coach_trial.outlane) continue;
+        for (int k=0; k<path->Cell_Number; ++k) {
+            if (path->Cross_Lane_Cell[k]->IsVehInCell()) return true;
+        }
+    }
+    return false;
+}
+
+// One step is one second. Reserve the distance consumed by the *next*
+// movement and each subsequent braking step above the target speed.
+// A clear connector moves one cross cell per step. A blocked one is a
+// stop line. This forecast is read-only: only a refused move counts as wait.
+double CVeh::MergeApproachSpeed(int link, int lane, int cell, double proposed) const
+{
+    const int remaining = Lane_Array[link][lane]->Cell_Number - 1 - cell;
+    const double brake = 3.0 / Meter_Per_Cell;
+    const double through = double(CELL_LENGTH_IN_CROSS) / Pixel_Per_Cell;
+    if (proposed <= 0 || remaining > VEHICLE_LENGTH + proposed * (proposed / brake + 2)) return proposed;
+
+    const bool occupied = !RoadFootprintRoom(coach_trial.outlet, coach_trial.outlane, 0)
+                       || MergeConnectorOccupied();
+    // Do not accelerate into a green that will end before the vehicle can
+    // enter at connector speed. Keep the same stop buffer as the signal model.
+    const auto phase = Lane_Array[link][Dest_Lane[0]]->Phase;
+    bool stop = false;
+    if (phase && !coach_trial.ProbeApproach(link)) {
+        const auto signal = phase->Get_Phase_LCT();
+        const double needed = remaining + (occupied ? through : 0.0);
+        stop = signal.Light_Color != 'G' || (signal.Left_Time > 0 && needed >= signal.Left_Time * through);
+    }
+    // At the last cell, let the admission checks make the final decision.
+    if (remaining == 0) return std::min(proposed, through);
+    const double target = occupied || stop ? 0.0 : through;
+    // Match the red-light car-following headway before the phase flips.
+    // A one-second reserve also gives the following platoon time to react.
+    const double available = stop ? std::max(0, remaining - VEHICLE_LENGTH) : double(remaining);
+    double limit = std::min(proposed, available);
+    while (limit > target) {
+        double distance = stop ? limit : 0.0;
+        for (double v=limit; v>target; v-=brake) distance += v;
+        if (distance <= available) break;
+        limit -= 1.0;
+    }
+    return std::min(proposed, std::max(target, limit));
+}
+
 bool CVeh::MergeOutletRoom(int link, int lane, int from_cross)
 {
     if (!coach_trial.enabled || link != coach_trial.outlet || lane != coach_trial.outlane ||
@@ -392,6 +444,18 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	//std::cout <<  std::endl;
 	//std::cout << Veh_ID << "-" << Cur_FrontVeh_Loc << "-" << Cur_Location << std::endl;
 	//prevent from crashing
+    if (coach_trial.enabled && (Link_ID == coach_trial.main || Link_ID == coach_trial.ramp)) {
+        double safe = MergeApproachSpeed(Link_ID, Lane_ID, Cell_ID, Cur_Speed);
+        if (Front_pVeh) {
+            const double room = Cur_FrontVeh_Loc - Cell_ID - VEHICLE_LENGTH;
+            safe = std::min(safe, std::max(0.0, room));
+        }
+        if (safe < Cur_Speed) {
+            Cur_Speed = safe;
+            Cur_Location = Cell_ID + static_cast<int>(safe);
+        }
+    }
+
 	if (Cur_Location >= Cur_FrontVeh_Loc)
 	{
 		Cur_Location = Cur_FrontVeh_Loc - 1;
@@ -926,8 +990,14 @@ bool CVeh::Have_Space_Next_Link(int Front_Cross_ID, int Front_Cross_Lane_ID)
         if (Front_Cross_Lane_ID < 0) return false;
         const auto* line = Cross_Lane_Array[Front_Cross_ID][Front_Cross_Lane_ID];
         if (!line) return false;
-        if (line->End_Link_ID == coach_trial.outlet && line->End_Lane_ID == coach_trial.outlane)
-            return MergeOutletRoom(line->End_Link_ID, line->End_Lane_ID, Front_Cross_ID);
+        if (line->End_Link_ID == coach_trial.outlet && line->End_Lane_ID == coach_trial.outlane) {
+            if (!MergeOutletRoom(line->End_Link_ID, line->End_Lane_ID, Front_Cross_ID)) return false;
+            if (MergeConnectorOccupied()) {
+                ++merge_wait_steps;
+                return false;
+            }
+            return true;
+        }
     }
 	if (Cross_Array[Front_Cross_ID]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
 	{
