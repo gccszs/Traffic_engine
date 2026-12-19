@@ -419,3 +419,9 @@ aside { display: grid; gap: 12px; }
   visibility:visible; opacity:1; transition:opacity .15s .55s,visibility 0s .55s; }
 .model-picker [role=tooltip] .current { color:#72dded; }
 .model-picker [role=tooltip] strong { color:#f4f9ff; }
+
+.watch-body #watch-list li { padding:10px; margin-top:8px; border:1px solid #32485d; border-left:3px solid var(--object-color); background:#112131; border-radius:7px; }
+.watch-stats { flex-basis:100%; display:grid; align-items:center; grid-template-columns:54px 1fr minmax(80px,32%); gap:8px; margin:5px 0; }
+.watch-stats strong { color:var(--object-color); white-space:pre-line; font-variant-numeric:tabular-nums; font-weight:500; line-height:1.6; }
+.watch-stats canvas { display:block; width:100%; height:auto; background:#0c1927; border-radius:5px; }
+.watch-body #watch-list .watch-locate { color:var(--object-color); }

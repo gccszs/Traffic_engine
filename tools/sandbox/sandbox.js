@@ -34,6 +34,8 @@ let watchFrames = [], watchRun, watchMode = 'alerts';
 let historyVehicleSamples = 0;
 const MAX_HISTORY_VEHICLE_SAMPLES = 18000;
 const watched = new Map(), watchRows = new Map();
+let followVehicle;
+const watchColor=item=>compareColors[item.number-1]??('hsl('+((item.number*137)%360)+' 80% 73%)');
 const WATCH_OBJECT_LIMIT = 100;
 const greenWatchSteps = 5;
 const compareColors = ['#7bd0ff','#ffd075','#bcadff','#7ee4ae'];
@@ -1057,6 +1059,7 @@ function showWatch(open) {
 }
 
 function forgetWatch(key) {
+  if(key==='vehicle:'+followVehicle)followVehicle=undefined;
   watched.delete(key);
   watchRows.get(key)?.row.remove();
   watchRows.delete(key);
@@ -1167,9 +1170,102 @@ function makeWatchRow(key, item) {
   remove.onclick=()=>forgetWatch(key);
   check.onchange=()=>{item.compare=check.checked;saveWatchSettings();renderWatch();};
   state.className='watch-state';
-  row.append(compare,locate,state,trace,remove,alerts);
+  const follow=document.createElement('button');
+  follow.type='button';
+  follow.className='watch-follow';
+  follow.hidden=item.kind!=='vehicle';
+  follow.onclick=()=>{
+    followVehicle=followVehicle===item.id?undefined:item.id;
+    if(followVehicle!==undefined)locateObject({kind:'vehicle',id:item.id});
+    renderWatch();drawMap();
+  };
+  const preview=document.createElement('canvas'), spark=document.createElement('canvas');
+  preview.width=108;preview.height=60;spark.width=240;spark.height=68;
+  const stats=document.createElement('div'), reading=document.createElement('strong');
+  stats.className='watch-stats';
+  stats.append(preview,reading,spark);
+  row.style.setProperty('--object-color',watchColor(item));
+  row.append(compare,locate,state,stats,follow,trace,remove,alerts);
   element('watch-list').append(row);
-  return {row,compare,check,label,locate,state,alerts,trace};
+  return {row,compare,check,label,locate,state,alerts,trace,follow,preview,spark,reading,stats};
+}
+
+// Index the bounded history once per refresh, regardless of how many objects are tracked.
+function watchReadings(samples) {
+  return samples.slice(-36).map(({state})=>{
+    const values=new Map();
+    for(const v of state.vehicles){
+      const speed=state.units?v.speed_mps:v.speed;
+      const key='vehicle:'+v.id, road='link:'+v.link_id;
+      if(watched.has(key))values.set(key,{sum:speed,count:1,v});
+      if(!v.in_cross&&watched.has(road)){
+        const entry=values.get(road)??{sum:0,count:0,stopped:0};
+        entry.sum+=speed;entry.count++;entry.stopped+=Number(v.speed===0);
+        values.set(road,entry);
+      }
+    }
+    return {step:state.step,values};
+  });
+}
+
+function renderWatchCard(row,item,key,readings,vehicle,departed) {
+  const unit=frame.state?.units?selectedSpeedUnit():{factor:1,label:'格/步'};
+  const last=readings.at(-1), entry=last?.values.get(key);
+  row.stats.hidden=!frame.state;
+  if(!frame.state)return;
+  if(item.kind==='vehicle'&&!vehicle&&row.lastSeen&&!replayFrames){
+    row.reading.textContent='末次观测 · 第 '+row.lastSeen.step+' 步\n'+(row.lastSeen.speed*unit.factor).toFixed(1)+' '+unit.label;
+    return;
+  }
+  const color=watchColor(item);
+  const mini=row.preview.getContext('2d');
+  mini.clearRect(0,0,108,60);
+  if(item.kind==='vehicle'){
+    if(vehicle)row.lastSeen={step:last.step,speed:entry.sum};
+    const type=vehicle?.display_vehicle_type;
+    const img=fleetArt[type]??vehicleArt[Math.abs(item.id)%vehicleArt.length];
+    if(img?.naturalWidth){
+      const crop=fleetCrop[type]??[0,0,img.naturalWidth,img.naturalHeight];
+      const scale=Math.min(98/crop[2],46/crop[3]);
+      mini.drawImage(img,...crop,54-crop[2]*scale/2,30-crop[3]*scale/2,crop[2]*scale,crop[3]*scale);
+    }
+  }else{
+    const points=frame.geometry.links.find(l=>l.id===item.id)?.points??[];
+    if(points.length){
+      const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+      const x=Math.min(...xs),y=Math.min(...ys),dx=Math.max(...xs)-x,dy=Math.max(...ys)-y;
+      const zoom=Math.min(92/Math.max(1,dx),46/Math.max(1,dy));
+      mini.beginPath();mini.strokeStyle=color;mini.lineWidth=6;mini.lineCap='round';
+      points.forEach(([a,b])=>mini.lineTo(54+zoom*(a-x-dx/2),30+(frame.berlin_trial?1:-1)*zoom*(b-y-dy/2)));
+      mini.stroke();
+    }
+  }
+  const stats=entry?(entry.sum/entry.count*unit.factor).toFixed(1)+' '+unit.label:'—';
+  row.reading.textContent=item.kind==='vehicle'?(departed?'当前帧不在网':stats+'\n'+(vehicle.in_cross?'路口 '+vehicle.cross_id:'R'+vehicle.link_id+' · 车道 '+vehicle.lane_id)):
+    '均速 '+stats+'\n'+(entry?.count??0)+' 辆 · 静止 '+(entry?.stopped??0);
+  const series=readings.map(r=>{
+    const v=r.values.get(key);
+    return {step:r.step,value:v?v.sum/v.count*unit.factor:NaN};
+  });
+  const chart=row.spark.getContext('2d');
+  chart.clearRect(0,0,240,68);
+  if(!series.length)return;
+  const peak=Math.max(1,...series.map(s=>s.value||0)), start=series[0].step;
+  chart.strokeStyle=color;chart.fillStyle=color;chart.lineWidth=3;
+  chart.beginPath();
+  let previous;
+  for(const {step,value} of series){
+    if(!Number.isFinite(value))continue;
+    const x=5+230*(step-start)/Math.max(1,last.step-start), y=39-34*value/peak;
+    if(previous===step-1)chart.lineTo(x,y);else chart.moveTo(x,y);
+    chart.fillRect(x-2,y-2,4,4);
+    previous=step;
+  }
+  chart.stroke();
+  chart.fillStyle='#bacdda';chart.font='19px sans-serif';
+  chart.fillText(start+'–'+last.step+' 步',4,64);
+  row.spark.title='速度范围 0–'+peak.toFixed(1)+' '+unit.label+' · 仿真步 '+start+'–'+last.step;
+  row.spark.setAttribute('aria-label',row.spark.title);
 }
 
 let compareRequest, compareSnapshot;
@@ -1214,7 +1310,7 @@ function drawWatchComparison(items,samples) {
   svg.toggleAttribute('hidden',!valid.length);
   items.forEach((item,i)=>{
     const entry=document.createElement('span'), value=data[i].at(-1)?.speed;
-    entry.style.color=compareColors[i];
+    entry.style.color=watchColor(items[i]);
     entry.textContent='#'+item.number+' · R'+item.id+'  '+(Number.isFinite(value)?value.toFixed(1)+' '+metric.label:'暂无样本');
     legend.append(entry);
   });
@@ -1247,11 +1343,11 @@ function drawWatchComparison(items,samples) {
       const linked=previous!==undefined && p.step===previous+1;
       line+=`${linked?'L':'M'}${xy(p).join(' ')} `;previous=p.step;
     }
-    node('path',{d:line,stroke:compareColors[i],class:'watch-line'});
+    node('path',{d:line,stroke:watchColor(items[i]),class:'watch-line'});
     for(const [index,p] of series.entries()) {
       if(!Number.isFinite(p.speed) || (Number.isFinite(series[index-1]?.speed) && series[index-1].step===p.step-1 &&
           Number.isFinite(series[index+1]?.speed) && series[index+1].step===p.step+1))continue;
-      const [cx,cy]=xy(p);node('circle',{cx,cy,r:2,fill:compareColors[i]});
+      const [cx,cy]=xy(p);node('circle',{cx,cy,r:2,fill:watchColor(items[i])});
     }
   });
   svg.setAttribute('aria-label',`${items.map(i=>i.title).join('、')}，第 ${lo} 至 ${hi} 步平均速度，单位 ${metric.label}`);
@@ -1261,6 +1357,7 @@ function drawWatchComparison(items,samples) {
 function renderWatch() {
   const token=frame ? `${frame.session_id}/${frame.scenario}/${frame.run_id}` : undefined;
   if(watchRun!==token){
+    followVehicle=undefined;
     watched.clear();watchRows.clear();watchRun=token;
     element('watch-list').replaceChildren();
     if (token && !replayFrames) {
@@ -1288,22 +1385,30 @@ function renderWatch() {
   const count=rows.filter(r=>r.matches.length).length;
   element('watch-open').textContent=`跟踪 ${watched.size}${count?` · 异常 ${count}`:''}`;
   if(element('watch-panel').hidden)return;
+  element('watch-all').textContent='全部 '+watched.size;
+  element('watch-alerts').textContent='异常 '+count;
   element('watch-count').textContent=`${watched.size} 个 · ${count} 个观测提示`;
   const networkTrace=traceLink('network');
   element('watch-network-export').hidden=!networkTrace;
   if(networkTrace)element('watch-network-export').href=networkTrace;
   for(const view of ['alerts','all','compare'])element(`watch-${view}`).setAttribute('aria-pressed',String(view===watchMode));
   const compared=rows.map(r=>r.item).filter(item=>item.kind==='link'&&item.compare);
+  const readings=rows.length?watchReadings(samples):[];
   for(const {key,item,vehicle,matches} of rows){
     const row=watchRows.get(key) ?? makeWatchRow(key,item);
     watchRows.set(key,row);
     const departed = Boolean(state && item.kind==='vehicle' && !vehicle);
     row.row.hidden = watchMode==='alerts' ? !matches.length && !departed : watchMode==='compare' && item.kind!=='link';
+    if(departed && followVehicle===item.id)followVehicle=undefined;
+    row.follow.disabled=!vehicle;
+    row.follow.textContent=item.kind==='vehicle'&&followVehicle===item.id?'停止跟随':'跟随视角';
+    row.follow.setAttribute('aria-pressed',String(followVehicle===item.id));
+    if(!row.row.hidden)renderWatchCard(row,item,key,readings,vehicle,departed);
     row.compare.hidden=watchMode!=='compare';
     row.check.checked=item.compare;
     row.check.disabled=!item.compare && compared.length>=compareColors.length;
     row.label.textContent=item.compare?'●':'对比';
-    row.label.style.color=compareColors[compared.indexOf(item)] ?? '';
+    row.label.style.color=watchColor(item);
     row.locate.disabled=!state || item.kind==='vehicle'&&!vehicle;
     row.state.dataset.alert=String(matches.length>0);
     const trace=traceLink(item.kind==='vehicle'?'vehicle':'road',item.id);
@@ -1356,6 +1461,7 @@ function inspectObject(target) {
 }
 
 function locateObject(target) {
+  if(!target||target.kind!=='vehicle'||target.id!==followVehicle)followVehicle=undefined;
   inspectObject(target);
   if (!target) return;
   // A deliberate locate action may move the camera. Merely opening a drawer cannot.
@@ -1971,15 +2077,20 @@ function drawWatchBadges(roads,at,width,height) {
         (road.line[0][1]+road.line.at(-1)[1]+road.edge[0][1]+road.edge.at(-1)[1])/4
       ] : null;
     if (!anchor) continue;
-    const [px,py]=anchor,x=px+9,y=py-10;
-    if(x<9 || y<9 || x>=width-9 || y>=height-9 ||
-      occupied.some(([ax,ay])=>Math.hypot(ax-x,ay-y)<16)) continue;
+    const [px,py]=anchor;
+    const offset=[[12,-13],[12,14],[-14,-13],[-14,14],[0,-32],[0,32]].find(([dx,dy])=>
+      px+dx>=12&&py+dy>=9&&px+dx<width-12&&py+dy<height-9&&
+      !occupied.some(([ax,ay])=>Math.hypot(ax-px-dx,ay-py-dy)<21));
+    if(!offset)continue;
+    const x=px+offset[0],y=py+offset[1];
+    ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(x,y);
+    ctx.strokeStyle=watchColor(item);ctx.lineWidth=1;ctx.stroke();
     occupied.push([x,y]);
     const text=String(item.number),half=Math.max(8,ctx.measureText(text).width/2+3);
     ctx.beginPath();
     ctx.roundRect(x-half,y-7,half*2,14,4);
     ctx.fillStyle='#18394f'; ctx.fill();
-    ctx.strokeStyle='#78c9f1'; ctx.lineWidth=1; ctx.stroke();
+    ctx.strokeStyle=watchColor(item); ctx.lineWidth=2; ctx.stroke();
     ctx.fillStyle='#edfbff'; ctx.fillText(text,x,y);
   }
   ctx.restore();
@@ -2057,6 +2168,13 @@ function drawMap() {
   zoomIndicator.title = `相对全图视角 · 每车道约 ${lanePixels.toFixed(1)} 屏幕像素`;
   const ySign = frame.berlin_trial ? 1 : -1;
   const stripeSign = geometry.directed_import ? ySign : -ySign;
+  if(followVehicle!==undefined && !drag){
+    const tracked=frame.state.vehicles.find(v=>v.id===followVehicle);
+    if(tracked){
+      viewport.x=-(tracked.x-(minX+maxX)/2)*scale;
+      viewport.y=-ySign*(tracked.y-(minY+maxY)/2)*scale;
+    }else followVehicle=undefined;
+  }
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
@@ -2182,6 +2300,7 @@ map.addEventListener('click', event => {
   const target = vehicleAt([x,y]) ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
     target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
+  if(!target||target.kind!=='vehicle'||target.id!==followVehicle){followVehicle=undefined;renderWatch();}
   inspectObject(target);
 });
 function pointOnMap(event) {
@@ -2226,6 +2345,7 @@ map.addEventListener('pointermove', event => {
       active.paused = command('pause').then(ok => ok && frame?.mode === 'paused' ? frame : undefined);
     }
   } else {
+    if(followVehicle!==undefined){followVehicle=undefined;renderWatch();}
     viewport.x = drag.mapX + dx;
     viewport.y = drag.mapY + dy;
   }
@@ -2292,7 +2412,7 @@ new ResizeObserver(()=>{
     drawWatchComparison([...watched.values()].filter(item=>item.kind==='link'&&item.compare),trackSamples());
   }
 }).observe(element('watch-chart'));
-element('fit-map').onclick = () => { viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
+element('fit-map').onclick = () => { followVehicle=undefined;renderWatch();viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
 element('coach-open').onclick = () => {
   const panel = element('coach-config');
   panel.hidden = !panel.hidden;
