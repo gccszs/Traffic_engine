@@ -33,7 +33,18 @@
         <button id="step">单步</button><button id="stop">停止</button>
       </div>
       <label>播放速率<select id="rate"><option value="1">1 步/秒</option><option value="2">2 步/秒</option><option value="4">4 步/秒</option><option value="8">8 步/秒</option></select></label>
-      <label>跟驰模型<select id="model"><option value="G">Gipps</option><option value="D">IDM</option></select></label>
+      <div class="model-picker">
+        <label>跟驰模型<select id="model" aria-describedby="model-help"><option value="G">Gipps</option><option value="D">IDM</option></select></label>
+        <div role="tooltip" id="model-help"><strong>纵向速度如何变化</strong>
+          <span data-code="G">Gipps · 根据前车速度、车距和制动能力限制下一步速度。</span>
+          <span data-code="D">IDM · 按期望速度、跟车时距和接近速度连续调整加速度。</span></div>
+      </div>
+      <div class="model-picker">
+        <label>换道模型<select id="lane-model" aria-describedby="lane-model-help"><option value="A">原有换道</option><option value="M">MOBIL</option></select></label>
+        <div role="tooltip" id="lane-model-help"><strong>何时改变车道</strong>
+          <span data-code="A">原有换道 · 按行驶路线寻找目标车道，有空位时按概率尝试。</span>
+          <span data-code="M">MOBIL · 权衡本车和两条车道后车的加速度变化，净距不足或后车制动过重时放弃。</span></div>
+      </div>
       <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
       <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
       <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>

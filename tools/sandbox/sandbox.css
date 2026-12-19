@@ -408,3 +408,14 @@ aside { display: grid; gap: 12px; }
 .signal-phase-row:has([aria-pressed=true]) { border-color:#61dbce; }
 
 .signal-phase-row .signal-color { justify-self:end; padding:3px 8px; font-size:.8rem; }
+
+#live-controls { overflow:visible; }
+.model-picker { position:relative; }
+.model-picker [role=tooltip] { position:absolute; top:calc(100% + 7px); left:50%; transform:translateX(-50%);
+  width:min(248px,76vw); z-index:55; pointer-events:none; font-size:13px; line-height:1.5; padding:13px;
+  background:#0c1927; color:#b3c9da; border:1px solid #436984; border-radius:9px; box-shadow:0 6px 24px #020b1680;
+  display:grid; gap:7px; visibility:hidden; opacity:0; }
+.model-picker:hover [role=tooltip], .model-picker:has(select:focus-visible) [role=tooltip] {
+  visibility:visible; opacity:1; transition:opacity .15s .55s,visibility 0s .55s; }
+.model-picker [role=tooltip] .current { color:#72dded; }
+.model-picker [role=tooltip] strong { color:#f4f9ff; }

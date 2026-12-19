@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Veh.h"
 #include "CoachTrial.h"
+#include "Mobil.h"
 #include "Cell.h"
 //#include "traffic.h"
 #include "Global.h"
@@ -281,6 +282,8 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 		return;
 	}
 
+    // A later lane in the traversal may encounter a car that already moved.
+    if (last_lane_change == simu_time) return;
 	bool Flag = Dest_Lane_or_Not(Lane_ID, Link_Array[Link_ID]->Lane_Number);
 
 	//2021.12 动态路径规划
@@ -395,6 +398,9 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 		Cur_Speed = 0;
 	}
 
+    if (Change_Lane_Model_Type == 'M' &&
+        TryMobil(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed, false)) return;
+
 	if (Leave_Net_Or_Not(Link_ID, Lane_ID, Cell_ID, Cur_Location))    //finish the trip: leave the network or arrive destination
 		return;
 
@@ -506,7 +512,11 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 
 	int Merged_or_Not = -1;
 	// 	if(true==Begin_Merge_At_Some_Location())
-	Merged_or_Not = Change_Lane(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed);
+    if (Change_Lane_Model_Type == 'M') {
+        if (TryMobil(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed, true)) return;
+    } else {
+        Merged_or_Not = Change_Lane(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed);
+    }
 
 	if (Merged_or_Not == 1)
 		return;
@@ -1574,6 +1584,67 @@ void CVeh::Set_Dest_Lane()
 	{
 		printf("Dest lane can not be nothing");
 	}
+}
+
+// Positions are vehicle fronts. A successful move consumes the whole step.
+bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool required)
+{
+    const int n = Link_Array[link]->Lane_Number;
+    const double pitch = Meter_Per_Cell;
+    if (n < 2 || pitch <= 0 || cell*pitch <= BodyLengthM() || next < cell ||
+        (!required && simu_time - last_lane_change < 4)) return false;
+    const double remaining = (Lane_Array[link][lane]->Cell_Number - 1 - next)*pitch;
+    if (!required && remaining < PROHIBIT_CHANGE_LANE_DISTANCE) return false;
+    const auto nearest = [&](int which, int dir) -> CVeh* {
+        const auto* road = Lane_Array[link][which];
+        // Search only the local neighbourhood, even on long expressways.
+        const int span = int(std::ceil(250.0/pitch)) + next-cell;
+        for (int i=cell+dir; i>=0 && i<road->Cell_Number && std::abs(i-cell)<=span; i+=dir) {
+            if (auto* car = road->Lane_Cell[i]->GetVehFromCell()) return car;
+        }
+        return nullptr;
+    };
+    const auto accel = [&](const CVeh* car, const CVeh* leader) {
+        if (!car) return 0.0;
+        const double v=car->Cur_Spd*pitch, limit=car->Max_Speed*pitch;
+        const int headway = leader ? int(std::floor((leader->Cell_Loc-car->Cell_Loc)*pitch
+                                        -leader->BodyLengthM()+VEHICLE_LENGTH)) : 2000000;
+        const double lead_speed = leader ? leader->Cur_Spd*pitch : v;
+        const double result = Car_Following_Model_Type=='D'
+            ? Speed_From_Standard_IDM(0,v,headway,lead_speed,limit)
+            : Speed_From_Gipps(0,v,headway,lead_speed,limit);
+        return result-v;
+    };
+    auto* front=nearest(lane,1);
+    auto* back=nearest(lane,-1);
+    const double before=accel(this,front), oldBefore=accel(back,this), oldAfter=accel(back,front);
+    const int goal=Get_Nearest_Dest_Lane_ID(lane);
+    int chosen=-1, chosenCell=cell;
+    double best=mobil::threshold, chosenSpeed=0;
+    for (int dest : {lane-1,lane+1}) {
+        if (dest<0 || dest>=n) continue;
+        if (required ? std::abs(goal-dest)>=std::abs(goal-lane) : !Dest_Lane_or_Not(dest,n)) continue;
+        const auto* target=Lane_Array[link][dest];
+        if (!target || next>=target->Cell_Number || cell>=target->Cell_Number ||
+            target->Lane_Cell[cell]->IsVehInCell()) continue;
+        auto* newFront=nearest(dest,1);
+        auto* newBack=nearest(dest,-1);
+        const double gap=newFront ? (newFront->Cell_Loc-next)*pitch-newFront->BodyLengthM() : 1e6;
+        const double rear=newBack ? (cell-newBack->Cell_Loc)*pitch-BodyLengthM() : 1e6;
+        const double after=accel(this,newFront), backAfter=accel(newBack,this);
+        if (!mobil::safe(gap,rear,after,backAfter)) continue;
+        const double accepted=std::min(speed,std::max(0.0,Cur_Spd+after/pitch));
+        const int landing=std::min(next,cell+int(accepted));
+        if (newBack && rear+(landing-cell)*pitch-(newBack->Cur_Spd*pitch+backAfter)<mobil::minimum_gap)
+            continue;
+        // A necessary turn adds urgency, never an exemption from gap or braking checks.
+        const double urgency=required ? (remaining<100.0 ? 10.0 : 1.0) : 0.0;
+        const double score=mobil::incentive(before,after,oldBefore,oldAfter,accel(newBack,newFront),backAfter)+urgency;
+        if (score>best) { chosen=dest; best=score; chosenSpeed=accepted; chosenCell=landing; }
+    }
+    if (chosen<0 || !Veh_Run_on_Link(link,lane,cell,link,chosen,chosenCell,chosenSpeed,1)) return false;
+    last_lane_change=simu_time;
+    return true;
 }
 
 int CVeh::Change_Lane(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Location, double Cur_Speed)

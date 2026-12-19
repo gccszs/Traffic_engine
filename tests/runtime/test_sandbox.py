@@ -676,6 +676,31 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
 
+    def test_lane_model_changes_trajectory_without_reset(self):
+        traces = []
+        for model in ('A','M'):
+            initial = self.command('load',scenario='corridor',seed=723)
+            run = initial['run_id']
+            self.command('lane_model',model='X',run_id=run,status=400)
+            selected = self.command('lane_model',model=model,run_id=run)
+            self.assertEqual(selected['state']['lane_change_model'],model)
+            self.assertEqual(initial['state']['vehicles'],selected['state']['vehicles'])
+            frame = self.command('step',count=60)
+            self.assertEqual(frame['metrics']['conservation_gap'],0)
+            history=json.loads(self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0])
+            trace=[]
+            for record in history['frames']:
+                cars=[v for v in record['state']['vehicles'] if not v['in_cross']]
+                cells={(v['link_id'],v['lane_id'],v['cell_id']) for v in cars}
+                self.assertEqual(len(cars),len(cells))
+                trace.append(sorted((v['id'],v['lane_id']) for v in cars))
+            traces.append(trace)
+            switched = self.command('model',model='D')
+            self.assertEqual(switched['state']['lane_change_model'],model)
+            self.assertEqual(switched['state']['step'],60)
+            self.assertEqual(switched['state']['vehicles'],frame['state']['vehicles'])
+        self.assertNotEqual(*traces)
+
     def test_road_comparison_samples_survive_poll_gaps(self):
         frame=self.command('load',scenario='ramp',seed=123)
         frame=self.command('step',count=28)

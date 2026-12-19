@@ -15,6 +15,8 @@ public:
 	int Veh_Type;
     double BodyLengthM() const { return Veh_Type == 3 ? 14.0 : VEHICLE_LENGTH; }
     int merge_tail_cross = -1;
+    int last_lane_change = -100;
+    bool TryMobil(int link, int lane, int cell, int next, double speed, bool required);
     int trial_origin_ordinal = 0;
     int merge_wait_steps = 0;
     int tail_block_steps = 0;

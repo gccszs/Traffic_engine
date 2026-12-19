@@ -128,6 +128,14 @@ class EngineClient:
             self._wait(lambda x:x.get('pos')=='sim_one_step' and x.get('next_step')==target,deadline)
             return self.get_state()
 
+    def set_lane_change(self, model, expected_step):
+        if model not in ('A','M') or type(expected_step) is not int or expected_step < 0:
+            raise ValueError('请选择原有换道或 MOBIL，并提供有效仿真步。')
+        with self.lock:
+            self._send('setlanechange', {'Model':model, 'ExpectedStep':expected_step})
+            return self._wait(lambda x:x.get('result')=='command_applied' and x.get('lane_change_model')==model,
+                              time.monotonic()+self.timeout)
+
     def set_following(self, model, expected_step=None):
         if model not in ('G','D'):raise ValueError('请选择 Gipps (G) 或标准 IDM (D)。')
         if expected_step is not None and (type(expected_step) is not int or expected_step<0):raise ValueError('expected_step must be nonnegative integer')

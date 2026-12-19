@@ -731,7 +731,7 @@ class Sandbox:
             raise ValueError("Expected an action object")
         action = request["action"]
         fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
-                  "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "policy": {"policy"},
+                  "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "lane_model": {"model","run_id"}, "policy": {"policy"},
                   "load_job": {"job_id"},
                   "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
@@ -766,7 +766,7 @@ class Sandbox:
                 raise ValueError('对照种子必须是 0–4294967295 的整数。')
             scenario = resolve_preset('ramp', self.data_dir/'scenarios'/'coach-trial')
             return self._load('ramp', scenario, seed, coach={'stream':stream,'vehicle':vehicle})
-        if self.coach_trial and action in ('model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
+        if self.coach_trial and action in ('model','lane_model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
             raise ValueError('对照模式锁定车流、配时和车辆位置。普通匝道模式可自行调参。')
         if action == 'run_berlin':
             flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
@@ -840,6 +840,12 @@ class Sandbox:
                 except (EngineError, OSError) as error:
                     self._fail(error)
                     raise
+            elif action == "lane_model":
+                if request['run_id'] != self.run_id:
+                    raise EngineError('当前场景已更换。')
+                receipt = self.engine.set_lane_change(request['model'], self.state['step'])
+                self._refresh()
+                return receipt
             elif action == "model":
                 receipt = self.engine.set_following(request["model"], self.state["step"])
                 self._refresh()

@@ -7,7 +7,7 @@ const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运�
 const stageLabels = {legacy: '固定配时', fixed: '入口轮换', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换跟驰模型', lane_model:'切换换道模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -266,7 +266,7 @@ function renderControls() {
   element('pause').disabled = pending || !loaded || !running;
   element('step').disabled = pending || !loaded || running || trialEnded;
   element('stop').disabled = pending || !online || frame?.mode === 'stopped';
-  element('model').disabled = pending || !loaded || trialLocked;
+  element('lane-model').disabled = element('model').disabled = pending || !loaded || trialLocked;
   element('policy').disabled = pending || !loaded || trialLocked;
   if(frame && !replayFrames) refreshFlowControls(frame.state?.editable_origins??[]);
   element('apply-demand').disabled = pending || !loaded || running || trialLocked;
@@ -284,7 +284,15 @@ function renderControls() {
   recording.textContent = replayFrames ? '录制回放' : !online ? '录制状态未知' : !canExport ? '未录制' :
     running ? '自动录制中' : frame?.state ? '暂停 · 录制保留' : '录制已保留';
   element('observation-form').querySelector('button').disabled = !canExport || observationDownloading;
-  if (frame?.state) element('model').value = frame.state.following_model;
+  if (frame?.state) {
+    element('model').value = frame.state.following_model;
+    element('lane-model').value = frame.state.lane_change_model??'A';
+    for(const id of ['model','lane-model']){
+      const selector=element(id);
+      for(const label of element(id+'-help').querySelectorAll('[data-code]'))
+        label.classList.toggle('current',label.dataset.code===selector.value);
+    }
+  }
   if (frame) element('rate').value = frame.rate;
   if (frame) element('policy').value = frame.policy;
   document.querySelectorAll('[data-signal-save], [data-signal-clear]').forEach(button => {
@@ -1447,7 +1455,7 @@ function renderEvents() {
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
   const keys = new Set(['load','load_job','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
-    'demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
+    'model','lane_model','demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
   if (key === eventRenderKey) return;
@@ -2376,6 +2384,7 @@ element('scenario-phase-config').onclick = () => {
 for (const action of ['run', 'pause', 'stop']) element(action).onclick = () => command(action);
 element('step').onclick = () => command('step', {count: 1});
 element('rate').onchange = event => command('rate', {rate: Number(event.target.value)});
+element('lane-model').onchange = event => command('lane_model',{model:event.target.value,run_id:frame.run_id});
 element('model').onchange = event => command('model', {model: event.target.value});
 element('policy').onchange = event => command('policy', {policy: event.target.value});
 element('origin').onchange = setOriginRate;

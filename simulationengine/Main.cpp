@@ -354,6 +354,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         state["paused"] = SimOpe::IsBlocked();
         state["at_step_boundary"] = g_at_step_boundary;
         state["moving_model"] = std::string(1, Car_Moving_Model_Type);
+        state["lane_change_model"] = std::string(1, Change_Lane_Model_Type);
         state["following_model"] = std::string(1, Car_Following_Model_Type);
         // The F model integrates at one simulated second per step. Road and
         // junction speeds count different cells, so they need separate scales.
@@ -595,6 +596,18 @@ std::string HandleOpe(std::string msg, std::string addition)
             {"version", ++g_state_version}, {"effective_step", simu_time},
             {"link_id", link_id}, {"vehicles_per_minute", rate}};
         SendOpeMsg(boost::json::serialize(receipt), "handleope");
+    }
+    else if (ope == "setlanechange") {
+        const auto& model=ope_args.at("Model").as_string();
+        if (!g_at_step_boundary || !SimOpe::IsBlocked() || simu_time!=ope_args.at("ExpectedStep").as_int64() ||
+            coach_trial.enabled || Car_Moving_Model_Type!='F' || (model!="A" && model!="M") ||
+            (SimPlugin::GetPluginTakeOverState() && (SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarChangeLane)
+              || SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarFollowing))))
+            throw std::invalid_argument("Lane change model unavailable at this boundary");
+        Change_Lane_Model_Type=model[0];
+        boost::json::object receipt{{"result","command_applied"},{"command_id",g_next_command_id++},
+            {"version",++g_state_version},{"effective_step",simu_time},{"lane_change_model",model}};
+        SendOpeMsg(boost::json::serialize(receipt),"handleope");
     }
     else if (ope == "setfollowing") {
         if (Car_Moving_Model_Type != 'F') throw std::invalid_argument("Following controls require F mode");
@@ -1012,7 +1025,10 @@ int main(int argc, const char* argv[])
 		else
 		{// 单机调试模式
             std::string input_cmd;
-            std::cout << "[>] ";
+            // Never interleave an interactive prompt with machine-readable pipe replies.
+            DWORD console_mode = 0;
+            if (GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &console_mode))
+                std::cout << "[>] ";
             if (!std::getline(std::cin, input_cmd)) { g_running = false; break; }
             if (!input_cmd.empty() && input_cmd.back() == '\r') input_cmd.pop_back();
             if (input_cmd.empty()) continue;

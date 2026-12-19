@@ -78,3 +78,16 @@ under `build/map-jobs` and can be read through `GET /api/v1/map-jobs/{job_id}`.
 Statuses are `compiled`, `invalid`, and `not_configured`. The last applies to
 generation-only requests. A compiled job can be run using `POST /api/command`
 with `{"action":"load_job","job_id":"…","seed":723}`.
+
+## Lane changing
+
+Send `setlanechange` with `{"Model":"M","ExpectedStep":10}` at a paused complete boundary.
+The receipt includes `lane_change_model`, `effective_step` and `version`. Model A uses
+the existing route-driven rule. M evaluates the [MOBIL safety and incentive criteria](https://traffic-simulation.de/info/info_MOBIL.html)
+using the selected following model. The sandbox serializes changes between steps.
+Longitudinal and lateral selections are independent. The fixed coach comparison locks both.
+
+This discrete adaptation uses one-second updates, a 2 m clearance, a 4 m/s² braking threshold,
+politeness 0.3 and an incentive threshold of 0.2 m/s². Route-required changes add urgency
+but retain gap and braking checks. Voluntary changes require a route-compatible adjacent
+lane and a four-step cooldown. These parameters are simulation defaults without field calibration.
