@@ -229,6 +229,7 @@ async function command(action, data = {}) {
 }
 
 async function poll() {
+  const started = performance.now();
   try {
     if (!pending) {
       const previousOnline = online;
@@ -250,7 +251,11 @@ async function poll() {
     online = false;
     renderControls();
   } finally {
-    setTimeout(poll, document.hidden ? 1000 : 160);
+    // At 8 steps/s a fixed 160 ms gap always loses frames. Keep one request
+    // in flight and allow the green-light detector to reject any real gaps.
+    const fast = frame?.mode === 'running' && Number(element('rate').value) >= 8;
+    const delay = fast ? Math.max(25, 95 - (performance.now() - started)) : 160;
+    setTimeout(poll, document.hidden ? 1000 : delay);
   }
 }
 
@@ -268,6 +273,8 @@ function renderControls() {
   element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
   syncBerlinControls();
   element('run').disabled = pending || !loaded || running || trialEnded;
+  element('run').hidden = running;
+  element('pause').hidden = !running;
   element('pause').disabled = pending || !loaded || !running;
   element('step').disabled = pending || !loaded || running || trialEnded;
   element('stop').disabled = pending || !online || frame?.mode === 'stopped';
@@ -967,7 +974,7 @@ function renderSelection() {
   const laneAlert=element('selection-lane-alert'), focus=selection?.laneFocus;
   laneAlert.hidden=!focus || !frame?.state;
   if (focus) laneAlert.textContent=`道路 ${focus.link_id} · 车道 ${focus.lane_id} · ${focus.reason === 'downstream' ?
-    '下游堵满（定位时出口入口格已占用）' : '绿灯亮了仍未放行（定位时观测）'}`;
+    '下游堵满（定位时出口入口格已占用）' : focus.reason === 'green_wait' ? '绿灯亮了仍未放行（定位时观测）' : '末端静止（定位时观测）'}`;
   const detail = element('selection'), metrics = element('selection-metrics');
   const laneChart = element('selection-lanes'), speedChart = element('selection-speed');
   speedView = undefined;
@@ -1117,11 +1124,17 @@ function trackSamples() {
 // A watch hint is an observed vehicle still standing near a stop line while
 // that lane was green at every sampled simulation boundary. It is not a
 // diagnosis of spillback, and gaps or paused repositioning invalidate it.
-function observedGreenStops(samples) {
+function greenWindow(samples) {
   const window=samples.slice(-(greenWatchSteps+1));
   if(window.length!==greenWatchSteps+1 || window.some((f,i)=>!f.state ||
       (i>0 && f.state.step!==window[i-1].state.step+1) ||
       f.events?.some(event=>event.action==='move_vehicle' && event.step===f.state.step))) return [];
+  return window;
+}
+
+function observedGreenStops(samples) {
+  const window=greenWindow(samples);
+  if (!window.length) return [];
   const green=window.map(f=>new Set((f.signals??[]).flatMap(c=>c.phases.filter(p=>p.color==='G')
     .flatMap(p=>p.approaches.map(a=>`${a.link_id}/${a.lane_id}`)))));
   const slots=window.map(f=>new Map(f.state.vehicles.filter(isApproachStop).map(v=>[v.id,v])));
@@ -1383,7 +1396,8 @@ function renderWatch() {
   }
   updateWatchButton();
   const state=frame?.state, samples=trackSamples();
-  const hints=watched.size && state ? watchIncidents(samples,frame) : [];
+  const hints=state && frame.signals?.length ? watchIncidents(samples,frame) : [];
+  renderRoadOverview(samples, hints);
   const rows=[...watched.entries()].map(([key,item])=>{
     const vehicle=item.kind==='vehicle' && state?.vehicles.find(v=>v.id===item.id);
     const matches=hints.filter(({vehicle:v})=>item.kind==='vehicle' ? v.id===item.id : v.link_id===item.id);
@@ -1543,6 +1557,114 @@ function setupDrawers() {
 
 // Match the existing engine observation: stopped outside the junction and
 // within the last 60 cells of a directed road segment (not queue length in metres).
+// Keep the monitor in the live document. Switching views must not recreate the
+// canvas, start a second data stream, or clear the user's current camera.
+const viewButtons = [...document.querySelectorAll('[data-pane]')];
+let currentPane = 'control-history';
+function showPane(id) {
+  currentPane = id;
+  for (const button of viewButtons) {
+    const active = button.dataset.pane === id;
+    button.setAttribute('aria-pressed', String(active));
+    element(button.dataset.pane).hidden = !active;
+  }
+  element('events-toggle').hidden = id !== 'control-history';
+  if (id === 'road-overview' && frame) renderWatch();
+  if (id === 'metrics-panel') drawTrend();
+}
+for (const button of viewButtons) {
+  button.setAttribute('aria-controls', button.dataset.pane);
+  button.onclick = () => {
+    showPane(button.dataset.pane);
+    if (currentPane === 'coach-observations') renderCoachObservation();
+  };
+}
+element('status-incidents').onclick = () => showPane('road-overview');
+element('peak-jump').onclick = () => element('queue-locate').click();
+
+function showSettings(open) {
+  element('run-settings').hidden = !open;
+  element('setup-toggle').setAttribute('aria-expanded', String(open));
+}
+element('setup-toggle').onclick = () => showSettings(element('run-settings').hidden);
+element('setup-close').onclick = () => {
+  showSettings(false);
+  element('setup-toggle').focus();
+};
+document.addEventListener('click', event => {
+  if (!event.target.closest('#run-settings, #setup-toggle') ||
+      event.target.closest('#coach-open, #scenario-preview-open, a[href="#experiment-panel"]')) showSettings(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !element('run-settings').hidden) {
+    event.preventDefault();
+    element('setup-close').click();
+  }
+});
+for (const link of document.querySelectorAll('a[href="#experiment-panel"]')) {
+  link.onclick = event => {
+    event.preventDefault();
+    element('experiment-dialog').showModal();
+  };
+}
+function renderRoadOverview(samples, hints) {
+  const state = frame?.state;
+  const lanes = new Map();
+  const affected = new Set();
+  const monitored = frame?.signals?.some(c => c.phases.some(p => p.approaches.length));
+  const continuous = monitored && greenWindow(samples).length > 0;
+  for (const hint of hints) {
+    const v = hint.vehicle;
+    const key = v.link_id + '/' + v.lane_id;
+    affected.add(v.link_id);
+    if (!lanes.has(key) || hint.reason === 'downstream') lanes.set(key, hint);
+  }
+  const summary = element('status-incidents');
+  summary.querySelector('strong').textContent = affected.size || (continuous ? '0' : '—');
+  summary.classList.toggle('has-alerts', affected.size > 0);
+  const coverage = !state ? '尚未载入场景' : !monitored ? '无可监测的信号车道' :
+    continuous ? '信号车道连续绿灯 ' + greenWatchSteps + ' 步仍未移动，或引擎确认下游堵满' :
+    '连续观测不足 ' + (greenWatchSteps + 1) + ' 帧，仅报告已确认的下游堵满';
+  summary.title = coverage + '。点击查看路段和车道';
+  if (currentPane !== 'road-overview') return;
+  element('road-coverage').textContent = coverage + '。末端 ' + APPROACH_CELLS + ' 格的静止车辆按车道统计，含正常等灯。';
+  const rows = new Map();
+  for (const v of state?.vehicles ?? []) {
+    if (!isApproachStop(v)) continue;
+    const key = v.link_id + '/' + v.lane_id;
+    if (!rows.has(key)) rows.set(key, {link:v.link_id, lane:v.lane_id, count:0, hint:lanes.get(key)});
+    rows.get(key).count++;
+  }
+  const sorted = [...rows.values()].sort((a,b) => Number(!!b.hint) - Number(!!a.hint) ||
+    b.count - a.count || a.link - b.link || a.lane - b.lane);
+  const list = element('road-list');
+  const existing = new Map([...list.children].map(node => [node.dataset.lane, node]));
+  if (list.firstChild?.nodeType === Node.TEXT_NODE) list.replaceChildren();
+  const max = Math.max(1, ...sorted.map(row => row.count));
+  for (const [i, row] of sorted.entries()) {
+    const {link, lane, hint, count} = row;
+    const key = link + '/' + lane;
+    let button = existing.get(key);
+    if (!button) {
+      button = document.createElement('button');
+      button.dataset.lane = key;
+      button.append(document.createElement('b'), document.createElement('span'), document.createElement('strong'));
+      button.onclick = () => locateObject({kind:'link', id:link,
+        laneFocus:{link_id:link, lane_id:lane, reason:button.dataset.reason}});
+    }
+    existing.delete(key);
+    button.dataset.reason = hint?.reason ?? '';
+    button.children[0].textContent = '道路 ' + link + ' · 车道 ' + lane;
+    button.children[1].textContent = hint?.reason === 'downstream' ? '下游堵满' :
+      hint ? '绿灯亮了仍未放行' : '末端静止';
+    button.children[2].textContent = count + ' 辆';
+    button.style.setProperty('--load', 100 * count / max + '%');
+    if (list.children[i] !== button) list.insertBefore(button, list.children[i] ?? null);
+  }
+  for (const button of existing.values()) button.remove();
+  if (!sorted.length) list.textContent = state ? '暂无路段末端静止车辆' : '载入场景后开始观测';
+}
+
 function renderQueueHotspot(state) {
   const counts = new Map();
   for (const v of state?.vehicles ?? []) {
@@ -1558,6 +1680,10 @@ function renderQueueHotspot(state) {
     `${link?.label ?? '道路 ' + peak[0]} · ${peak[1]} 辆`;
   label.title = '按各路段末端 60 个仿真单元内的静止车辆计数';
   element('queue-locate').hidden = queueHotspot === undefined;
+  const peakButton = element('peak-jump');
+  peakButton.hidden = !link;
+  peakButton.title = label.title + '，点击定位到地图';
+  if (link) peakButton.textContent = '排队最多 · 道路 ' + link.id + ' / ' + peak[1] + ' 辆';
 }
 
 element('queue-locate').onclick = () => {
@@ -1611,7 +1737,7 @@ element('events-toggle').onclick = async event => {
   const open = toggle.getAttribute('aria-expanded') !== 'true';
   toggle.setAttribute('aria-expanded',String(open));
   toggle.textContent = open ? '收起记录' : '展开记录';
-  toggle.closest('.event-panel').classList.toggle('is-expanded',open);
+  element('control-history').classList.toggle('is-expanded',open);
   renderEvents();
   if (!open || replayFrames || eventHistoryRequest) return;
   eventHistoryRequest = true;
@@ -1668,6 +1794,9 @@ function render() {
   element('speed').textContent = state?.units
     ? Number.isFinite(metrics.mean_speed_mps) ? (metrics.mean_speed_mps*speedDisplay.factor).toFixed(1) : '—'
     : hasRoadOnly ? metrics.mean_speed.toFixed(1) : '—';
+  element('status-speed').textContent = element('speed').textContent;
+  element('status-stationary').textContent = element('stationary').textContent;
+  element('status-speed').parentElement.hidden = !state?.units;
   element('queue').textContent = state ? metrics.approach_queue : '—';
   element('generated').textContent = state ? metrics.generated ?? state.generated_vehicles ?? '—' : '—';
   element('exited').textContent = state ? metrics.exited : '—';
@@ -1697,6 +1826,10 @@ function render() {
   element('fleet-note').textContent = frame.coach_trial ?
     '实体车型对照 · 车头坐标来自引擎 · 黄框为合流等待 · 青色尾标表示车尾仍占合流口' :
     '混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格';
+  element('map-notes').hidden = repairNote.hidden && element('fleet-note').hidden;
+  element('map-notes-title').textContent = frame.coach_trial ? '实体车型 · 查看合流标记' :
+    [!element('fleet-note').hidden && '混合车型仅外观', repaired && ('自动整理 ' + repaired + ' 处'),
+      skipped && (skipped + (directedImport ? ' 处缩小退距' : ' 处未调整'))].filter(Boolean).join(' · ');
   if (frame.error) feedback(frame.error);
   renderSignals();
   renderDemand();
@@ -1756,8 +1889,12 @@ function coachChart(svg, samples, step, field, title, unit) {
 function renderCoachObservation() {
   const trial=frame?.coach_trial, state=frame?.state, obs=state?.coach_merge;
   const panel=element('coach-observations');
-  panel.hidden=!(trial && obs);
-  if (panel.hidden) return;
+  const tab = document.querySelector('[data-pane="coach-observations"]');
+  const availableTrial = Boolean(trial && obs);
+  if (availableTrial && tab.hidden) showPane('coach-observations');
+  if (!availableTrial && currentPane === 'coach-observations') showPane('control-history');
+  tab.hidden = !availableTrial;
+  if (!availableTrial || panel.hidden) return;
   const history=(replayFrames ?? watchFrames).filter(f=>f.run_id===frame.run_id && f.state?.coach_merge);
   const available = new Map();
   for (const sample of history) for (const v of sample.state.vehicles) available.set(v.id,v);
@@ -1868,7 +2005,7 @@ function drawTrend() {
   element('trend-range').textContent = first === last ? `第 ${first} 步 · 现有 1 个观测帧` :
     `仿真步 ${first}–${last} · ${observations.length} 个观测帧`;
   const maximum = Math.ceil(Math.max(...observations.map(sample => sample.active), 4) / 4) * 4;
-  const left = 41, right = width - 16, top = 8, bottom = height - 12;
+  const left = 41, right = width - 20, top = 8, bottom = height - 23;
   trendCtx.font = '11px "Segoe UI", sans-serif';
   trendCtx.textAlign = 'right';
   trendCtx.textBaseline = 'middle';
@@ -1882,6 +2019,14 @@ function drawTrend() {
     trendCtx.fillStyle = '#a2b7ca';
     trendCtx.fillText(String(line * maximum / 4), left - 6, y);
   }
+  trendCtx.fillStyle = '#a2b7ca';
+  const divisions = Math.min(last - first, Math.max(1, Math.floor((right-left)/90)));
+  for (let i = 0; i <= divisions; i++) {
+    const step = first + Math.round((last-first)*i / Math.max(1,divisions));
+    const x = left + (step-first)*(right-left) / Math.max(1,last-first);
+    trendCtx.textAlign = i === divisions ? 'right' : i ? 'center' : 'left';
+    trendCtx.fillText(String(step), x, bottom+13);
+  }
   for (const [key, color] of [['active', '#6bc4ff'], ['stationary', '#ffd070']]) {
     const points = observations.map(sample => [
       left + (sample.step - first) * (right - left) / Math.max(last - first, 1),
@@ -1889,12 +2034,19 @@ function drawTrend() {
     ]);
     trendCtx.beginPath();
     trendCtx.moveTo(...points[0]);
-    for (const point of points.slice(1)) trendCtx.lineTo(...point);
+    for (let i=1; i<points.length; i++) {
+      if (observations[i].step === observations[i-1].step + 1) trendCtx.lineTo(...points[i]);
+      else trendCtx.moveTo(...points[i]);
+    }
     trendCtx.strokeStyle = color;
     trendCtx.lineWidth = 2;
     trendCtx.stroke();
     trendCtx.beginPath();
-    trendCtx.arc(...points.at(-1), 3, 0, 2 * Math.PI);
+    for (const [i, point] of points.entries()) {
+      if (observations[i+1]?.step === observations[i].step+1) continue;
+      trendCtx.moveTo(...point);
+      trendCtx.arc(...point, 3, 0, 2 * Math.PI);
+    }
     trendCtx.fillStyle = color;
     trendCtx.fill();
   }
@@ -2468,12 +2620,14 @@ element('coach-form').onsubmit = async event => {
     vehicle:element('coach-vehicle').value,seed:seed.valueAsNumber});
   if (ok) {
     showScenarioPreview(false);
+    element('coach-config').hidden = true;
+    element('coach-open').setAttribute('aria-expanded','false');
     element('run').focus({preventScroll:true});
   }
 };
 element('load').onclick = async () => {
   const seedInput = element('seed');
-  if (!seedInput.reportValidity()) return;
+  if (!seedInput.checkValidity()) { showSettings(true); seedInput.reportValidity(); return; }
   const scenario = element('scenario').value;
   const imported = scenario.startsWith('job-');
   const data = imported ? {job_id: scenario.slice(4)} : {scenario};
@@ -3027,6 +3181,7 @@ function setupExperimentAgent() {
       inspectObject(undefined);
       acceptFrame(result);
       confirm.checked = false;
+      element('experiment-dialog').close();
       message.textContent = '实验已载入。可在沙盘中运行或单步推进。';
       element('live-controls').scrollIntoView({behavior: 'smooth'});
     } finally {
