@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中央高速公路 · 预测与限速联调回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#153147;font:16px/1.6 "Segoe UI","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1060px,94vw);margin:26px auto}h1{font-size:clamp(21px,3vw,31px);margin:5px 0}p{margin:6px 0}header{margin:15px 0 20px}
+small,footer{color:#526877}b{font-weight:600}a{color:#145886}
+section,figure{margin:0;padding:16px 22px;background:white;border:1px solid #d9e1e5;border-radius:10px}
+section{margin:12px 0}nav,.row,.controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.row{justify-content:space-between}.row b{font-size:18px}.row span{font-size:15px}
+button{font:inherit;background:#185a83;border:0;border-radius:6px;color:white;padding:6px 15px;cursor:pointer}
+button+button{background:#e9f2f6;color:#123d58}input{flex:1;min-width:130px;accent-color:#006f66}
+output{font-size:23px;color:#155887;font-weight:bold;min-width:68px}
+canvas{display:block;width:100%;height:auto;background:#f5f8fa;margin:10px 0 5px}
+#event{border-left:3px solid #be531f;padding-left:12px;margin-top:16px}
+#figs{display:grid;grid-template-columns:1fr 1fr;gap:12px}img{width:100%}figure{padding:10px}footer{margin:20px 0}
+@media(max-width:740px){#figs{grid-template-columns:1fr}section{padding:12px}.row,.controls{gap:8px}.row span{font-size:13px}input{flex-basis:100%}}
+</style>
+<main>
+<header><small>TRAFFIC_ENGINE　 /　 SUMO　 /　 功能验证</small>
+<h1>中央高速公路 · 预测与限速联调回放</h1>
+<p>旧金山 Central Freeway　 ·　真实路网，设定来车　 ·　两组共用来车和随机种子</p></header>
+<section><div class="controls"><output id="time"></output>
+<button id="play">播放</button><button id="jump">首次分歧</button><button id="next">下一秒</button>
+<input type="range" id="bar" aria-label="仿真秒数" min="1" step="1"></div>
+<div id="event"></div></section>
+<div id="arms"></div>
+<p><small>按仿真步结束时刻显示。车辆由 SUMO 逐秒轨迹绘制，图标放大。橙色为受控段，入口在右侧。限速读取发令后的值，平均实速来自刚结束的仿真步。记录组与实时组轨迹一致。</small></p>
+<h2>同一任务的四项记录</h2><div id="figs">__IMAGES__</div>
+<footer>路网数据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>　·　运行画面由 SUMO-GUI 导出。短时外推仅供联调，未评价治理收益。</footer>
+</main>
+<script>
+const data=__DATA__, get=id=>document.getElementById(id), bar=get('bar');
+bar.max=Math.max(...data.arms.map(a=>a.frames.length));bar.value=data.first;
+const colors=['#155887','#006F66'];
+for(let i=0;i<2;i++){
+ const sec=document.createElement('section');
+ sec.innerHTML='<div class="row"><b style="color:'+colors[i]+'">'+['实时组','预报组'][i]+'</b><span id="r'+i+'"></span></div><canvas width="2500" height="280" id="c'+i+'"></canvas>';
+ get('arms').append(sec)
+}
+function draw(i,frame){
+ const ctx=get('c'+i).getContext('2d');ctx.setTransform(2,0,0,-2,48,768);
+ ctx.clearRect(-24,244,1250,140);ctx.lineJoin='round';ctx.lineCap='round';
+ data.edges.forEach((line,j)=>{ctx.beginPath();line.forEach(([x,y],k)=>k?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.lineWidth=j===2?16:12;ctx.strokeStyle=j===2?'#edbea2':'#bdceda';ctx.stroke()});
+ for(let [x,y,angle] of frame[3]){
+  ctx.save();ctx.translate(x,y);ctx.rotate((90-angle)*Math.PI/180);ctx.fillStyle=colors[i];ctx.fillRect(-6,-1.6,7,3.2);ctx.restore();
+ }
+}
+function update(){
+ let t=+bar.value;get('time').textContent=t+' s';
+ data.arms.forEach((a,i)=>{
+ let frame=a.frames[t-1]||[0,0,a.frames.at(-1)[2],[]],cmd=a.decisions.filter(d=>d.t<=t).at(-1);
+ let cap=cmd?cmd.actual_mps[0]:data.nominal;
+ get('r'+i).textContent='限速 '+(cap*3.6).toFixed(1)+' km/h　·　受控段 '+frame[0]+' 辆　·　平均实速 '+(frame[0]?frame[1]+' km/h':'—')+'　·　累计驶离 '+frame[2]+' 辆';
+ draw(i,frame);
+ if(i===1)get('event').textContent=cmd?cmd.t+' s 发令　上窗进入 '+cmd.observed+' 辆　·　下窗预报 '+(cmd.forecast===null?'历史不足，按实时规则执行':cmd.forecast+' 辆')+'　·　触发线 '+data.threshold+' 辆 / 60 s':'首个计数窗口尚未结束，采用原有限速。'
+ })
+}
+let timer=null;
+function stop(){clearInterval(timer);timer=null;get('play').textContent='播放'}
+get('play').onclick=()=>{if(timer)return stop();if(+bar.value===+bar.max)bar.value=1;
+ get('play').textContent='暂停';timer=setInterval(()=>{bar.stepUp();update();if(+bar.value===+bar.max)stop()},170)};
+get('jump').onclick=()=>{stop();bar.value=data.first;update()};
+get('next').onclick=()=>{stop();bar.stepUp();update()};
+bar.oninput=()=>{stop();update()};update()
+</script></html>
