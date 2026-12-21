@@ -403,6 +403,10 @@ function setOriginRate() {
   const id = Number(element('origin').value);
   const origin = frame?.state?.editable_origins.find(item => item.link_id === id);
   element('demand-rate').value = origin?.vehicles_per_minute ?? '';
+  const exits = frame?.geometry?.boundary_routes?.[id];
+  const details = element('origin-exits');
+  details.hidden = !origin || !Array.isArray(exits) || exits.length < 2;
+  details.querySelector('p').textContent = details.hidden ? '' : exits.map(exit => 'R' + exit).join('、');
 }
 
 let flowPreview, flowKey, flowRevision=0;
@@ -528,10 +532,12 @@ function renderDemand() {
   const picker = element('origin');
   const selected = picker.value;
   picker.replaceChildren(...origins.map(origin => {
-    const label = frame.geometry.links.find(link => link.id === origin.link_id)?.label;
-    const exit=frame.geometry.boundary_routes?.[origin.link_id];
-    const targets=Array.isArray(exit)?exit.join('、R'):exit;
-    return new Option('R'+origin.link_id+(targets!=null?' → R'+targets:'')+(label?' · '+label:''), origin.link_id);
+    const link = frame.geometry.links.find(link => link.id === origin.link_id);
+    const label = link?.road_name || link?.label;
+    const exit = frame.geometry.boundary_routes?.[origin.link_id];
+    const exits = Array.isArray(exit) ? exit : exit == null ? [] : [exit];
+    const target = exits.length > 1 ? exits.length + ' 个出口' : exits.length ? 'R' + exits[0] : '';
+    return new Option('R' + origin.link_id + (target ? ' → ' + target : '') + (label ? ' · ' + label : ''), origin.link_id);
   }));
   if (origins.some(origin => String(origin.link_id) === selected)) picker.value = selected;
   setOriginRate();
@@ -2028,25 +2034,31 @@ function render() {
   const district = state && frame.geometry?.district;
   showCropKey('map', district?.completed_roads, district?.truncated_roads);
   element('district-live').hidden = !district;
+  element('district-note').hidden = !district;
   if (district) {
     const origins = state.editable_origins.filter(o=>o.vehicles_per_minute>0);
     const flow = origins.reduce((sum,o)=>sum+o.vehicles_per_minute,0);
     element('district-live').textContent = [
-      district.source, district.complete_edges ? '沿原路补全 · 虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
-      district.named ? district.named+' 个具名交会点' : '',
+      district.complete_edges ? '虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
       district.internal ? '内部起终点（试跑推断）' : '启用 '+origins.length+'/'+district.entries+' 个入口',
-      flow+' 辆/分', '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
+      flow+' 辆/分',
       district.screenshot && (district.automatic ? '方向、连接和比例为图像推断' : '截图连接按人工核对'),
-      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用'), district.attribution
+      district.attribution
+    ].filter(Boolean).join(' · ');
+    element('district-note').textContent = [
+      district.source, district.complete_edges && '沿原路补全',
+      district.named ? district.named+' 个具名交会点' : '',
+      '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
+      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用')
     ].filter(Boolean).join(' · ');
   }
   element('fleet-note').hidden = !frame.coach_trial && !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
   element('fleet-note').textContent = frame.coach_trial ?
     '实体车型对照 · 车头坐标来自引擎 · 黄框为合流等待 · 青色尾标表示车尾仍占合流口' :
     '混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格';
-  element('map-notes').hidden = repairNote.hidden && element('fleet-note').hidden;
+  element('map-notes').hidden = !district && repairNote.hidden && element('fleet-note').hidden;
   element('map-notes-title').textContent = frame.coach_trial ? '实体车型 · 查看合流标记' :
-    [!element('fleet-note').hidden && '混合车型仅外观', repaired && ('自动整理 ' + repaired + ' 处'),
+    [district && '街区说明', !element('fleet-note').hidden && '混合车型仅外观', repaired && ('自动整理 ' + repaired + ' 处'),
       skipped && (skipped + (directedImport ? ' 处缩小退距' : ' 处未调整'))].filter(Boolean).join(' · ');
   if (frame.error) feedback(frame.error);
   renderSignals();
@@ -2623,8 +2635,16 @@ function drawMap() {
   const margin = Math.max(...links.map(link => link.lanes)) * laneWidth;
   const {minX,maxX,minY,maxY} = roadBounds(geometry);
   if (!width || !height) return;
-  mapFitScale ??= Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
-                           Math.max(1, height - 52) / (maxY - minY + 2 * margin));
+  const padding = Math.min(26, width * .05, height * .05);
+  const fitScale = Math.min((width - 2 * padding) / (maxX - minX + 2 * margin),
+                            (height - 2 * padding) / (maxY - minY + 2 * margin));
+  // Pan is stored in screen pixels. Keep the same network point at the center on resize.
+  if (mapFitScale && mapFitScale !== fitScale) {
+    const ratio = fitScale / mapFitScale;
+    viewport.x *= ratio;
+    viewport.y *= ratio;
+  }
+  mapFitScale = fitScale;
   const scale = viewport.zoom * mapFitScale;
   const lanePixels = scale * laneWidth;
   const zoomIndicator = element('zoom-level');

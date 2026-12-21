@@ -10,6 +10,63 @@ const { chromium } = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const evidence = path.join(root, 'build', 'verification', 'browser');
 
+async function checkResponsiveMap(page) {
+  const click = selector => page.locator(selector).click();
+  const fitted = () => page.waitForFunction(() => {
+    if (!mapToScreen) return false;
+    const {width, height, bottom} = map.getBoundingClientRect();
+    const {minX, minY, maxX, maxY} = roadBounds(frame.geometry);
+    const corners = [mapToScreen(minX, minY), mapToScreen(maxX, maxY)];
+    return height >= 200 && bottom <= map.closest('.map-panel').getBoundingClientRect().bottom &&
+      corners.every(([x, y]) => x >= 0 && x <= width && y >= 0 && y <= height);
+  });
+  await click('#detail-drawer-toggle');
+  const [origin, exits] = await page.evaluate(() =>
+    Object.entries(frame.geometry.boundary_routes).find(([, ids]) => Array.isArray(ids) && ids.length > 1));
+  await page.selectOption('#origin', origin);
+  assert.ok((await page.locator('#origin option:checked').innerText()).includes(exits.length + ' 个出口'));
+  await click('#origin-exits summary');
+  assert.equal(await page.locator('#origin-exits p').innerText(), exits.map(id => 'R' + id).join('、'));
+  await click('#map-drawer-toggle');
+  for (const [width, height] of [[1024, 625], [700, 640], [390, 720]]) {
+    await page.setViewportSize({width, height});
+    await fitted();
+    assert.ok(await page.locator('#detail-drawer .drawer-content').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await page.locator('#demand-form').evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.setViewportSize({width: 1100, height: 850});
+  await click('#map-drawer-toggle');
+  await click('#detail-drawer-toggle');
+  await click('#fit-map');
+  const normalScale = await page.evaluate(() => mapFitScale);
+  await click('#full-map');
+  await page.waitForFunction(scale => mapFitScale > scale, normalScale);
+  await fitted();
+  const controls = await page.locator('#live-controls').boundingBox();
+  const fullMap = await page.locator('#map').boundingBox();
+  assert.ok(fullMap.y + fullMap.height <= controls.y);
+  await click('#full-map');
+  await page.waitForFunction(() => !document.body.classList.contains('map-fullscreen'));
+  await fitted();
+
+  const center = () => page.evaluate(() => {
+    const {width, height} = map.getBoundingClientRect();
+    return mapProjection(width / 2, height / 2);
+  });
+  await page.locator('#map').hover({position: {x: 40, y: 50}});
+  await page.mouse.wheel(0, -300);
+  await page.waitForFunction(() => viewport.zoom > 1);
+  const before = await center();
+  const camera = await page.evaluate(() => ({zoom: viewport.zoom, scale: mapFitScale}));
+  await page.setViewportSize({width: 800, height: 620});
+  await page.waitForFunction(scale => mapFitScale < scale, camera.scale);
+  assert.equal(await page.evaluate(() => viewport.zoom), camera.zoom);
+  assert.ok((await center()).every((n, i) => Math.abs(n - before[i]) < 1e-6));
+  await click('#fit-map');
+  await fitted();
+  await page.setViewportSize({width: 1100, height: 850});
+}
+
 test('sandbox browser workflow', {timeout: 150_000}, async () => {
   await mkdir(evidence, {recursive: true});
   const replayDir = await mkdtemp(path.join(os.tmpdir(), 'simengpi-browser-'));
@@ -158,8 +215,16 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#pause');
     await page.waitForFunction(() => !pending && frame.mode === 'paused');
     const live = await state();
+    await checkResponsiveMap(page);
     await page.goto(url + 'api/replay.html');
     await page.waitForFunction(() => document.querySelector('#replay-return-direct').offsetWidth > 0);
+    await click('#full-map');
+    await page.waitForFunction(() => document.body.classList.contains('map-fullscreen'));
+    const replayMap = await page.locator('#map').boundingBox();
+    const replayControls = await page.locator('#replay-controls').boundingBox();
+    assert.ok(replayMap.y + replayMap.height <= replayControls.y);
+    await click('#full-map');
+    await page.waitForFunction(() => !document.body.classList.contains('map-fullscreen'));
     await click('#skin-toggle');
     await click('button[data-skin="iris"]');
     await page.keyboard.press('Escape');

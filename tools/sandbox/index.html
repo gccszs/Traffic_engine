@@ -172,6 +172,7 @@
         <p id="district-live" class="fleet-note" hidden></p>
         <details class="map-notes" id="map-notes">
           <summary id="map-notes-title">车型与路网说明</summary>
+          <p id="district-note" class="fleet-note" hidden></p>
           <p id="fleet-note" class="fleet-note" hidden>混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格</p>
           <details id="junction-repair-note" class="junction-repair-note" hidden>
             <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
@@ -345,6 +346,7 @@
           </details>
           <p id="flow-status" hidden></p><button type="button" id="flow-clear" hidden>撤销并恢复原流量</button>
           <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
+            <details id="origin-exits" hidden><summary>查看出口编号</summary><p></p></details>
             <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
         </section>
         <section class="panel detail"><h2>信号控制</h2>
