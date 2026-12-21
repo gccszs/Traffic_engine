@@ -56,6 +56,24 @@ class BoundaryRouting(unittest.TestCase):
         self.assertEqual(options["entries"][0]["reachable"], keys[:47][::-1])
 
 
+class LegacyJunctions(unittest.TestCase):
+    def test_missing_arm_count_uses_geometry_for_t_junctions(self):
+        scene = ROOT / "tools/legacy_presets/nine-intersection-mixed-lane-v1"
+        with EngineClient(EXE, scene, seed=723) as engine:
+            engine.step()
+            signals = {s["cross_id"]: s for s in engine.get_signals()["signals"]}
+        # At C2, roads 38 and 27 face one another. Road 16 faces the missing arm.
+        def exits(cross):
+            return {a["link_id"]: a["exit_link_id"]
+                    for phase in signals[cross]["phases"] if phase["id"] in (0, 3)
+                    for a in phase["approaches"]}
+
+        self.assertEqual(exits(2), {38: 26, 27: 39, 16: -1})
+        self.assertEqual(exits(4)[26], -1)
+        self.assertEqual(exits(6)[7], -1)
+        self.assertEqual(signals[2]["actions"], [0, 1, 2, 4, 5])
+
+
 class NetworkCapacity(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

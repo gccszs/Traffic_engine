@@ -3,6 +3,7 @@
 #include "Point.h"
 #include <string>
 #include <vector>
+#include <set>
 // 示例使用时请删除
 struct StructFixedOd
 {
@@ -235,5 +236,6 @@ struct NetworkParameters {
     int vehicleFollowModelNum = 0, vehicleChangeLaneModelNum = 0;
     std::vector<trafficFlowParm> flow;
     std::vector<NetworkOD> od;
+    std::set<int> zeroWeightDestinations;
     std::vector<signalParm> signal;
 };

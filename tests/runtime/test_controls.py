@@ -12,7 +12,7 @@ EXE = Path(os.environ.get('SIMENGPI_TEST_EXE',ROOT/'build/x64/Release/Simulation
 
 class Controls(unittest.TestCase):
     def test_step_snapshot_and_model_switch(self):
-        p = subprocess.Popen([str(EXE), '--sid', 'control-test', '--noplugin',
+        p = subprocess.Popen([str(EXE), '--sid', 'control-test', '--noplugin', '--seed', '723',
                               '--sfile', str(ROOT/'tests/scenarios/basic'), '--road', 'road.xml'],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         lines = queue.Queue()
@@ -59,6 +59,19 @@ class Controls(unittest.TestCase):
             wait(lambda x:x.get('result')=='command_err')
             send('step', {'Count':2});wait(lambda x:x.get('next_step')==4)
             send('getstate', {'Limit':1001});wait(lambda x:x.get('result')=='command_err')
+            # Each snapshot owns its JSON until serialization completes. Changing the
+            # page size must not retain vehicles or mutate the state at this boundary.
+            send('step', {'Count': 40})
+            wait(lambda x: x.get('next_step') == 44)
+            send('getstate', {'Limit': 1000})
+            full = wait(lambda x: x.get('result') == 'state')
+            vehicles = full['vehicles']
+            self.assertGreater(len(vehicles), 1)
+            self.assertEqual(len(vehicles), full['active_vehicles'])
+            for offset, limit in ((1, 1), (len(vehicles), 1000), (0, 1), (0, 1000)):
+                send('getstate', {'Offset': offset, 'Limit': limit})
+                page = wait(lambda x: x.get('result') == 'state')
+                self.assertEqual(page, dict(full, offset=offset, vehicles=vehicles[offset:offset + limit]))
             send('exit');p.wait(timeout=10);self.assertEqual(p.returncode,0)
         finally:
             if p.poll() is None: p.kill();p.wait()

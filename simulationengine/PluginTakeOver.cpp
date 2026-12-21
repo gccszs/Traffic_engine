@@ -232,7 +232,7 @@ namespace SimPlugin
 		std::string arg_ = sim_arg, result_;
 		if (!RunPluginMain(PLUGININFO::CONTROLTYPE::kCarChangeLane, arg_, result_))
 		{
-			LOG_DEBUG("[TakeOver] ChangeLane: Run CarFollowing Main Plugin Failed!");
+			LOG_DEBUG("[TakeOver] ChangeLane: Run ChangeLane Main Plugin Failed!");
 			return false;
 		}
 
@@ -250,16 +250,14 @@ namespace SimPlugin
 		opts.allow_invalid_utf8 = false;	// 不允许UTF8之外的编码格式
 		opts.allow_trailing_commas = true;	// 允许多余的逗号
 
-		auto json_obj = boost::json::parse(result_, {}, opts);
-		if (json_obj.is_null())
-		{
-			LOG_DEBUG("[TakeOver] Parse Result Json Failed!");
-			return false;
-		}
-
-		double ret_new_speed = json_obj.at("new_speed").as_double();
-		new_speed = ret_new_speed;
-
+		boost::system::error_code error;
+		const auto reply = boost::json::parse(result_, error, {}, opts);
+		if (error || !reply.is_object()) return false;
+		const auto* speed = reply.as_object().if_contains("new_speed");
+		if (!speed || !speed->is_number()) return false;
+		const double value = speed->to_number<double>(error);
+		if (error || !std::isfinite(value) || value < 0) return false;
+		new_speed = value;
 		return true;
 	}
 
