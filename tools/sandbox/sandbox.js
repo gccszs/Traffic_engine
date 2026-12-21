@@ -132,7 +132,6 @@ let mapToScreen;
 let drag;
 let mapProjection;
 let suppressClick = false;
-let syncBerlinControls = () => {};
 let repairReportKey;
 let queueHotspot;
 let detailsPinned = false;
@@ -335,7 +334,6 @@ function renderControls() {
   const trialEnded = trialLocked && frame.state?.step >= frame.coach_trial.duration_steps;
   element('coach-load').disabled = pending || !online;
   element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
-  syncBerlinControls();
   element('run').disabled = pending || !loaded || running || trialEnded;
   element('run').hidden = running;
   element('pause').hidden = !running;
@@ -1707,12 +1705,11 @@ function setupDrawers() {
     element('map-area-link').onclick = () => { list.scrollTop = 0; };
     element('map-export-link').onclick = () => { list.scrollTop = list.scrollHeight; };
     const showHash = () => {
-      if (['#import-panel','#berlin-import'].includes(location.hash)) {
+      if (location.hash === '#import-panel') {
         setDrawer('map',true);
         requestAnimationFrame(() => element(location.hash.slice(1))?.scrollIntoView({block:'nearest'}));
       }
     };
-    element('berlin-edit-link').addEventListener('click',()=>setDrawer('map',true));
     window.addEventListener('hashchange',showHash);
     showHash();
   }
@@ -1974,7 +1971,6 @@ function render() {
   const {state, metrics, events} = frame;
   const trial = frame.berlin_trial;
   element('berlin-map-note').hidden = !trial;
-  element('berlin-edit-link').hidden = Boolean(replayFrames);
   if (trial) element('berlin-map-summary').textContent = '柏林试跑 · 正交示意路网 · 车道连接和配时为演示 · 缺标左转：' +
     (trial.allow_unmarked_left ? '试跑允许（推断）' : '试跑默认禁用');
   const report = frame.geometry?.junction_repair;
@@ -3205,112 +3201,6 @@ function setupOsmImport() {
   };
 }
 
-function setupBerlinImport() {
-  const flow = element('berlin-flow'), left = element('berlin-left'), details = element('berlin-details');
-  const start = element('berlin-start'), apply = element('berlin-apply');
-  const message = element('berlin-feedback'), badge = element('berlin-review-state');
-  const checks = [...document.querySelectorAll('.berlin-check')];
-  const inputs = checks.map(label => label.querySelector('input'));
-  const choseAllow = () => left.value === 'allow';
-  let data, busy = false, policy;
-  const drawSourceMap = () => {
-    const map = element('berlin-source-map'), [lon0,lat0] = data.center;
-    const ratio = Math.cos(lat0*Math.PI/180);
-    const project = ([lon,lat]) => [(lon-lon0)*ratio, lat0-lat];
-    const projected = data.approaches.map(item => item.geometry.map(project));
-    const scale = Math.min(137/Math.max(...projected.flat().map(p => Math.abs(p[0]))),
-                           67/Math.max(...projected.flat().map(p => Math.abs(p[1]))));
-    const node = (tag, attrs, content) => {
-      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      Object.entries(attrs).forEach(([key,value]) => el.setAttribute(key, value));
-      if (content) el.textContent = content;
-      return el;
-    };
-    map.replaceChildren(...projected.flatMap((points,i) => {
-      const pixels = points.map(([x,y]) => [160+x*scale,90+y*scale]);
-      const [x,y] = pixels[0];
-      return [node('polyline', {points:pixels.map(point => point.join(',')).join(' ')}),
-              node('text', {x,y:y+(y<90 ? -7 : 15)}, data.approaches[i].side)];
-    }), node('circle', {cx:160,cy:90,r:3}));
-  };
-  syncBerlinControls = () => {
-    const trial = frame?.berlin_trial;
-    if (trial && policy !== trial.allow_unmarked_left) {
-      policy = trial.allow_unmarked_left;
-      left.value = policy ? 'allow' : 'deny';
-    }
-    if (!trial) policy = undefined;
-    const review = flow.value === 'review';
-    const locked = pending || busy || !online;
-    flow.disabled = left.disabled = busy || pending;
-    checks.forEach(label => { label.hidden = !review; });
-    inputs.forEach(input => { input.disabled = locked; });
-    start.textContent = review ? '确认后试跑' : '用当前规则试跑';
-    start.disabled = locked || !data || (review && inputs.some(input => !input.checked));
-    apply.hidden = !trial;
-    apply.disabled = locked || !frame?.state || choseAllow() === trial?.allow_unmarked_left;
-    badge.hidden = !trial;
-    badge.textContent = trial?.flow === 'review' ? '已审核 · 演示配置' : '未审核 · 演示配置';
-  };
-  flow.onchange = () => {
-    inputs.forEach(input => { input.checked = false; });
-    details.open ||= flow.value === 'review';
-    syncBerlinControls();
-  };
-  details.addEventListener('toggle', () => {
-    if (!details.open && flow.value === 'review' && inputs.some(input => !input.checked)) details.open = true;
-  });
-  left.onchange = () => {
-    inputs.find(input => input.value === 'turns').checked = false;
-    syncBerlinControls();
-  };
-  inputs.forEach(input => { input.onchange = syncBerlinControls; });
-  start.onclick = async () => {
-    busy = true;
-    message.textContent = '正在编译路口并启动引擎…';
-    try {
-      const ok = await command('run_berlin', {flow:flow.value, allow_unmarked_left:choseAllow(),
-        reviewed:flow.value === 'review' ? inputs.filter(input => input.checked).map(input => input.value) : []});
-      message.textContent = ok ? '柏林路口正在试跑。可在此修改规则，无需重启。' : element('feedback').textContent;
-      if (ok) element('live-controls').scrollIntoView({behavior:'smooth'});
-    } finally {
-      busy = false;
-      syncBerlinControls();
-    }
-  };
-  apply.onclick = async () => {
-    busy = true;
-    try {
-      const ok = await command('berlin_left_policy', {allow_unmarked_left:choseAllow()});
-      const affected = frame?.berlin_trial?.approaches.filter(item => item.left_source === 'not_mapped').length;
-      message.textContent = ok ? (affected ? '规则已更新，只影响之后生成的车辆。'
-        : '规则已更新。当前四个入口都有左转标注，没有车流因此改变。') : element('feedback').textContent;
-    } finally {
-      busy = false;
-      syncBerlinControls();
-    }
-  };
-  fetch('/api/roadnet/berlin', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(value => {
-    data = value;
-    drawSourceMap();
-    const mapped = data.approaches.filter(item => item.left_source === 'mapped').length;
-    element('berlin-coverage').textContent = `${mapped} / ${data.approaches.length} 个主入口有左转标注。已标左转在试跑中保留。`;
-    element('berlin-approaches').replaceChildren(...data.approaches.map(item => {
-      const li = document.createElement('li'), link = document.createElement('a');
-      link.href = 'https://www.openstreetmap.org/way/' + item.way_id;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = `${item.side} · ${item.tags.name}`;
-      const labels = {left:'左转', through:'直行', right:'右转', none:'未指定'};
-      const turn = item.tags['turn:lanes']?.split('|').map(lane =>
-        lane.split(';').map(value => labels[value] ?? value).join('或')).join(' / ');
-      li.append(link, ` · 地图车道数 ${item.tags.lanes ?? '未标'} · ${turn ?? '地图未标车道转向'}`);
-      return li;
-    }));
-    syncBerlinControls();
-  }).catch(error => { message.textContent = '未能加载柏林路口资料。' + error.message; });
-}
-
 function setupExperimentAgent() {
   const draftEditor = element('agent-draft');
   const preview = element('agent-preview');
@@ -3702,7 +3592,6 @@ if (replayFrames) {
   setupExperimentAgent();
   setupRoadnetImport();
   setupOsmImport();
-  setupBerlinImport();
   try {
     for (const [name,plans] of JSON.parse(localStorage.getItem('simengpi.phaseDrafts') ?? '[]'))
       presetDrafts.set(name,new Map(plans));

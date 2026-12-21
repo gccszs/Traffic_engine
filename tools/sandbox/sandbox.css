@@ -325,24 +325,7 @@ body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 #osm-preview { height: 200px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--map-bg); }
 .osm-file { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--control-line); }
 .osm-file summary { cursor: pointer; margin-bottom: 8px; }
-.berlin-import { display:grid; gap:10px; padding:16px; border:1px solid #3a5870; border-radius:8px; background:var(--panel); }
-.berlin-import :is(h3,h4,p,ul), .berlin-map-note { margin:0; }
-.berlin-heading, .berlin-options { display:flex; align-items:start; flex-wrap:wrap; justify-content:space-between; gap:12px; }
-.berlin-options { justify-content:start; }
-.berlin-eyebrow { color:var(--info); font-size:.78rem; font-weight:700; }
-.berlin-tag { display:inline-block; color:var(--warning); font-size:.8rem; padding:2px 6px; border:1px solid #715b3b; border-radius:4px; }
-.berlin-import summary { cursor:pointer; color:var(--info); }
-.berlin-review { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin:10px 0; }
-.berlin-review > div { display:grid; align-content:start; gap:6px; border:1px solid #334c60; padding:10px; border-radius:6px; }
-.berlin-approaches { padding-left:20px; }
-.berlin-sources { display:grid; grid-template-columns:minmax(160px, 280px) minmax(220px, 1fr); gap:12px; align-items:center; }
-#berlin-source-map { width:100%; display:block; background:#0f1e2c; border-radius:6px; }
-#berlin-source-map polyline { fill:none; stroke:#7dbadb; stroke-width:3px; stroke-linecap:round; }
-#berlin-source-map circle { fill:#ffcd7c; }
-#berlin-source-map text { fill:#d9e5f0; font-size:12px; text-anchor:middle; }
-@media(max-width:600px) { .berlin-sources { grid-template-columns:1fr; } }
-.berlin-map-note { padding:8px 14px; color:var(--warning); font-size:.85rem; border-top:1px solid var(--control-line); }
-.berlin-map-note a { margin-left:.3rem; }
+.berlin-map-note { margin:0; padding:8px 14px; color:var(--warning); font-size:.85rem; border-top:1px solid var(--control-line); }
 .junction-repair-note { margin:0; padding:6px 14px; color:var(--info); font-size:.82rem; border-top:1px solid var(--control-line); }
 .map-edit-status { position:absolute; top:6px; right:8px; max-width:calc(100% - 16px); pointer-events:none; margin:0; padding:6px 10px; border-radius:5px; color:var(--info); font-size:.85rem; background:var(--raised); }
 .map-edit-status:empty { display:none; }

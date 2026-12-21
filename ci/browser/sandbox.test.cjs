@@ -39,6 +39,10 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     page = await browser.newPage({viewport: {width: 1100, height: 850}});
     page.setDefaultTimeout(12000);
     page.on('pageerror', error => pageErrors.push(error.message));
+    const berlinRequests = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/roadnet/berlin') berlinRequests.push(request.url());
+    });
     await page.route('**/*', route =>
       route.request().url().startsWith(url) ? route.continue() : route.abort());
 
@@ -64,6 +68,10 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await page.locator('html').getAttribute('data-skin'), 'day');
 
     await click('#map-drawer-toggle');
+    assert.equal(await page.locator('#berlin-import, a[href="#berlin-import"]').count(), 0);
+    assert.deepEqual(berlinRequests, []);
+    assert.equal(await page.locator('#import-panel #osm-form').count(), 1);
+    assert.equal(await page.locator('#import-panel #import-form').count(), 1);
     await click('#district-float');
     await click('#district-duboce');
     await page.locator('#district-result').waitFor({state: 'visible'});

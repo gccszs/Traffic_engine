@@ -168,7 +168,7 @@
             </select></label>
           </div>
         </div></div>
-        <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span> <a id="berlin-edit-link" href="#berlin-import">查看或修改试跑规则</a></p>
+        <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span></p>
         <p id="district-live" class="fleet-note" hidden></p>
         <details class="map-notes" id="map-notes">
           <summary id="map-notes-title">车型与路网说明</summary>
@@ -538,32 +538,6 @@
               <p id="district-detail" role="status"></p>
             </div>
           </div>
-        </section>
-        <section id="berlin-import" class="berlin-import" aria-labelledby="berlin-title">
-          <div class="berlin-heading"><div><p class="berlin-eyebrow">现实地图 · 路口试点</p><h3 id="berlin-title">柏林 Mitte 路口</h3><p class="muted">Karl-Liebknecht-Straße × Spandauer Straße</p></div><span id="berlin-review-state" class="berlin-tag" hidden></span></div>
-          <div class="berlin-options">
-            <label>导入方式<select id="berlin-flow"><option value="quick">快速试跑（默认）</option><option value="review">逐项审核后运行</option></select></label>
-            <label>地图没标左转时<select id="berlin-left"><option value="deny">试跑默认禁用</option><option value="allow">试跑允许（推断）</option></select></label>
-          </div>
-          <p class="muted" id="berlin-rule-hint">只影响仿真中新生成的车辆，不表示现实禁止左转。已标注的左转不受此设置影响。</p>
-          <details id="berlin-details">
-            <summary>核对地图来源与推断项</summary>
-            <div class="berlin-review">
-              <div><h4>车道与连接 <span class="berlin-tag">简化</span></h4><p>地图车道数见下方。试跑用每方向 3 条车道、正交四臂和生成的路口连接，不还原实地车道线。</p><label class="preview-confirm berlin-check" hidden><input type="checkbox" value="lanes">确认车道与连接</label></div>
-              <div><h4>转向 <span class="berlin-tag">地图标注与试跑规则</span></h4><p id="berlin-coverage"></p><p>本轮只生成直行和左转车流，左转占允许入口新车流的 25%，并非测得流量。地图已标的右转不用于本轮需求。</p><label class="preview-confirm berlin-check" hidden><input type="checkbox" value="turns">确认转向规则</label></div>
-              <div><h4>信号与流量 <span class="berlin-tag">演示配置</span></h4><p>初始采用 60 秒固定周期。每个轴向直行 20 秒、左转 10 秒。每个入口每分钟 12 辆。均不是现场配时或流量。</p><label class="preview-confirm berlin-check" hidden><input type="checkbox" value="signals">确认信号与流量</label></div>
-            </div>
-            <div class="berlin-sources">
-              <div>
-                <svg id="berlin-source-map" viewBox="0 0 320 180" role="img" aria-label="柏林路口四条真实进口道中心线，北向上"></svg>
-                <p class="muted">地图原线形 · 北向上</p>
-              </div>
-              <ul id="berlin-approaches" class="berlin-approaches"></ul>
-            </div>
-            <p class="muted"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a> · 离线摘录</p>
-          </details>
-          <div class="actions"><button id="berlin-start" type="button" class="primary" disabled>用当前规则试跑</button><button id="berlin-apply" type="button" hidden>应用到本次运行</button></div>
-          <p id="berlin-feedback" role="status"></p>
         </section>
         <details class="osm-file"><summary>单路段导入</summary>
         <form id="osm-form" class="osm-form">
