@@ -22,6 +22,7 @@ CLink::CLink(CMyObject* start, CMyObject* end)
 	Explicit_Layout = Explicit_Approach || (Start_Object->Object_Type == 'C' &&
 		static_cast<ACross*>(Start_Object)->Cross_type == EXPLICIT_MOVEMENT_CROSS);
 	Next_Left_Link = -1;
+	Next_UTurn_Link = -1;
 	Next_Right_Link = -1;
 	Next_Straight_Link = -1;
 

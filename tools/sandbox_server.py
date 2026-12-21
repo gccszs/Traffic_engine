@@ -215,6 +215,7 @@ class Sandbox:
         self.coach_trial = None
         self.coach_observer = None
         self.flow_schedule, self.flow_baseline = {}, {}
+        self.flow_segmented = False
         self.events = deque(maxlen=128)
         self.frames = deque()
         self.replay_vehicle_samples = 0
@@ -280,6 +281,7 @@ class Sandbox:
                 self._record('flow_change', step=step, rates=changes)
                 if not self.flow_schedule and not self.flow_open:
                     self.flow_baseline.clear()
+                    self.flow_segmented = False
             self.engine.step(1)
             self._refresh(advance=True)
             if self.startup_plans:
@@ -789,7 +791,8 @@ class Sandbox:
                 "recording_id":self.recording_id, "recording_error":self.recording_error,
                 "trace_available":self.archive_ready,
                 "trace_last_step":self.state['step'] if self.state else self.frames[-1]['state']['step'] if self.frames else None,
-                "flow_profile": {"origins":list(self.flow_baseline), "next":min(self.flow_schedule, default=None)},
+                "flow_profile": {"origins": list(self.flow_baseline), "next": min(self.flow_schedule, default=None),
+                                 "segmented": self.flow_segmented},
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
                 "policy": self.policy, "provider_available": self.provider is not None,
                 "experiment": self.experiment, "berlin_trial": self.berlin_trial, "coach_trial": self.coach_trial,
@@ -975,9 +978,13 @@ class Sandbox:
                 if action == 'flow_import':
                     if self.flow_baseline:
                         raise ValueError('请先撤销上一份流量表。')
-                    rows, self.flow_schedule, self.flow_baseline = parse_profile(request['source'], self.state)
+                    rows, self.flow_schedule, self.flow_baseline, self.flow_segmented = parse_profile(
+                        request['source'], self.state)
                     self.flow_open = any(row['end_step'] is None for row in rows)
                     return {'rows':len(rows), 'origins':list(self.flow_baseline)}
+                if self.flow_segmented and self.state['step'] > 0:
+                    raise ValueError('分段发车已锁定，请重新载入场景后再配置。')
+                self.flow_segmented = False
                 for link, rate in self.flow_baseline.items():
                     self.engine.set_demand(link, rate, self.state['step'])
                 self.flow_baseline, self.flow_schedule = {}, {}
@@ -1170,6 +1177,7 @@ class Sandbox:
         self.coach_trial = None
         self.coach_observer = None
         self.flow_schedule, self.flow_baseline = {}, {}
+        self.flow_segmented = False
         self.mode, self.error = "stopped", None
 
     def close(self):

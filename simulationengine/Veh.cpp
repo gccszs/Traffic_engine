@@ -339,7 +339,10 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 	bool Flag = Dest_Lane_or_Not(Lane_ID, Link_Array[Link_ID]->Lane_Number);
 
 	//2021.12 动态路径规划
-	if(Dynamic_Route_Flag == 1) Dynamic_Route(Link_ID, Lane_ID, Cell_ID);
+	const int reverse = Link_Array[Link_ID]->Next_UTurn_Link;
+	if (Dynamic_Route_Flag == 1 && !(reverse >= 0 && Current_Link_Index + 1 < MAX_ROUTE_LENGTH &&
+		Current_Route_Array[Current_Link_Index + 1] == reverse))
+		Dynamic_Route(Link_ID, Lane_ID, Cell_ID);
 	
 	if (Flag) {
 #ifdef OLDOUT
@@ -508,7 +511,9 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 		{
 			this->Waiting_Time = 0;
 		}
-		if (this->Waiting_Time > MAX_WAITING_TIME)
+		if (this->Waiting_Time > MAX_WAITING_TIME &&
+			!(Link_Array[Link_ID]->Next_UTurn_Link >= 0 && Current_Link_Index + 1 < MAX_ROUTE_LENGTH &&
+			  Current_Route_Array[Current_Link_Index + 1] == Link_Array[Link_ID]->Next_UTurn_Link))
 		{
 			After_Long_Time_Waiting(Link_ID, Lane_ID);
 			this->Waiting_Time = 0;
@@ -924,7 +929,9 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	int Cross_Lane_ID = -1;
 	int Next_Link_ID = -1;
 
+	if (Current_Link_Index + 1 >= MAX_ROUTE_LENGTH) return -1;
 	Next_Link_ID = Current_Route_Array[Current_Link_Index + 1];
+	if (Next_Link_ID < 0 || Next_Link_ID >= G_Link_Number || !Link_Array[Next_Link_ID]) return -1;
 	if (Link_Array[Current_Link_ID]->Explicit_Approach)
 	{
 		const int after = Current_Route_Array[Current_Link_Index + 2];
@@ -947,7 +954,7 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	}
 	Turn_Direction = Get_Turn_Direction(Current_Link_ID, Next_Link_ID);
 
-	if (Turn_Direction == 1)
+	if (Turn_Direction == 1 || Link_Array[Current_Link_ID]->Next_UTurn_Link == Next_Link_ID)
 	{
 		for (i = 0; i < MAX_CROSS_LANE_NUMBER; i++)
 			if (Cross_Lane_Array[Cross_ID][i] != NULL)
@@ -960,7 +967,7 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	}
 	else
 	{
-		if (Turn_Direction == 3)   //U turn
+		if (Turn_Direction == 3)   // roundabout fourth exit
 		{
 			Cross_Line_End_ID = Link_Array[Next_Link_ID]->Lane_Number - 1;     //the far right lane
 		}
@@ -1012,6 +1019,9 @@ bool CVeh::Have_Space_Next_Link(int Front_Cross_ID, int Front_Cross_Lane_ID)
 		}
 		return Have_Space_In_Target_Lane(connector->End_Link_ID, connector->End_Lane_ID, 0);
 	}
+	const auto* movement = Cross_Lane_Array[Front_Cross_ID][Front_Cross_Lane_ID];
+	if (Link_Array[movement->Start_Link_ID]->Next_UTurn_Link == movement->End_Link_ID &&
+		!Have_Space_In_Target_Lane(movement->End_Link_ID, movement->End_Lane_ID, 0)) return false;
 	if (!Yellow_Intersection)     //if donot use yellow intersection, vehs can enter the intersection directly.
 		return true;
 
@@ -1127,15 +1137,9 @@ void CVeh::After_Long_Time_Waiting(int Link_ID, int Lane_ID)
 	}
 	else
 	{
-		if (Next_Link_ID = Link_Array[Link_ID]->Next_UTurn_Link == -1) {
-			Next_Link_ID = Link_Array[Link_ID]->Next_UTurn_Link;
-		}
-		else
-		{
-			Next_Link_ID = Link_Array[Link_ID]->Next_RFour_Link;
-		}
-
+		Next_Link_ID = Link_Array[Link_ID]->Next_RFour_Link;
 	}
+	if (Next_Link_ID < 0 || Next_Link_ID >= G_Link_Number || !Link_Array[Next_Link_ID]) return;
 	if (Change_Route(Link_ID, Next_Link_ID))
 	{
 		Clear_Dest_Lane_Array();
