@@ -61,6 +61,16 @@ class PluginSpawn(unittest.TestCase):
                     self.assert_cells(client.step(), [])
             self.assert_cells(client.step(), [0])
 
+    def test_zero_weight_internal_destination_remains_available_to_plugins(self):
+        # Corridor calls origins 7 then 13. Road 9 connects two junctions and has
+        # zero probability in every OD row, but is a declared destination.
+        replies = [{'produce': False}, spawn(lane=1, route='13 9')]
+        with plugin_engine(replies, 'corridor') as client:
+            state = client.step()
+            self.assert_cells(state, [0])
+            vehicle, = state['vehicles']
+            self.assertEqual((vehicle['link_id'], vehicle['destination_link_id']), (13, 9))
+
     def test_junction_route_must_connect_the_origin_to_a_destination(self):
         # The sole nonzero flow in junction.json travels west to east, via the middle lane.
         invalid_routes = ['3', '7 7', '7 3 0']

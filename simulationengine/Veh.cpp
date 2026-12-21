@@ -1642,81 +1642,31 @@ bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool r
 
 int CVeh::Change_Lane(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Location, double Cur_Speed)
 {
-	int Lane_Changed_Or_Not = -1;    //-1 don't want to change lane; 0 wants to change, but no space; 1 succeed
-	int Change_Desitnate_Lane;
-	Change_Desitnate_Lane = Get_Dest_Lane(Lane_ID);
+    const int target = Get_Dest_Lane(Lane_ID);
+    if (!Decide_Change_Lane(Cell_ID)) return -1;
 
-	if ((SimPlugin::GetPluginTakeOverState()) && (SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarChangeLane)))
-	{
-		int Cell_ID_Before_Proc = Cell_ID;
-		double Speed_Before_Proc = this->Cur_Spd;
-		if (Decide_Change_Lane(Cell_ID))
-		{
-			if (Have_Space_In_Target_Lane(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc))
-			{
-				double New_Speed = 0.0;
-				SimPlugin::TakeOverChangeLane(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc, Speed_Before_Proc, Cur_Location, Cur_Speed, New_Speed);
-				
-				Lane_Changed_Or_Not = Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc, New_Speed, 0) ? 1 : 0;
-			}
-			else    //if driver wants to change lane, but there is not enough space, then he decelerate a little (return 0).
-			{
-				this->Cur_Spd = Get_Random_Number(0, (int)Cur_Spd);   //random decelerate if want to change lane but can't
-				Lane_Changed_Or_Not = 0;
-			}
-		}
-		else
-			Lane_Changed_Or_Not = -1;
+    if (SimPlugin::GetPluginTakeOverState() && SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarChangeLane) &&
+        Have_Space_In_Target_Lane(Link_ID, target, Cell_ID)) {
+        double speed = 0.0;
+        if (SimPlugin::TakeOverChangeLane(Link_ID, target, Cell_ID, Cur_Spd, Cur_Location, Cur_Speed, speed) &&
+            speed <= Max_Speed && speed <= Cur_Speed) {
+            // The plugin returns a speed. Keep the landing within the safe following step.
+            const int advance = RoadAdvance(speed);
+            if (advance <= Cur_Location - Cell_ID && Have_Space_In_Target_Lane(Link_ID, target, Cell_ID + advance)) {
+                return Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, target, Cell_ID + advance, speed, 0) ? 1 : 0;
+            }
+        }
+    }
 
-	}
-	else
-	{//Ô­Âß¼­
-		//processing sequence: smaller number lane to bigger number lane
-		//lane-changing from processed lane to unprocessed lane
-		if (Change_Desitnate_Lane > Lane_ID)
-		{
-			// don't do anything but moving the veh to the adjacent cell in the adjacent lane
-			int Cell_ID_Before_Proc = Cell_ID;
-			double Speed_Before_Proc = this->Cur_Spd;
-			if (Decide_Change_Lane(Cell_ID))
-			{
-				if (Have_Space_In_Target_Lane(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc))
-				{
-					double New_Speed = Change_Lane_Model(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc, Cur_Location, Speed_Before_Proc);
-					Lane_Changed_Or_Not = Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, Change_Desitnate_Lane, Cur_Location, New_Speed, 0) ? 1 : 0;
-				}
-				else    //if driver wants to change lane, but there is not enough space, then he decelerate a little (return 0).
-				{
-					this->Cur_Spd = Get_Random_Number(0, (int)Cur_Spd);   //random decelerate if want to change lane but can't
-					Lane_Changed_Or_Not = 0;
-				}
-			}
-			else
-				Lane_Changed_Or_Not = -1;
-		}
-		else  //bigger id lane to smaller id lane; i.e., unprocessed lane to processed lane
-		{
-			int Cell_ID_After_Proc = Cur_Location;
-			double Speed_After_Proc = Cur_Speed;
-			if (true == Decide_Change_Lane(Cell_ID))
-			{
-				if (Have_Space_In_Target_Lane(Link_ID, Change_Desitnate_Lane, Cell_ID_After_Proc))
-				{
-					double New_Speed = Change_Lane_Model(Link_ID, Change_Desitnate_Lane, Cell_ID_After_Proc, Cur_Location, Speed_After_Proc);
-					Lane_Changed_Or_Not = Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, Change_Desitnate_Lane, Cell_ID_After_Proc, New_Speed, 0) ? 1 : 0;
-				}
-				else
-				{
-					this->Cur_Spd = Get_Random_Number(0, (int)Cur_Spd);   //random decelerate if can't 
-					Lane_Changed_Or_Not = 0;
-				}
-			}
-			else
-				Lane_Changed_Or_Not = -1;
-		}
-	}
-
-	return Lane_Changed_Or_Not;
+    // Keep the built-in directional gap checks and reuse the original decision on fallback.
+    const int check_cell = target > Lane_ID ? Cell_ID : Cur_Location;
+    const double check_speed = target > Lane_ID ? Cur_Spd : Cur_Speed;
+    if (!Have_Space_In_Target_Lane(Link_ID, target, check_cell)) {
+        Cur_Spd = Get_Random_Number(0, static_cast<int>(Cur_Spd));
+        return 0;
+    }
+    const double speed = Change_Lane_Model(Link_ID, target, check_cell, Cur_Location, check_speed);
+    return Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, target, Cur_Location, speed, 0) ? 1 : 0;
 }
 
 double CVeh::Change_Lane_Model(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Location, double Cur_Speed)
@@ -1904,9 +1854,12 @@ int CVeh::Get_Entering_Conflict_Area_ID(int Cross_Lane_Type, int Conflict_Area_F
 	int Entering_Conflict_Area_ID = -1;
 	switch (Cross_Lane_Type)
 	{
-	case 0:
-		Entering_Conflict_Area_ID = Next_Cell->Conflict_Area_ID_Array[Conflict_Area_Flag];   //Cell_ID = 0 has been processed in Veh_in_Cross, then Cell_ID-SPEED_IN_CROSS can't be smaller than 0
+	case 0: {
+		const auto& conflicts = Next_Cell->Conflict_Area_ID_Array;
+		if (Conflict_Area_Flag >= 0 && static_cast<std::size_t>(Conflict_Area_Flag) < conflicts.size())
+			Entering_Conflict_Area_ID = conflicts[Conflict_Area_Flag];
 		break;
+	}
 
 	case 1:
 		Entering_Conflict_Area_ID = -1;

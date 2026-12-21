@@ -113,6 +113,8 @@ def runtime(exe, scenario, steps, expected_signals):
         state = client.step(steps)
         if state['step'] - initial['step'] != steps or not state['paused'] or not state['at_step_boundary']:
             raise EngineError('Step count or final boundary differs from the request')
+        if state['generated_vehicles'] != state['active_vehicles'] + state['exited_vehicles']:
+            raise EngineError('Generated vehicles must equal active plus exited vehicles')
         if not state['generated_vehicles']:
             raise EngineError('No vehicles were generated during the probe')
         signals = sorted(controller['cross_id'] for controller in client.get_signals()['signals'])

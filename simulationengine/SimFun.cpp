@@ -1545,10 +1545,12 @@ void CSimuFun::Get_XML_SimConfig() {
                     probability = float(atof(LeafText(child)));
             if (!std::isfinite(probability) || probability < 0)
                 throw std::invalid_argument("Invalid destination probability");
-            // A zero-weight destination can still be a terminal for a plugin route.
             if (probability > 0) {
                 ChargeNetwork(1, 192);
                 webParmInfo.od[i].dist.push_back({dest, probability});
+            } else if (webParmInfo.zeroWeightDestinations.insert(dest).second) {
+                // A plugin can still end here. Store the road once across all OD rows.
+                ChargeNetwork(1, 64);
             }
         }
     }
@@ -2356,6 +2358,10 @@ void CSimuFun::Set_Object_Relation()
         if ((cross->Connected_Segment_Number && arm != cross->Connected_Segment_Number) ||
             arm != (cross->Cross_type == 1 ? 3 : cross->Cross_type == 3 ? 5 : 4))
             throw std::invalid_argument("Invalid legacy junction arm count");
+        // T-junction movements use angular positions, never the input road order.
+        // Older templates may omit the count needed by CCwise_Sort_Link.
+        if (cross->Cross_type == 1 && !cross->Connected_Segment_Number)
+            cross->Connected_Segment_Number = arm;
     }
 }
 void CSimuFun::CCwise_Sort_Link()
@@ -3388,13 +3394,19 @@ void CSimuFun::IndexConflicts(char type)
 }
 void CSimuFun::Set_OD_On_Link()
 {
-	for (int i = 0; i < G_Link_Number; i++) {
-		auto Link = Link_Array[i];
-		if (Link != nullptr) {
-			if (Link->End_Object->Object_Type == 'M')
-				Link->Dest = Own<CDest>(Link->Object_ID, Lane_Array[i][0]->Cell_Number - 1);
-		}
-	}
+    auto ensureDestination = [](int id) {
+        if (id < 0 || id >= G_Link_Number) throw std::invalid_argument("Unknown destination road");
+        auto* road = Link_Array[id];
+        if (road->Dest) return;
+        const int cell = road->End_Object->Object_Type == 'M'
+            ? Lane_Array[id][0]->Cell_Number - 1
+            : Lane_Array[id][road->Lane_Number - 1]->Cell_Number / 2;
+        road->Dest = Own<CDest>(id, cell);
+    };
+    for (int id = 0; id < G_Link_Number; ++id)
+        if (Link_Array[id]->End_Object->Object_Type == 'M') ensureDestination(id);
+    for (int id : webParmInfo.zeroWeightDestinations) ensureDestination(id);
+
     std::unordered_map<int, int> rows;
     for (int i = 0; i < webParmInfo.roadNum; ++i) rows.emplace(webParmInfo.od[i].orgin, i);
 	for (auto it = Fixed_OD_Map.begin(); it != Fixed_OD_Map.end();) {
@@ -3406,20 +3418,7 @@ void CSimuFun::Set_OD_On_Link()
 		while (it != Fixed_OD_Map.end() && it->first.Origin == Link_ID) {
 			auto Dest = it->second;
 			OD_Maps.emplace(Dest.Dest, Dest.Prob);
-			// add dest
-			int Cell = 0;
-			int D_Link_ID = Dest.Dest;
-			if (Link_Array[D_Link_ID]->Dest == NULL) {
-				if (Link_Array[D_Link_ID]->End_Object->Object_Type == 'M')
-					Cell = Lane_Array[D_Link_ID][0]->Cell_Number - 1;
-				else {
-					int Rightest_Lane_ID = Link_Array[D_Link_ID]->Lane_Number - 1;
-					int Number_Of_Cell = Lane_Array[D_Link_ID][Rightest_Lane_ID]->Cell_Number;
-					Cell = int(Number_Of_Cell / 2);
-				}
-				CDest* An_Dest = Own<CDest>(D_Link_ID, Cell);
-				Link_Array[D_Link_ID]->Dest = An_Dest;
-			}
+			ensureDestination(Dest.Dest);
 			++it;
 		}
 		// add origin
