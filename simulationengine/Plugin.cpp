@@ -7,6 +7,7 @@
 #include <sstream>
 #include <fstream>
 #include <algorithm>
+#include <memory>
 
 #include "BLog.h"
 #include "Utils.h"
@@ -152,7 +153,7 @@ namespace SimPlugin
 	std::string g_plugin_dir;								//插件目录		
 	bool g_is_enable_env = false;							//是否启用插件环境
 	//用于多线程相关
-	PyThreadState* g_main_save = nullptr;					//主线程信息
+	std::unique_ptr<py::gil_scoped_release> main_gil_release;
 
 	//用于插件信息
 	std::list<SimPlugin::PLUGININFO>				g_plugin_info;
@@ -250,19 +251,15 @@ namespace SimPlugin
 
 	void EnableMutliThreads()
 	{
-        if (!g_is_enable_env || g_main_save != nullptr) return;
-		//主线程释放锁, 自此不能再从主线程调用任何使用了Python C API的插件函数
-		g_main_save = PyEval_SaveThread();
+		if (!g_is_enable_env || main_gil_release) return;
+		// Initialize pybind11's thread state on the interpreter thread before
+		// a worker can acquire the GIL for the first plugin call.
+		main_gil_release = std::make_unique<py::gil_scoped_release>();
 	}
 
 	void EndEnableMutliThreads()
 	{
-		//主线程恢复锁
-		if (g_main_save != nullptr)
-		{
-			PyEval_RestoreThread(g_main_save);
-			g_main_save = nullptr;
-		}
+		main_gil_release.reset();
 	}
 
 	boost::optional<PLUGININFO&> GetPluginInfo(std::string name_path)

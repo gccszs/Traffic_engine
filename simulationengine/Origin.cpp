@@ -160,7 +160,8 @@ void COrigin::Produce_Veh()
 		CVeh* p = new CVeh(Total_Veh_Number, Veh_Type, Located_Cell_ID, Located_Link_ID, End_Link_ID, spi);
 		//add 2022 Get_Veh_Link_Time();
 		if (Dynamic_Route_Flag == 1) {
-			p->Set_Time_Array(Get_Veh_Link_Time());//add 2022
+			std::unique_ptr<int[]> times(Get_Veh_Link_Time());
+			if (times) p->Set_Time_Array(times.get());
 		}
 			
 		Lane_Array[Located_Link_ID][Load_Lane_ID]->Lane_Cell[Located_Cell_ID]->PutVehInCell(p);

@@ -54,6 +54,8 @@ try {
     Invoke-Check 'signals' @((Join-Path $root 'tests\signals\run_signal_tests.py'))
     Invoke-Check 'signal-integration' @((Join-Path $root 'tests\signals\run_signal_integration.py'), '--exe', $exe)
     Invoke-Check 'runtime' @((Join-Path $root 'tests\runtime\test_runtime.py'))
+    Invoke-Check 'plugin-spawn' @((Join-Path $root 'tests\runtime\test_plugin_spawn.py'))
+    Invoke-Check 'plugin-following' @((Join-Path $root 'tests\runtime\test_plugin_following.py'))
     Invoke-Check 'controls' @((Join-Path $root 'tests\runtime\test_controls.py'))
     Invoke-Check 'decision-provider' @('-m', 'unittest', 'discover', '-s', (Join-Path $root 'tests\decision'), '-p', 'test_*.py')
     Invoke-Check 'roadnet-compile' @((Join-Path $root 'tools\roadnet.py'), (Join-Path $root 'tests\roadnet\basic.json'), '--output', (Join-Path $root 'tests\roadnet\generated'))

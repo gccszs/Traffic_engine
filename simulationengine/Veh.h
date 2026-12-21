@@ -31,7 +31,7 @@ public:
 	double Rely_param;
 	int Current_Route_Array[MAX_ROUTE_LENGTH];	//route composed of link id, -1 means no link.
 	int Current_Route_Dist;//add 2022 目前路径的总长度
-	int Link_Travel_Time_Array[MAX_LINK_NUMBER];//add 2022 车辆预估旅行时间数组
+	int Link_Travel_Time_Array[MAX_LINK_NUMBER]{};//add 2022 车辆预估旅行时间数组
 	int Current_Link_Index;                                        //index corresponding to the element in Current_Route_Array[], Current_Route_Array[Current_Link_Index] indicates current Link ID
 	int Dest_Lane[MAX_LANE_NUMBER];                    //the lane that driver intend to change to
 	int Veh_State;                                                      //the type of the lane vehicle is on. C: crossing; R: link
@@ -80,7 +80,6 @@ public:
 	bool Veh_Run_on_Link(int Start_Link_ID, int Start_Lane_ID, int Start_Cell_ID, int End_Link_ID, int End_Lane_ID, int End_Cell_ID, double New_Speed, int Out_Put_Flag);
 	CVeh* Get_Front_Veh_on_Link(int Link_ID, int Lane_ID, int Cell_ID, int Last_Cell_ID);
 	int Distance_Between_Front_Veh(int Link_ID, int Lane_ID, int Cell_ID);
-	Struct_Shortest_Path* ShortestPath_with_Guidance(int Next_Link);
 	CVeh* Delete_Current_Link_Cell_Veh(int Link_ID, int Current_Lane_ID, int Current_Cell_Position);
 	CVeh* Delete_Current_Cross_Cell_Veh(int Cross_id, int Cross_Lane_ID, int Cell_ID);
 	int Change_Lane(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Location, double Cur_Speed);
@@ -95,7 +94,6 @@ public:
 	int Move_Veh_in_Cross(CVeh* p, int Cross_id, int Cross_Lane_ID, int Move_Cell_ID, int Out_Put_Flag);
 	int Move_Veh_on_Link(CVeh* p, int Move_Link_ID, int Move_Lane_ID, int Move_Cell_ID);      //Line_Serial_Number,Cell_Serial_Number)
 	int Response_to_Guidance(int Link_ID);
-	bool Last_Route_Link(Struct_Shortest_Path* spi);
 	void Set_Dest_Lane();            //set destination lane
 	void Set_Dest_Lane(int Link_ID);	//overload, used when generating vehicle
 	double Set_Max_Speed_Percent();
