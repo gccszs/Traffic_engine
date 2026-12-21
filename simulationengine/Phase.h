@@ -17,6 +17,7 @@ private:
 	int external_phase_slot_ = -1;
 	int Green_Percent;        // green time/cycle
 	int Cycle_Time;
+	int Green_Duration_Steps = -1;
 	int Green_Start_Time;   //start time of green light
 	int Phase_ID;                //ID in a controller
 	int Phase_Last_Refresh_Time;
@@ -31,6 +32,8 @@ public:
 	CPhase();
 	CPhase(int phase_id, int green_percent, int direction, int cycle_time, int green_start_Time, int connect_link_array[]);
 	virtual ~CPhase();
+	void Set_Fixed_Window(int cycle, int start, int duration);
+	int Green_Window_Elapsed() const;
 	char Get_Current_Color();
 	int Get_Left_Time();
 	Info_Light_Color_and_Time Get_Phase_LCT();

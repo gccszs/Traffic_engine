@@ -68,6 +68,8 @@ struct Struct_Phase
 	int Phase_ID;
 	int Green_Percent;
 	int Green_Start_Time_Percent;
+	int Green_Duration_Steps = -1;
+	int Green_Start_Step = 0;
 };
 struct Struct_Control
 {
@@ -174,6 +176,8 @@ struct Struct_New_Phase
 {
 	int greenPercent;
 	int greenStartPercent;
+	int greenDurationSteps;
+	int greenStartStep;
 };
 /*-----------------------------------------------------------------*/
 /*

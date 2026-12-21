@@ -57,14 +57,21 @@ def parse_profile(source, state):
     parsed.sort()
     changes = defaultdict(dict)
     last = {}
+    intervals = []
     result = []
     for link,start,end,rate,number in parsed:
         if last.get(link, 0) >= start:
             raise ValueError(f"第 {number} 行与入口 R{link} 的其他时段重叠。")
         last[link] = end
+        if intervals and intervals[-1][0] == link and intervals[-1][2] + 1 == start and intervals[-1][3] == rate:
+            previous = intervals[-1]
+            intervals[-1] = (link, previous[1], end, rate)
+        else:
+            intervals.append((link, start, end, rate))
+        result.append(dict(link_id=link,start_step=start,end_step=None if end==2147483647 else end,
+                           vehicles_per_minute=rate))
+    for link, start, end, rate in intervals:
         changes[start][link] = rate
         if end != 2147483647:
             changes[end + 1][link] = available[link]
-        result.append(dict(link_id=link,start_step=start,end_step=None if end==2147483647 else end,
-                           vehicles_per_minute=rate))
     return result, dict(changes), {link:available[link] for link in last}, segmented
