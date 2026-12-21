@@ -21,6 +21,41 @@
   function resizeDrawer(width) {
     workspace.style.setProperty('--map-drawer-width', Math.round(width) + 'px');
   }
+  const studio = $('studio'), stage = $('stage'), panel = stage.parentElement;
+  const slot = document.createComment('district-stage');
+  stage.before(slot);
+  let drawerScroll;
+  function refitView() {
+    drag = undefined;
+    if (screenshot) paintMap();
+    else fitView();
+  }
+  $('expand').onclick = () => {
+    drawerScroll = drawer.querySelector('.drawer-content').scrollTop;
+    studio.append(stage, panel);
+    studio.showModal();
+    refitView();
+    $('collapse').focus({preventScroll:true});
+  };
+  function leaveStudio() {
+    if (!studio.open) return;
+    studio.close();
+    studio.after(panel);
+    slot.after(stage);
+    refitView();
+    drawer.querySelector('.drawer-content').scrollTop = drawerScroll;
+    $('expand').focus({preventScroll:true});
+  }
+  $('collapse').onclick = leaveStudio;
+  studio.oncancel = event => { event.preventDefault(); leaveStudio(); };
+  studio.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      leaveStudio();
+    }
+  };
+  $('fit').onclick = refitView;
   let resizeStart;
   divider.onpointerdown = event => {
     if (event.button !== 0) return;
@@ -72,21 +107,35 @@
 
   function fit(boundsToFit) {
     const [w, s, e, n] = boundsToFit;
-    center = [(w + e) / 2, (s + n) / 2];
     updateBounds([w, s, e, n]);
+    fitView();
+  }
+
+  // Only change the camera. Preserve geographic bounds, pending input and preview IDs.
+  function fitView() {
+    const [w, s, e, n] = bounds;
+    center = [(w + e) / 2, (s + n) / 2];
     needsFit = !map.clientWidth || !map.clientHeight;
     if (needsFit) return;
     for (zoom = 19; zoom > 3; zoom--) {
       const [x, y, a, b] = viewportPosition();
-      if (a - x <= map.clientWidth * .72 && b - y <= map.clientHeight * .72) break;
+      if (a - x <= Math.min(map.clientWidth * .78, map.clientWidth-44) && b - y <= Math.min(map.clientHeight * .78, map.clientHeight-44)) break;
     }
     paintMap();
   }
 
   function imagePlacement() {
     const {naturalWidth, naturalHeight} = screenshot.image;
-    const scale = Math.min(map.clientWidth / naturalWidth, map.clientHeight / naturalHeight);
+    const scale = Math.max(.001, Math.min((map.clientWidth-44) / naturalWidth, (map.clientHeight-44) / naturalHeight));
     return [(map.clientWidth - naturalWidth * scale) / 2, (map.clientHeight - naturalHeight * scale) / 2, scale];
+  }
+
+  function placeBox(left, top, width, height) {
+    Object.assign(box.style, {left:left+'px', top:top+'px', width:width+'px', height:height+'px'});
+    // Shrink expanded targets for tiny crops so their center stays draggable.
+    const shortest = Math.min(width,height);
+    box.classList.toggle('is-tiny', shortest < 28);
+    box.style.setProperty('--hit-pad', -clamp((shortest-30)/2, 0, 15)+'px');
   }
 
   function paintMap() {
@@ -98,8 +147,8 @@
       const image = screenshot.image;
       context.drawImage(image, x, y, image.naturalWidth * scale, image.naturalHeight * scale);
       const [l, t, r, b] = crop;
-      Object.assign(box.style, {left: x + l * scale + 'px', top: y + t * scale + 'px',
-        width: (r - l) * scale + 'px', height: (b - t) * scale + 'px'});
+      $('size').textContent = (r-l)+' × '+(b-t)+' px';
+      placeBox(x+l*scale, y+t*scale, (r-l)*scale, (b-t)*scale);
       return;
     }
     const [x, y] = origin();
@@ -144,7 +193,10 @@
     }
 
     const [left, top, right, bottom] = viewportPosition();
-    Object.assign(box.style, {left: left + 'px', top: top + 'px', width: right - left + 'px', height: bottom - top + 'px'});
+    const [w,s,e,n] = bounds;
+    const width = (e-w)*111320*Math.cos((s+n)*Math.PI/360);
+    $('size').textContent = '约 '+Math.round(width)+' × '+Math.round((n-s)*111320)+' m';
+    placeBox(left, top, right-left, bottom-top);
   }
 
   function drawLine(context, line) {
@@ -163,16 +215,10 @@
     zoom = next;
     const [ax, ay] = world(...fixed);
     center = lonlat(ax - anchor[0] + map.clientWidth / 2, ay - anchor[1] + map.clientHeight / 2);
-    // Preserve a usable selection when the current rectangle moves fully off screen.
-    const [l, t, r, b] = viewportPosition();
-    if (r < 20 || l > map.clientWidth - 20 || b < 20 || t > map.clientHeight - 20) recenterBox();
+    const [l,t,r,b] = viewportPosition();
+    if (r < 20 || l > map.clientWidth-20 || b < 20 || t > map.clientHeight-20)
+      center = [(bounds[0]+bounds[2])/2, (bounds[1]+bounds[3])/2];
     paintMap();
-  }
-
-  function recenterBox() {
-    const [x, y] = origin();
-    updateBounds(boxFromViewport(map.clientWidth * .27, map.clientHeight * .27, map.clientWidth * .73,
-                                 map.clientHeight * .73, x, y));
   }
 
   function moveCrop(rect, dx, dy, corner) {
@@ -228,13 +274,16 @@
       // A map pan moves the imagery beneath the same on-screen selection.
       updateBounds(boxFromViewport(l, t, r, b, x - dx, y - dy));
     } else if (drag.corner) {
-      if (drag.corner.includes('w')) l = Math.min(r - 16, l + dx);
-      else r = Math.max(l + 16, r + dx);
-      if (drag.corner.includes('n')) t = Math.min(b - 16, t + dy);
-      else b = Math.max(t + 16, b + dy);
+      const minW = Math.min(48, r-l), minH = Math.min(48, b-t);
+      if (drag.corner.includes('w')) l = clamp(l+dx, Math.min(l,22), r-minW);
+      else r = clamp(r+dx, l+minW, Math.max(r,map.clientWidth-22));
+      if (drag.corner.includes('n')) t = clamp(t+dy, Math.min(t,22), b-minH);
+      else b = clamp(b+dy, t+minH, Math.max(b,map.clientHeight-22));
       updateBounds(boxFromViewport(l, t, r, b, x, y));
     } else {
-      updateBounds(boxFromViewport(l + dx, t + dy, r + dx, b + dy, x, y));
+      const mx = clamp(dx, Math.min(0,22-l), Math.max(0,map.clientWidth-22-r));
+      const my = clamp(dy, Math.min(0,22-t), Math.max(0,map.clientHeight-22-b));
+      updateBounds(boxFromViewport(l+mx, t+my, r+mx, b+my, x, y));
     }
     paintMap();
   });
@@ -634,6 +683,7 @@
       : await command('load_job', {job_id:job.job_id});
     if (!ok) throw new Error(document.getElementById('feedback').textContent || '载入失败，请重试。');
     $('feedback').textContent = quick ? summary + ' · 已开始试跑。' : '街区已载入，点击运行观察车辆。';
+    leaveStudio();
     setDrawer('map', false);
     document.getElementById('live-controls').scrollIntoView({behavior:'smooth'});
   }
@@ -925,8 +975,15 @@
   $('overlay').onchange = paintResult;
   new ResizeObserver(paintResult).observe($('result-map'));
   new ResizeObserver(() => {
-    if (!screenshot && needsFit && map.clientWidth && map.clientHeight) fit(bounds);
-    else paintMap();
+    if (!map.clientWidth || !map.clientHeight) return;
+    if (!screenshot) {
+      const [l,t,r,b] = viewportPosition();
+      if (needsFit || l<20 || t<20 || r>map.clientWidth-20 || b>map.clientHeight-20) {
+        fitView();
+        return;
+      }
+    }
+    paintMap();
   }).observe(map);
   fit(campus);
 })();
