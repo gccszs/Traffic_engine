@@ -120,8 +120,10 @@ def compile_neighborhood(preview, output):
         cross = row(road, 'Cross', Cross_Type=4, Object_ID=index, Object_Label=key, Cross_Id=index,
                     Cross_Radius=0, Connected_Segment_Number=junction['arms'], x=x, y=y)
         if junction['signal']['tagged']:
-            approaches = sorted({move['source'] for move in moves_at[key]}, key=edge_ids.get)
-            for slot, source in enumerate(approaches):
+            approaches = {move['source'] for move in moves_at[key]}
+            if 'approaches' in junction['signal']:
+                approaches.intersection_update(junction['signal']['approaches'])
+            for slot, source in enumerate(sorted(approaches, key=edge_ids.get)):
                 ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
         for move in moves_at[key]:
             ET.SubElement(cross, 'Movement', source=str(edge_ids[move['source']]),

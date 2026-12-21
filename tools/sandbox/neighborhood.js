@@ -10,6 +10,7 @@
   const box = $('box');
   let center, bounds, zoom = 16, drag, needsFit = false;
   let upload, screenshot, crop, preview, selected, presetOverview, preset, busy = false, previewHitPaths = [];
+  let signalHits = [];
   const worldSize = () => 256 * 2 ** zoom;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -634,11 +635,16 @@
       detail: ({left: '左转', through: '直行', right: '右转'})[move.turn] + '（' + move.provenance + '）。' +
         (move.reason ?? '接入试跑。'), point: node(move.node)
     }));
-    if ($('category').value === 'signals') return junctions.map(junction => ({
-      label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
-      detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') + junction.signal.policy + '（试跑默认值）。' +
-        (junction.signal.reason ?? '')
-    }));
+    if ($('category').value === 'signals') return junctions.map(({id, arms, point, signal}) => {
+      const matched = signal.matches?.map(m => m.node + '（沿路 ' + m.distance_m + ' 米）').join('、');
+      const source = !signal.tagged ? '此节点无信号标注。' : matched && signal.source !== '原始数据'
+        ? '进口道关联的 OSM 信号节点为 ' + matched + '。' : '路口节点标注信号。';
+      const count = signal.approaches?.length;
+      const status = signal.tagged ? (count === 0 ? ' · 信号未接入' : ' · 有信号灯') : '';
+      return {label: '路口 ' + id + status + ' · ' + arms + ' 条路臂', point,
+        detail: source + (count == null ? '' : '受控进口道 ' + count + ' 条。') +
+          (signal.tagged && count === 0 ? '无可用转向。' : '试跑采用' + signal.policy + '。')};
+    });
     return [
       ...issues.map(issue => ({label: issue.id, detail: issue.reason, point: issue.point})),
       ...movements.filter(move => !move.enabled).map(move => ({
@@ -687,6 +693,7 @@
     $('summary').textContent = [data.source, data.complete_edges ? '沿原路补全' : data.center_only === false ? '保留至边缘' : data.center_only ? '中心路网' : '',
       data.roads.length + ' 段道路（' + directed + ' 条有向路段）',
       data.junctions.length + ' 个连接节点', named ? named + ' 个具名道路交会点' : '',
+      data.image_size ? '' : data.junctions.filter(hasSignal).length + ' 个信号路口',
       data.movements.filter(move => move.enabled).length + ' 个可用转向',
       data.attribution].filter(Boolean).join(' · ');
     renderReport();
@@ -695,6 +702,34 @@
     if (pane.clientHeight && $('result-map').getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
       pane.scrollTop += $('feedback').getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
     }
+  }
+
+  function hasSignal(node) {
+    return node.signal.tagged && node.signal.approaches?.length !== 0;
+  }
+
+  function drawSignalIcons(ctx, at) {
+    signalHits = [];
+    ctx.save();
+    for (const node of preview.junctions) {
+      if (!hasSignal(node)) continue;
+      const [x, y] = at(node.point);
+      signalHits.push({node, x, y});
+      ctx.fillStyle = '#09151e';
+      ctx.strokeStyle = '#e2edf4';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x - 4.5, y - 10, 9, 20, 3);
+      ctx.fill();
+      ctx.stroke();
+      ['#ff716d', '#ffd070', '#a7ed6a'].forEach((color, i) => {
+        ctx.beginPath();
+        ctx.arc(x, y + (i - 1) * 6, 2.25, 0, 2 * Math.PI);
+        ctx.fillStyle = color;
+        ctx.fill();
+      });
+    }
+    ctx.restore();
   }
 
   function paintResult() {
@@ -756,6 +791,7 @@
         ctx.stroke();
       }
       drawBoundaries(ctx,at);
+      drawSignalIcons(ctx, at);
       return;
     }
     const after = $('after').checked;
@@ -813,9 +849,14 @@
       ctx.strokeStyle = '#d9e8ed';
       ctx.lineWidth = 1.5;
       drawLine(ctx, [line.at(-1), outer.at(-1)]);
-      if (junction.signal.tagged) {
+      if (hasSignal(junction) && (junction.signal.approaches?.includes(edge.id) ?? true)) {
+        // Keep the approach dot clear of the center icon when zoomed out.
+        const [x, y] = outer.at(-1), [a, b] = outer.at(-2);
+        const [cx, cy] = at(junction.point);
+        const length = Math.hypot(a - x, b - y);
+        const shift = length ? Math.min(.5, Math.max(0, 15 - Math.hypot(x - cx, y - cy)) / length) : 0;
         ctx.beginPath();
-        ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);
+        ctx.arc(x + (a - x) * shift, y + (b - y) * shift, 3.5, 0, 2 * Math.PI);
         ctx.fillStyle = '#ffd070';
         ctx.fill();
       }
@@ -828,12 +869,20 @@
       ctx.strokeStyle = '#ffd070';
       ctx.stroke();
     }
+    drawSignalIcons(ctx, at);
   }
 
   $('result-map').onclick = event => {
     if (!preview) return;
     const rect = $('result-map').getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const hit = signalHits.find(light => Math.abs(light.x - x) <= 6 && Math.abs(light.y - y) <= 11);
+    if (hit) {
+      $('category').value = 'signals';
+      renderReport();
+      $('items').children[preview.junctions.indexOf(hit.node)]?.firstElementChild.click();
+      return;
+    }
     let closest, distance = 12;
     for (const road of previewHitPaths) {
       for (let i = 1; i < road.points.length; i++) {

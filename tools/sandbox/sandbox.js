@@ -2434,7 +2434,7 @@ function drawMap() {
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
   const approaches = frame.signals.flatMap(junction => junction.phases.flatMap(phase =>
-    phase.approaches.map(approach => ({...approach, color: phase.color}))));
+    phase.approaches.map(approach => ({...approach, color: phase.color, fixed: junction.stage === 'fixed'}))));
   const stopByLink = new Map(approaches.map(approach => [approach.link_id, [approach.x, approach.y]]));
   const roads = new Map();
   const junctionEdges = new Map();
@@ -2540,6 +2540,13 @@ function drawMap() {
     const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
     stroke(bar, thickness + 1, '#152731');
     stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
+    // One visible lamp per imported approach, even when lane bars are subpixel.
+    if (approach.fixed && approach.lane_id === 0) {
+      const [x, y] = road.edge.at(-1);
+      const radius = Math.max(3.5, Math.min(5, lanePixels * .45));
+      circle(x, y, radius + 1.5, '#09151e');
+      circle(x, y, radius, lightColors[approach.color] ?? '#a9a9a9');
+    }
   }
   drawWatchBadges(roads,at,width,height);
   drawVehicleCoordinates(coordinates);

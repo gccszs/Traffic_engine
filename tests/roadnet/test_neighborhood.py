@@ -138,12 +138,120 @@ def curved_block(background, ink, labels=False):
     return png(image), [[(x, 479-y) for x, y in line] for line in paths]
 
 
+def signal_crossing(lights=(2, 4)):
+    """Stop lines 11 m west and east of the shared node, in OSM way order."""
+    positions = [(-.001, 0), (-.0001, 0), (0, 0), (.0001, 0), (.001, 0), (0, -.001), (0, .001)]
+    elements = [dict(type='node', id=i, lon=x, lat=y,
+                     tags={'highway': 'traffic_signals'} if i in lights else {})
+                for i, (x, y) in enumerate(positions, 1)]
+    for i, refs in enumerate(([1, 2, 3, 4, 5], [6, 3, 7]), 10):
+        elements.append(dict(type='way', id=i, nodes=refs, tags={'highway': 'residential'}))
+    return elements
+
+
+SIGNAL_BOUNDS = (-.002, -.002, .002, .002)
+
+
 class NeighborhoodTests(unittest.TestCase):
     def setUp(self):
         self.elements = read_extract(FIXTURE.read_bytes(), FIXTURE.name)
 
     def preview(self, **kwargs):
         return prepare_gates(neighborhood(self.elements, BOUNDS, **kwargs))
+
+    def test_stop_line_signals_are_directional_and_compiled_once(self):
+        elements = signal_crossing()
+        elements[1]['tags']['traffic_signals:direction'] = 'forward'
+        elements[3]['tags']['direction'] = 'backward'
+        elements[7]['nodes'].insert(1, 8)
+        elements.append(dict(type='node', id=8, lon=-.0002, lat=0, tags={'highway':'traffic_signals'}))
+        for options in ({}, {'complete_edges': True}, {'center_only': True}):
+            preview = neighborhood(elements, SIGNAL_BOUNDS, **options)
+            self.assertEqual(len(preview['junctions']), 1)
+            signal = preview['junctions'][0]['signal']
+            self.assertEqual({m['node'] for m in signal['matches']}, {'2', '4', '8'})
+            self.assertEqual(len(signal['approaches']), 2)
+            with TemporaryDirectory() as temp:
+                compile_neighborhood(preview, temp)
+                manifest = json.loads((Path(temp) / 'manifest.json').read_text(encoding='utf-8'))
+                expected = {manifest['edge_ids'][edge['id']] for road in preview['roads']
+                            for edge in road['edges'] if edge['target'] == '3' and road['way_id'] == 10}
+                actual = ET.parse(Path(temp) / 'road.xml').findall('Cross/SignalApproach')
+                self.assertEqual([int(a.get('source')) for a in actual], sorted(expected))
+        elements[2]['tags']['highway'] = 'traffic_signals'
+        center = neighborhood(elements, SIGNAL_BOUNDS)['junctions'][0]['signal']
+        self.assertEqual(len(center['approaches']), 4)
+
+    def test_unrelated_signals_do_not_control_the_crossing(self):
+        for case in ('reverse', 'too_far', 'footway', 'barrier', 'oneway', 'outside', 'crossing'):
+            with self.subTest(case=case):
+                elements = signal_crossing((2,))
+                bounds = SIGNAL_BOUNDS
+                if case == 'reverse':
+                    elements[1]['tags']['direction'] = 'backward'
+                elif case == 'too_far':
+                    elements[1]['lon'] = -.0006
+                elif case == 'footway':
+                    elements[7]['nodes'].remove(2)
+                    elements.append(dict(type='way', id=12, nodes=[1, 2, 6], tags={'highway':'footway'}))
+                elif case == 'barrier':
+                    elements[2]['tags']['barrier'] = 'gate'
+                elif case == 'oneway':
+                    elements[7]['tags']['oneway'] = '-1'
+                elif case == 'outside':
+                    bounds = (-.00005, -.002, .002, .002)
+                else:
+                    elements[1]['tags'] = {'highway':'crossing', 'crossing:signals':'yes'}
+                preview = neighborhood(elements, bounds, complete_edges=True)
+                self.assertTrue(preview['junctions'])
+                self.assertFalse(any(j['signal']['tagged'] for j in preview['junctions']))
+
+    def test_signal_follows_only_a_legal_same_layer_continuation(self):
+        elements = signal_crossing((2,))
+        elements[7]['nodes'] = [1, 2, 8]
+        elements.extend([dict(type='node', id=8, lon=-.00005, lat=0),
+                         dict(type='way', id=12, nodes=[8, 3, 4, 5], tags={'highway':'residential'})])
+        preview = neighborhood(elements, SIGNAL_BOUNDS)
+        self.assertEqual([j['id'] for j in preview['junctions'] if j['signal']['tagged']], ['3'])
+        elements[-1]['tags']['layer'] = '1'
+        preview = neighborhood(elements, SIGNAL_BOUNDS)
+        self.assertFalse(any(j['signal']['tagged'] for j in preview['junctions']))
+
+    def test_directional_signal_at_way_split_is_not_counted_twice(self):
+        elements = signal_crossing((2,))
+        elements[1]['tags']['traffic_signals:direction'] = 'forward'
+        elements[7]['nodes'] = [1, 2]
+        elements.append(dict(type='way', id=12, nodes=[2, 3, 4, 5], tags={'highway':'residential'}))
+        preview = neighborhood(elements, SIGNAL_BOUNDS)
+        controlled = {j['id']: j['signal']['approaches'] for j in preview['junctions'] if j['signal']['tagged']}
+        expected = [e['id'] for road in preview['roads'] for e in road['edges']
+                    if e['source'] == '1' and e['target'] == '2']
+        self.assertEqual(controlled, {'2': expected})
+
+    def test_signal_between_two_junctions_needs_a_clear_destination(self):
+        elements = signal_crossing((2,))
+        elements[7]['nodes'].insert(1, 8)
+        elements.extend([dict(type='node', id=8, lon=-.0002, lat=0),
+                         dict(type='node', id=9, lon=-.0002, lat=.001),
+                         dict(type='way', id=12, nodes=[8, 9], tags={'highway':'residential'})])
+        for direction, expected in [('both', []), ('forward', ['3']), ('backward', ['8'])]:
+            elements[1]['tags']['traffic_signals:direction'] = direction
+            preview = neighborhood(elements, SIGNAL_BOUNDS)
+            self.assertEqual([j['id'] for j in preview['junctions'] if j['signal']['tagged']], expected)
+            self.assertEqual(any(i['kind'] == 'signal' for i in preview['issues']), not expected)
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_stop_line_signals_change_in_native_engine(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        preview = neighborhood(signal_crossing(), SIGNAL_BOUNDS, complete_edges=True)
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(preview, temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                for steps, expected in [(1, 'GR'), (7, 'YR'), (2, 'RR'), (2, 'RG')]:
+                    engine.step(steps)
+                    signals = engine.get_signals()['signals']
+                    self.assertEqual(len(signals), 1)
+                    self.assertEqual(''.join(p['color'] for p in signals[0]['phases']), expected)
 
     def test_duboce_crossings_and_restrictions(self):
         preview = self.preview()

@@ -236,6 +236,91 @@ def lane_info(tags, sign, directed):
 # Only the part of an existing OSM way between the crop and the next
 # known terminal may be added. Do not create intersections outside the box.
 MAX_EXTENSION_M = 150
+MAX_SIGNAL_DISTANCE_M = 40
+SIGNAL_AMBIGUITY_M = 5
+
+
+def signal_faces(tags, edge):
+    direction = tags.get('traffic_signals:direction', tags.get('direction', 'both'))
+    return direction in ('both', 'forward' if edge['sign'] == 1 else 'backward')
+
+
+def match_approach_signals(roads, junctions, movements, near_node, points, note):
+    """Follow a stop-line node along drivable geometry to its first intersection."""
+    crosses = {j['id']: j for j in junctions}
+    edges = {edge['id']: edge for road in roads for edge in road['edges']}
+    enabled = defaultdict(list)
+    sources = defaultdict(set)
+    for move in movements:
+        if move['enabled']:
+            enabled[move['source']].append(move)
+            sources[move['node']].add(move['source'])
+
+    def destination(edge, distance):
+        # OSM ways may end at a lane-count or speed change before the junction.
+        # Only cross such seams along a unique legal, same-level continuation.
+        while distance <= MAX_SIGNAL_DISTANCE_M:
+            junction = crosses.get(edge['target'])
+            moves = enabled[edge['id']]
+            if not junction or not moves:
+                break
+            if junction['arms'] >= 3:
+                return distance, edge['target'], edge['id']
+            if (near_node(edge['target']).get('highway') == 'traffic_signals'
+                    or junction['stop'] or len(moves) != 1
+                    or moves[0]['turn'] != 'through'):
+                break
+            following = edges[moves[0]['target']]
+            if following['layer'] != edge['layer']:
+                break
+            edge = following
+            distance += sum(math.dist(a, b) for a, b in zip(edge['points'], edge['points'][1:]))
+
+    matches = defaultdict(list)
+    for road in roads:
+        refs = road.pop('_signal_path', None)
+        if not refs or not road['edges']:
+            continue
+        offsets = [0.]
+        for a, b in zip(refs, refs[1:]):
+            offsets.append(offsets[-1] + math.dist(points[a], points[b]))
+        for key, offset in zip(refs[1:-1], offsets[1:-1]):
+            tags = near_node(key)
+            if tags.get('highway') != 'traffic_signals':
+                continue
+            candidates = []
+            for edge in road['edges']:
+                if not signal_faces(tags, edge):
+                    continue
+                candidate = destination(edge, offsets[-1] - offset if edge['sign'] == 1 else offset)
+                if candidate:
+                    candidates.append(candidate)
+            candidates.sort()
+            if not candidates:
+                note('signal', key, f'信号灯未接入：沿可通行方向 {MAX_SIGNAL_DISTANCE_M} 米内无明确对应路口。', points[key])
+                continue
+            if len(candidates) > 1 and candidates[1][0] - candidates[0][0] <= SIGNAL_AMBIGUITY_M:
+                note('signal', key, '信号灯未接入：两侧路口距离接近，无法确定控制方向。', points[key])
+                continue
+            distance, target, source = candidates[0]
+            matches[target].append(dict(node=key, source=source, distance_m=round(distance, 1)))
+
+    for key, junction in crosses.items():
+        tags = near_node(key)
+        direct = tags.get('highway') == 'traffic_signals'
+        related = matches[key]
+        # A center tag controls all usable approaches. Stop-line tags only control their own.
+        approaches = sources[key] if direct else {m['source'] for m in related}
+        if direct and junction['arms'] == 2:
+            # A stop line at a way split is already an engine node. Do not add a second lamp.
+            approaches = {src for src in approaches if signal_faces(tags, edges[src])}
+        junction['signal'] = dict(
+            tagged=direct or bool(related), approaches=sorted(approaches), matches=related,
+            source='原始数据' if direct else '进口道信号关联' if related else '试跑默认值',
+            policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if approaches else '单车依次通过',
+            reason='现场配时未知，使用试跑配时。' if approaches else None)
+        if direct and not approaches:
+            note('signal', key, '信号灯未接入：此节点没有允许通行的进口道。', points[key])
 
 
 def extend_way(cut, refs, coords, nodes, references, bounds, project, lon_scale):
@@ -391,7 +476,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                     and run[i] not in via_nodes and not near_node(run[i]).get('barrier')):
                 continue
             ends = run[start], run[i]
-            shape = [points[key] for key in run[start:i+1]]
+            path = run[start:i+1]
+            shape = [points[key] for key in path]
             shape = [point for j, point in enumerate(shape) if j == 0 or point != shape[j-1]]
             start = i
             cut = any((way_id, node) in truncated for node in ends)
@@ -452,6 +538,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                               layer_source='原始数据' if {'layer', 'bridge', 'tunnel'} & tags.keys() else '推断',
                               direction_source='原始数据' if any(k.startswith('oneway') for k in tags) else '推断',
                               edges=lanes, tags=tags))
+            if any(near_node(key).get('highway') == 'traffic_signals' for key in path[1:-1]):
+                roads[-1]['_signal_path'] = path
 
     if center_only and truncated:
         roads = connected_center(roads, project(((w+e)/2, (s+n)/2)), issues)
@@ -508,13 +596,10 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
         tags = near_node(key)
         if len(neighbors[key]) < 2:
             continue
-        signals = tags.get('highway') == 'traffic_signals'
         junctions.append(dict(id=key, point=points[key], arms=len(neighbors[key]),
                               named_crossing=len({road['tags']['name'] for road in roads
                                                   if key in road['endpoints'] and 'name' in road['tags']}) > 1,
-                              signal=dict(source='原始数据' if signals else '试跑默认值',
-                                          tagged=signals, policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if signals else '单车依次通过',
-                                          reason='现场配时未知，使用试跑配时。' if signals else None), stop=tags.get('highway') == 'stop'))
+                              stop=tags.get('highway') == 'stop'))
 
     movements = []
     for junction in junctions:
@@ -567,6 +652,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 for _, movement in candidates[1:]:
                     movement.update(enabled=False, reason='同一入口有多个同类方向，试跑只能接入其中一个。')
 
+    match_approach_signals(roads, junctions, movements, near_node, points, note)
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
                 reference_size=project((e, n)),
                 reference_paths=[[points[node] for node in run] for _, _, _, run in pieces],
