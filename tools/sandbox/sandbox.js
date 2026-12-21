@@ -334,41 +334,101 @@ function setOriginRate() {
   element('demand-rate').value = origin?.vehicles_per_minute ?? '';
 }
 
-let flowPreview, flowKey;
+let flowPreview, flowKey, flowRevision=0;
+
+function invalidateFlow() {
+  flowRevision++;
+  flowPreview=null;
+  element('flow-file').value='';
+  element('flow-preview').textContent='';
+  element('flow-apply').disabled=true;
+}
+
+const segments=element('flow-segments');
+segments.oninput=invalidateFlow;
+element('flow-add').onclick=()=>{
+  invalidateFlow();
+  const row=document.createElement('fieldset');
+  row.innerHTML='<label>路口与入口<select name="link_id"></select></label>'+
+    '<label>起始步<input type="number" name="start_step" min="1" required></label>'+
+    '<label>结束步<input type="number" name="end_step" min="1" placeholder="不限"></label>'+
+    '<label>辆/分<input type="number" name="vehicles_per_minute" min="0" max="60" required></label>'+
+    '<button type="button">移除</button>';
+  const inputs=row.elements;
+  for(const origin of frame.state.editable_origins) {
+    const link=frame.geometry.links.find(l=>l.id===origin.link_id);
+    const name=link?.end_junction==null?'入口':'路口 '+link.end_junction;
+    inputs.link_id.add(new Option(name+' · R'+origin.link_id+' '+(link?.label??''),origin.link_id));
+  }
+  const previous=segments.lastElementChild?.elements;
+  inputs.link_id.value=previous?.link_id.value || element('origin').value;
+  const start=Number(previous?.end_step.value||0)+1;
+  inputs.start_step.value=start;
+  inputs.end_step.value=start+59;
+  inputs.vehicles_per_minute.value=frame.state.editable_origins.find(o=>o.link_id===Number(inputs.link_id.value)).vehicles_per_minute;
+  row.querySelector('button').onclick=()=>{row.remove();invalidateFlow();};
+  segments.append(row);
+};
+element('flow-check').onclick=()=>{
+  invalidateFlow();
+  const rows=[];
+  for(const row of segments.children) {
+    const values={};
+    for(const field of row.elements) {
+      if(!field.name)continue;
+      if(!field.reportValidity())return;
+      if(field.value!=='')values[field.name]=Number(field.value);
+    }
+    rows.push(values);
+  }
+  if(!rows.length){element('flow-preview').textContent='请先添加发车时段。';return;}
+  previewFlow(JSON.stringify(rows));
+};
 function refreshFlowControls(origins) {
   const profile=frame.flow_profile, active=profile?.origins?.length>0;
   const key=[frame.session_id,frame.run_id,frame.state?.step].join('/');
-  if(key!==flowKey || active) {
+  if(key!==flowKey) {
     flowKey=key;
-    flowPreview=null;
-    element('flow-file').value='';
-    element('flow-preview').textContent='';
-  }
+    invalidateFlow();
+    segments.replaceChildren();
+  } else if(active && flowPreview) invalidateFlow();
+  element('flow-editor').hidden=frame.state?.step!==0;
   const locked=frame.mode!=='paused'||Boolean(frame.coach_trial)||pending;
   element('flow-panel').hidden=active||!origins.length||Boolean(frame.coach_trial);
   element('flow-file').disabled=locked;
   element('flow-apply').disabled=locked||!flowPreview;
   element('flow-clear').hidden=element('flow-status').hidden=!active;
-  element('flow-clear').disabled=locked;
+  const frozen=profile?.segmented && frame.state?.step>0;
+  element('flow-clear').disabled=locked || frozen;
+  element('flow-clear').title=frozen?'运行后分段发车已锁定，重新载入场景后可再配置。':'';
+  element('flow-add').disabled=element('flow-check').disabled=locked;
   if(active)element('flow-status').textContent=profile.origins.length+' 个入口由流量表控制'+
-    (profile.next?' · 第 '+profile.next+' 步切换':' · 持续生效');
+    (profile.next?' · 第 '+profile.next+' 步切换':' · 持续生效')+(frozen?' · 分段已锁定':'');
 }
 element('flow-file').onchange=async event=>{
-  const file=event.target.files[0], preview=element('flow-preview'), key=flowKey;
+  const file=event.target.files[0];
   flowPreview=null;
   element('flow-apply').disabled=true;
+  const revision=++flowRevision;
   if(!file)return;
   try {
     if(file.size>131072)throw new Error('文件不能超过 128 KiB。');
-    const data={run_id:frame.run_id,expected_step:frame.state.step,source:await file.text()};
+    const source=await file.text();
+    if(revision===flowRevision)await previewFlow(source);
+  } catch(error) { if(revision===flowRevision)element('flow-preview').textContent=error.message; }
+};
+async function previewFlow(source) {
+  const revision=++flowRevision, preview=element('flow-preview');
+  try {
+    const data={run_id:frame.run_id,expected_step:frame.state.step,source};
     const result=await readResponse(await fetch('/api/flow/preview',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}));
-    if(key!==flowKey||event.target.files[0]!==file)return;
+    if(revision!==flowRevision)return;
     flowPreview=data;
     preview.textContent=result.rows.length+' 个时段\n'+result.rows.map(row=>
       'R'+row.link_id+' · '+row.start_step+'–'+(row.end_step??'结束')+' 步 · '+row.vehicles_per_minute+' 辆/分').join('\n');
     element('flow-apply').disabled=false;
-  } catch(error) { if(key===flowKey && event.target.files[0]===file)preview.textContent=error.message; }
+  } catch(error) { if(revision===flowRevision)preview.textContent=error.message; }
 };
 element('flow-apply').onclick=async()=>{
   if(!flowPreview||pending)return;

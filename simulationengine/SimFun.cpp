@@ -2674,7 +2674,7 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 			Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Get_Straight_and_Right_Cell_Coordinate_in_Arc(End_Point, Start_Point, Cross_Lane_ID);
 		break;
 	case 'A':   //Next_UTurn_Link
-		Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Turn_Direction = 2;     //u-turn has the same turn direction index.
+		Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Turn_Direction = Cross_Array[Cross_ID]->Cross_type >= 2 ? 2 : 0; // protected left-turn conflicts
 		if (Cross_Array[Cross_ID]->Cross_type >= 2)
 		{
 			Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Cell_Number =
@@ -2682,8 +2682,24 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 		}
 		else
 		{
-			Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Cell_Number =
-				Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Get_Cell_Coordinate_in_Arc(End_Point, Start_Point, Cross_Lane_ID);
+			// A chord can be vertical or horizontal here. Construct a half circle
+			// whose initial tangent agrees with the incoming direction.
+			auto* lane = Cross_Lane_Array[Cross_ID][Cross_Lane_ID];
+			const auto& origin = Link_Array[Enter_Link_ID]->Lane_Middle_Start_Point[Enter_Lane_ID];
+			const double rx = (Start_Point.x - End_Point.x) * .5, ry = (Start_Point.y - End_Point.y) * .5;
+			const double sign = rx * (Start_Point.y - origin.y) - ry * (Start_Point.x - origin.x) >= 0 ? 1 : -1;
+			const double pi = std::acos(-1.0);
+			lane->Cell_Number = (std::max)(1, int(std::ceil(pi * std::hypot(rx, ry) / CELL_LENGTH_IN_CROSS)));
+			if (lane->Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
+				throw std::runtime_error("U-turn connector exceeds cell capacity");
+			for (int i = 0; i < lane->Cell_Number; ++i)
+			{
+				const double angle = sign * pi * (i + .5) / lane->Cell_Number;
+				auto* cell = new CCell(Start_Point.x + rx * (std::cos(angle) - 1) - ry * std::sin(angle),
+					Start_Point.y + ry * (std::cos(angle) - 1) + rx * std::sin(angle), i);
+				cell->Cross_Lane_ID = Cross_Lane_ID;
+				lane->Cross_Lane_Cell[i] = cell;
+			}
 		}
 		break;
 	}
@@ -2746,9 +2762,11 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 							}
 							//U turn
 							Next_Link_ID = Link_Array[Enter_Link_ID]->Next_UTurn_Link;
-							int next_link_line = Link_Array[Next_Link_ID]->Lane_Number - 1;          //far right lane;
-							Add_Cross_Lane(cross_i, cross_lane_id, Enter_Link_ID, enter_link_lane_i, Next_Link_ID, next_link_line, 'A');
-							cross_lane_id++;
+							if (Next_Link_ID >= 0 && Next_Link_ID < G_Link_Number && Link_Array[Next_Link_ID])
+							{
+								// Return to the median side, without crossing the other outbound lanes.
+								Add_Cross_Lane(cross_i, cross_lane_id++, Enter_Link_ID, enter_link_lane_i, Next_Link_ID, 0, 'A');
+							}
 
 						}
 						/////////////////////////////////
@@ -2802,9 +2820,11 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 							}
 							//U turn
 							Next_Link_ID = Link_Array[Enter_Link_ID]->Next_UTurn_Link;
-							int next_link_line = Link_Array[Next_Link_ID]->Lane_Number - 1;          //far right lane;
-							Add_Cross_Lane(cross_i, cross_lane_id, Enter_Link_ID, enter_link_lane_i, Next_Link_ID, next_link_line, 'A');
-							cross_lane_id++;
+							if (Next_Link_ID >= 0 && Next_Link_ID < G_Link_Number && Link_Array[Next_Link_ID])
+							{
+								// Return to the median side, without crossing the other outbound lanes.
+								Add_Cross_Lane(cross_i, cross_lane_id++, Enter_Link_ID, enter_link_lane_i, Next_Link_ID, 0, 'A');
+							}
 						}
 						/////////////////////////////////
 						//through traffic

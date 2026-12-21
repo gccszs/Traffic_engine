@@ -25,6 +25,7 @@ def parse_profile(source, state):
         raise ValueError("请提供 1–1000 条入口流量记录。")
     available = {o["link_id"]:o["vehicles_per_minute"] for o in state["editable_origins"]}
     parsed = []
+    segmented = False
     for number, row in enumerate(rows, offset):
         prefix = f"第 {number} 行"
         if not isinstance(row, dict) or set(row) - {"link_id","start_step","end_step","vehicles_per_minute"}:
@@ -40,6 +41,10 @@ def parse_profile(source, state):
                 raise ValueError(f"{prefix}的 {field} 需要非负整数。")
             return value
 
+        if any(row.get(field) not in ("", None) for field in ("start_step", "end_step")):
+            segmented = True
+            if state["step"] != 0:
+                raise ValueError("分段发车只能在第 0 步配置，请重新载入场景。")
         link = integer("link_id")
         start = integer("start_step", state["step"] + 1)
         end = integer("end_step", 2147483647)
@@ -62,4 +67,4 @@ def parse_profile(source, state):
             changes[end + 1][link] = available[link]
         result.append(dict(link_id=link,start_step=start,end_step=None if end==2147483647 else end,
                            vehicles_per_minute=rate))
-    return result, dict(changes), {link:available[link] for link in last}
+    return result, dict(changes), {link:available[link] for link in last}, segmented
