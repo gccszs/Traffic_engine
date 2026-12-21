@@ -3,9 +3,11 @@
 From the repository root, install optional documentation dependencies with
 python -m pip install Markdown beautifulsoup4 playwright pypdf
 then run python docs/rebuild/print_manual.py
+Set SIMENGPI_DOCS_REF to the committed manual's Git SHA to pin PDF links.
 """
 from base64 import b64encode
 from io import BytesIO
+import os
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -18,7 +20,8 @@ from pypdf import PdfReader
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "output/pdf/SimEngPI-system-manual.pdf"
-REPO = "https://github.com/gccszs/Traffic_engine/blob/codex/sandbox-ui/"
+REF = os.environ.get("SIMENGPI_DOCS_REF") or "main"
+REPO = f"https://github.com/gccszs/Traffic_engine/blob/{REF}/"
 STYLE = """
 *{box-sizing:border-box}
 body{font:10.5pt/1.68 "Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:#203447;
@@ -73,7 +76,7 @@ td code,th code{font-size:9pt}
 figure{margin:4mm auto;break-inside:avoid}
 figure img{display:block;width:auto;height:auto;max-width:100%;max-height:95mm;margin:auto}
 figure.comparison img{max-height:88mm}
-figure.duboce img{max-height:56mm}
+figure.duboce img{max-height:100mm}
 figure.signal img{max-height:77mm}
 figure.api img{max-height:71mm}
 figure.zoom img{max-height:104mm}
@@ -87,7 +90,16 @@ figcaption{color:#465f71;font-size:9pt;text-align:center;margin:1.5mm 0 0}
 #工作区和运行控制+table,#选择模型并调整入口需求+p+table,#坐标网格和速度单位+p+table{break-inside:avoid}
 #选择模型并调整入口需求,#坐标网格和速度单位{break-before:page}
 #从排队现象定位到车道{break-before:page}
-#用四帧数据核对一次等待{break-before:page}
+#用四帧数据核对合流过程,#复现旧金山街区试跑,#出入口分配与可达性{break-before:page}
+#预设相位与路网任务,#流量预览和数据查询,#实验接口与错误处理,#mcp-接入独立引擎,#怎样复跑发布检查{break-before:page}
+#工作区和运行控制+table td,#工作区和运行控制~table.n2 td{padding-block:1.15mm}
+#按入口和时段导入车流~pre:has(.language-csv),#按入口和时段导入车流~pre:has(.language-json){margin-block:1.7mm;padding-block:1.5mm;line-height:1.38}
+#按入口和时段导入车流~ol,#其他路网入口+ul{line-height:1.56}
+#怎样识别自动修复的范围+p+table td,#按入口和时段导入车流+p+p+p+table td{padding-block:1mm}
+#沙盘-http-api-速查~table td,#验证与故障排查~table td{padding-block:1.1mm}
+#沙盘-http-api-速查~p,#沙盘-http-api-速查~ul,#验证与故障排查~p{line-height:1.56}
+#验证与故障排查~pre{padding-block:1.8mm;line-height:1.36}
+#验证与故障排查~table th{padding-block:1mm}
 
 #选择适合的-csv-和日志+table td,#如何合并三份全程-csv+p+table td{padding-block:1.2mm}
 #从排队现象定位到车道~p,#从排队现象定位到车道~ul{line-height:1.61}
@@ -117,10 +129,12 @@ def page_html():
         label = soup.new_tag("small")
         label.string = f"{idx:02d}"
         header.insert(0, label)
+    cover_photo = soup.img
     for photo in soup.select("img"):
         file = HERE / photo["src"]
         photo["src"] = "data:image/png;base64," + b64encode(file.read_bytes()).decode()
-        if file.stem == "overview":
+        if photo is cover_photo:
+            photo.parent.extract()
             continue
         figure = soup.new_tag("figure")
         figure["class"] = file.stem
@@ -146,8 +160,7 @@ def page_html():
     sub["class"] = "lede"
     sub.string = "沙盘操作　·　路网与车流　·　模型与信号　·　数据与接口"
     intro = soup.p.extract()
-    photo = soup.img.extract()
-    cover.extend([brand, heading, sub, photo, intro])
+    cover.extend([brand, heading, sub, cover_photo, intro])
     return ('<!doctype html><html lang="zh-CN"><meta charset="UTF-8">'
             '<title>SimEngPI 交通仿真系统说明书</title><style>' + STYLE +
             '</style><body>' + str(soup) + '</body></html>')
