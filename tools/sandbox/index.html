@@ -374,11 +374,28 @@
       <div class="panel-head"><h2 id="import-title">导入路网</h2></div>
       <div class="experiment-body">
 
+        <dialog id="district-studio" aria-labelledby="district-studio-title">
+          <header>
+            <h2 id="district-studio-title">地图工作台</h2>
+            <span>调整选框 · 预览路网 · 载入沙盘</span>
+            <button id="district-collapse" type="button" autofocus>返回抽屉 <kbd>Esc</kbd></button>
+          </header>
+        </dialog>
         <section class="district-import" aria-labelledby="district-title">
           <div class="district-heading">
             <h3 id="district-title">框选街区</h3>
+            <button id="district-expand" type="button" aria-haspopup="dialog" aria-controls="district-studio"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>全屏工作台</button>
+          </div>
+          <form id="district-search" role="search">
+            <input id="district-query" aria-label="搜索地名" placeholder="搜索城市、街道或地标" type="search" maxlength="100" required autocomplete="off">
+            <button id="district-find" type="submit">搜索</button>
+          </form>
+          <div id="district-places" aria-label="地点候选"></div>
+          <div class="district-home-row">
+            <button id="district-home" type="button" title="回到成都成华区电子科技大学沙河校区">⌂ 电子科技大学 · 沙河校区</button>
             <button id="district-duboce" type="button">旧金山 · 离线样例</button>
           </div>
+          <p id="district-search-note" role="status">默认选区位于成都市成华区。提交地名后由 Nominatim 搜索。</p>
           <details class="district-files">
           <summary>本地地图与截图</summary>
           <div class="district-sources">
@@ -387,16 +404,27 @@
             <label>道路截图 <input id="district-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
           </div>
           </details>
+          <div id="district-stage">
+            <div class="district-map-bar">
+              <div class="district-zoom">
+                <button id="district-minus" type="button" aria-label="缩小">−</button>
+                <button id="district-plus" type="button" aria-label="放大">+</button>
+                <button id="district-fit" type="button" title="将整个选区放回视野，不改变范围">查看选区</button>
+              </div>
+              <output id="district-size" aria-label="选区宽度与高度"></output>
+            </div>
           <div id="district-map" class="district-map" tabindex="0" aria-label="地图框选，方向键平移，加减键缩放">
             <div id="district-tiles" aria-hidden="true"></div>
             <canvas id="district-overview" aria-hidden="true"></canvas>
             <div id="district-box" aria-label="选择范围">
               <span data-corner="nw"></span><span data-corner="ne"></span><span data-corner="sw"></span><span data-corner="se"></span>
             </div>
-            <div class="district-zoom"><button id="district-plus" type="button" aria-label="放大">+</button><button id="district-minus" type="button" aria-label="缩小">−</button></div>
+          </div>
+          <div class="district-map-foot">
+          <p id="district-map-help" class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
             <a class="district-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
           </div>
-          <p id="district-map-help" class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
+          </div>
           <form id="district-form" class="osm-form">
             <details id="district-coordinate" class="district-position"><summary>精确输入选区坐标</summary>
               <input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标" placeholder="西经度,南纬度,东经度,北纬度">

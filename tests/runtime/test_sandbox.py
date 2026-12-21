@@ -811,6 +811,30 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(state['generated_vehicles'],0)
         self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
 
+    def test_place_lookup_validates_limits_and_caches(self):
+        import osm_roadnet as osm
+        osm._lookup_places.cache_clear()
+        self.addCleanup(osm._lookup_places.cache_clear)
+        def search(name):
+            return self.request('/api/roadnet/places', json.dumps({'query': name}).encode())
+        sample = [{'lon':'104.098', 'lat':'30.678', 'display_name':'沙河校区, 成都', 'type':'university'},
+                  {'lon':'NaN', 'lat':0, 'display_name':'invalid'}]
+        with patch.object(osm, '_next_search', 0), patch.object(osm, 'urlopen') as lookup:
+            lookup.return_value = BytesIO(json.dumps(sample).encode())
+            for invalid in ('  ', 'x'*101, 1):
+                self.assertEqual(search(invalid)[0], 400)
+            lookup.assert_not_called()
+            status, body = search('沙河校区')
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['places'], [
+                dict(lon=104.098, lat=30.678, label='沙河校区, 成都', kind='university')])
+            self.assertEqual(search(' 沙河校区 ')[0], 200)
+            with patch.object(osm, '_next_search', float('inf')):
+                self.assertEqual(search('成都')[0], 400)
+            lookup.assert_called_once()
+        with patch.object(osm, '_next_search', 0), patch.object(osm, 'urlopen', side_effect=TimeoutError()):
+            self.assertEqual(search('成都')[0], 503)
+
     def test_quick_neighborhood_verifies_and_starts_once(self):
         from osm_neighborhood import read_extract
         fixture = ROOT / 'tests/roadnet/duboce.osm.json'
