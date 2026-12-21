@@ -5,6 +5,8 @@
   const map = $('map');
   if (!map || document.getElementById('import-panel').hidden) return;
 
+  // OSM relation 19816230, WGS84. Keep the selection small enough for a trial.
+  const campus = [104.09675, 30.67716, 104.09925, 30.67930];
   const duboce = [-122.4238, 37.7675, -122.42100, 37.7704];
   const tiles = new Map();
   const box = $('box');
@@ -306,6 +308,63 @@
     clearPreview();
   }
 
+  const places = $('places'), note = $('search-note'), query = $('query');
+  let searchRevision = 0;
+  function clearSearch() {
+    searchRevision++;
+    places.replaceChildren();
+    note.textContent = '';
+    $('find').disabled = false;
+  }
+  function locate(area, name) {
+    if (busy) return;
+    clearSearch();
+    online();
+    fit(area);
+    note.textContent = '已定位 · ' + name + '。可拖动选框微调范围。';
+  }
+  $('home').onclick = () => {
+    query.value = '';
+    locate(campus, '成都成华区 · 电子科技大学（沙河校区）');
+  };
+  query.oninput = clearSearch;
+  $('search').onsubmit = async event => {
+    event.preventDefault();
+    if (busy || $('find').disabled) return;
+    clearSearch();
+    const text = query.value.trim(), revision = searchRevision;
+    if (!text) { note.textContent = '请输入地名。'; return; }
+    $('find').disabled = true;
+    note.textContent = '正在搜索地点…';
+    try {
+      const result = await apiPost('/api/roadnet/places', {query:text}, 12000);
+      if (revision !== searchRevision) return;
+      const kinds = {university:'大学', bus_stop:'公交站', station:'车站', school:'学校',
+        city:'城市', park:'公园', hospital:'医院', suburb:'街区', administrative:'行政区'};
+      for (const place of result.places) {
+        const button = document.createElement('button'), address = document.createElement('small');
+        const [name, ...parts] = place.label.split(/, */);
+        button.type = 'button';
+        button.textContent = name + (kinds[place.kind] ? ' · ' + kinds[place.kind] : '');
+        address.textContent = parts.join(' · ');
+        button.append(address);
+        button.onclick = () => {
+          if (busy) return;
+          const dy = .00107, dx = dy / Math.cos(place.lat * Math.PI / 180);
+          query.value = name;
+          locate([place.lon-dx, place.lat-dy, place.lon+dx, place.lat+dy], name);
+        };
+        places.append(button);
+      }
+      note.textContent = result.places.length ?
+        '选择地点切换至在线地图并更新选框，不会启动仿真。' : '未找到地点，请尝试更短的名称或补充城市。';
+    } catch (error) {
+      if (revision === searchRevision) note.textContent = error.message;
+    } finally {
+      if (revision === searchRevision) $('find').disabled = false;
+    }
+  };
+
   $('duboce').onclick = () => {
     online();
     preset = 'duboce';
@@ -337,6 +396,8 @@
   async function perform(task) {
     if (busy) return;
     busy = true;
+    clearSearch();
+    $('search').inert = $('home').disabled = true;
     drag = undefined;
     const controls = ['quick', 'bounds', 'plus', 'minus', 'file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear', 'auto-connect', 'border', 'start'];
     controls.forEach(id => { $(id).disabled = true; });
@@ -350,6 +411,7 @@
       $('feedback').textContent = error.message;
     } finally {
       busy = false;
+      $('search').inert = $('home').disabled = false;
       controls.forEach(id => { $(id).disabled = false; });
       $('routes').inert = false;
       if (preview) checkRoutes(); else $('run').disabled = $('start').disabled = true;
@@ -866,5 +928,5 @@
     if (!screenshot && needsFit && map.clientWidth && map.clientHeight) fit(bounds);
     else paintMap();
   }).observe(map);
-  fit(duboce);
+  fit(campus);
 })();

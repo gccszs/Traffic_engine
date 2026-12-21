@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import threading
+import time
+from functools import lru_cache
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, getproxies, proxy_bypass, urlopen
 import xml.etree.ElementTree as ET
@@ -15,6 +18,53 @@ OVERPASS = 'https://overpass.private.coffee/api/interpreter'
 REGIONAL = 'https://ovp.dresel.systems'
 MAX_BYTES = 2 * 1024 * 1024
 DRIVABLE = 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link'
+
+
+_place_lock = threading.Lock()
+_next_search = 0.0
+
+
+def search_places(request):
+    if not isinstance(request, dict) or set(request) != {'query'} or not isinstance(request['query'], str):
+        raise ValueError('请输入地名。')
+    query = ' '.join(request['query'].split())
+    if not 1 <= len(query) <= 100:
+        raise ValueError('请输入 1–100 个字符的地名。')
+    # Explicit submits only. Serialize cache misses across all sandbox tabs.
+    with _place_lock:
+        return {'places': _lookup_places(query)}
+
+
+@lru_cache(maxsize=128)
+def _lookup_places(query):
+    global _next_search
+    if time.monotonic() < _next_search:
+        raise ValueError('搜索过于频繁，请稍等一秒再试。')
+    endpoint = os.environ.get('SIMENGPI_NOMINATIM_URL', 'https://nominatim.openstreetmap.org/search')
+    url = endpoint + '?' + urlencode({'q': query, 'format': 'jsonv2', 'limit': 6,
+                                      'accept-language': 'zh-CN,zh,en'})
+    req = Request(url, headers={'User-Agent': 'SimEngPI/1.0 (github.com/gccszs/Traffic_engine)',
+                                'Accept': 'application/json'})
+    _next_search = time.monotonic() + 1.1
+    try:
+        with urlopen(req, timeout=7) as response:
+            data = json.loads(response.read(128 * 1024))
+        if not isinstance(data, list):
+            raise ValueError()
+    except (OSError, ValueError) as error:
+        raise OSError('地点搜索暂不可用，请稍后重试，或拖动地图、输入坐标定位。') from error
+    places = []
+    for item in data[:6]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            lon, lat = float(item['lon']), float(item['lat'])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        name = item.get('display_name')
+        if isinstance(name, str) and name and -179.95 <= lon <= 179.95 and -85 <= lat <= 85:
+            places.append(dict(label=name[:320], lon=lon, lat=lat, kind=str(item.get('type', ''))[:60]))
+    return places
 
 
 def selection(value):

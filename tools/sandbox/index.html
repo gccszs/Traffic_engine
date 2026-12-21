@@ -385,6 +385,16 @@
             <h3 id="district-title">框选街区</h3>
             <button id="district-duboce" type="button">旧金山 · 离线样例</button>
           </div>
+          <form id="district-search" role="search">
+            <input id="district-query" aria-label="搜索地名" placeholder="搜索城市、街道或地标" type="search" maxlength="100" required autocomplete="off">
+            <button id="district-find" type="submit">搜索</button>
+          </form>
+          <div id="district-places" aria-label="地点候选"></div>
+          <div class="district-home-row">
+            <button id="district-home" type="button" title="回到成都成华区电子科技大学沙河校区">⌂ 电子科技大学 · 沙河校区</button>
+            <small>© OpenStreetMap</small>
+          </div>
+          <p id="district-search-note" role="status">默认选区位于成都市成华区。提交地名后由 Nominatim 搜索。</p>
           <details class="district-files">
           <summary>本地地图与截图</summary>
           <div class="district-sources">

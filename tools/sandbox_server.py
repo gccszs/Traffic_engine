@@ -30,7 +30,7 @@ from boundary_routes import boundary_options, fetch_boundary_extract
 from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
-from osm_roadnet import fetch_ways, segments, selection as osm_selection
+from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
 from osm_neighborhood import MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
 from neighborhood_compile import prepare_gates
 from uuid import uuid4
@@ -1415,7 +1415,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path not in ('/api/replays','/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
-                        '/api/roadnet/osm/preview', '/api/roadnet/osm/compile',
+                        '/api/roadnet/osm/preview', '/api/roadnet/osm/compile', '/api/roadnet/places',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
                         '/api/roadnet/neighborhood/compile', '/api/roadnet/neighborhood/screenshot',
                         '/api/roadnet/neighborhood/screenshot-review'):
@@ -1465,6 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = sandbox.compile_osm(request)
             elif path == '/api/roadnet/inspect':
                 result = sandbox.inspect_roadnet(request)
+            elif path == '/api/roadnet/places':
+                result = search_places(request)
             elif path == '/api/roadnet/neighborhood/upload':
                 result = sandbox.upload_neighborhood(request)
             elif path == '/api/roadnet/neighborhood/preview':

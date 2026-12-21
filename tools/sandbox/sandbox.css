@@ -728,3 +728,13 @@ body:not(.map-fullscreen) .map-panel { container-type:inline-size; }
 .selection-preview .mini-complete { stroke:#54e0ba; }
 #district-border-help { font-size:.76rem; line-height:1.6; font-weight:400; color:var(--muted); }
 #district-border { max-width:100%; width:100%; }
+
+#district-search, .district-home-row { display:flex; gap:8px; align-items:center; margin:8px 0; }
+#district-search input { flex:1; width:0; min-width:0; }
+#district-search button { flex:none; }
+.district-home-row { justify-content:space-between; flex-wrap:wrap; color:var(--muted); }
+#district-home { color:#88d9ff; padding:4px 6px; font-size:12px; }
+#district-search-note { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+#district-places { max-height:210px; overflow:auto; }
+#district-places button { display:block; width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; margin:3px 0; line-height:1.5; }
+#district-places small { display:block; color:var(--muted); }
