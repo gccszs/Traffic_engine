@@ -10,6 +10,58 @@ const { chromium } = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const evidence = path.join(root, 'build', 'verification', 'browser');
 
+// Sample the real canvas on both sides of a deck edge, independent of the theme or car artwork.
+async function checkLayerOcclusion(page) {
+  const result = await page.evaluate(() => {
+    const saved = {frame, viewport, mapFitScale, selection, vehiclePoses};
+    const lower = {id: 101, link_id: 1, speed: 0, x: 0, y: 0};
+    const upper = {...lower, id: 102, link_id: 2};
+    const pixel = x => {
+      const [px, py] = mapToScreen(x, 0);
+      const ratio = window.devicePixelRatio;
+      return ctx.getImageData(px * ratio, py * ratio, 1, 1).data.join(',');
+    };
+    const pick = x => vehicleAt(mapToScreen(x, 0))?.id ?? null;
+    try {
+      const ground = {id: 1, lanes: 1, points: [[-50, 5], [50, 5]]};
+      const bridge = {id: 2, layer: '2', lanes: 1, points: [[-5, -50], [-5, 50]]};
+      const render = (vehicles, links = [bridge, ground], junctions = []) => {
+        frame = {state: {vehicles}, signals: [], geometry: {directed_import: true, lane_width: 10, links, junctions}};
+        viewport = {zoom: 1, x: 0, y: 0};
+        vehiclePoses = new Map();
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      selection = {kind: 'vehicle', id: lower.id};
+      render([]);
+      const deck = pixel(0), inside = pixel(-4), outside = pixel(-6);
+      render([lower]);
+      const hidden = pixel(0) === deck && pick(0) === null && surfaceAt(mapToScreen(0, 0)).id === bridge.id;
+      viewport.zoom = .2 / mapFitScale;
+      drawMap();
+      const noHiddenHit = pick(-10) === null; // Two CSS pixels from the center, just outside the deck.
+      render([{...lower, x: -5}]);
+      const partial = pixel(-4) === inside && pixel(-6) !== outside && pick(-4) === null && pick(-6) === lower.id;
+      render([upper, lower]);
+      const visible = pixel(0) !== deck && pick(0) === upper.id;
+      render([lower], [ground, {...bridge, layer: '-1'}]);
+      const tunnel = pick(0) === lower.id && pixel(0) !== deck;
+      const split = [ground, {...bridge, points: [[-5,-50], [-5,-6]], end_junction: 7},
+        {...bridge, id: 3, points: [[-5,6], [-5,50]], start_junction: 7}];
+      const junctions = [{id: 7, x: 0, y: 0}];
+      render([lower], split, junctions);
+      const junction = pixel(0) === deck && pick(0) === null;
+      render([{...upper, in_cross: true, link_id: -1, cross_id: 7}, lower], split, junctions);
+      const onDeck = pixel(0) !== deck && pick(0) === upper.id;
+      return {hidden, noHiddenHit, partial, visible, tunnel, junction, onDeck};
+    } finally {
+      ({frame, viewport, mapFitScale, selection, vehiclePoses} = saved);
+      drawMap();
+    }
+  });
+  assert.deepEqual(result, {hidden:true, noHiddenHit:true, partial:true, visible:true, tunnel:true, junction:true, onDeck:true});
+}
+
 async function checkResponsiveMap(page) {
   const click = selector => page.locator(selector).click();
   const fitted = () => page.waitForFunction(() => {
@@ -216,8 +268,10 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await page.waitForFunction(() => !pending && frame.mode === 'paused');
     const live = await state();
     await checkResponsiveMap(page);
+    await checkLayerOcclusion(page);
     await page.goto(url + 'api/replay.html');
     await page.waitForFunction(() => document.querySelector('#replay-return-direct').offsetWidth > 0);
+    await checkLayerOcclusion(page);
     await click('#full-map');
     await page.waitForFunction(() => document.body.classList.contains('map-fullscreen'));
     const replayMap = await page.locator('#map').boundingBox();
