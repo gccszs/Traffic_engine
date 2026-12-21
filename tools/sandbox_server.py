@@ -9,7 +9,6 @@ import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
-import math
 import os
 import sqlite3
 from pathlib import Path
@@ -143,41 +142,21 @@ def resolve_preset(name, output):
     raise ValueError('未知的预设场景')
 
 
-def preset_signals(scenario, geometry):
-    # The legacy loader pairs each road controller with the corresponding OD
-    # signal record. These are draft fields, never live colors or actions.
-    road = ET.parse(scenario / 'road.xml').getroot()
-    od = ET.parse(scenario / 'od.xml').getroot()
-    links = {link['id']: link for link in geometry['links']}
-    # Native checks use link endpoint nodes, not the possibly curved baseline.
-    nodes = {(kind, int(n.findtext('Object_ID'))):(float(n.findtext('x')),float(n.findtext('y')))
-             for kind, tag in (('M','MarginalPoint'),('C','Cross')) for n in road.findall(tag)}
-    starts = {int(link.findtext('Object_ID')):nodes.get((link.findtext('Link_Start/Object_Type'),
-                                                        int(link.findtext('Link_Start/Object_ID'))))
-              for link in road.findall('Link')}
-    crosses = {c['id']:(c['x'],c['y']) for c in geometry['junctions']}
-    result = []
-    for controller, signal in zip(road.findall('Controller'), od.findall('SG/signal')):
-        cross = int(signal.findtext('crossID'))
-        phases, configurable = [], []
-        for phase in controller.findall('Phase'):
-            phase_id, direction = int(phase.findtext('Phase_ID')), int(phase.findtext('Direction'))
-            arms = [int(tag.text) for tag in phase.findall('Connect_Link_ID/*') if int(tag.text) >= 0]
-            phases.append({'id':phase_id, 'direction':direction, 'approaches':[{'link_id':i} for i in arms], 'color':'?'})
-            if not (0 <= phase_id < 6 and 0 <= direction <= 2 and len(arms) in (1,2)
-                    and cross in crosses and all(links.get(i,{}).get('end_junction') == cross for i in arms)):
-                continue
-            if len(arms) == 2:
-                x,y = crosses[cross]
-                (ax,ay),(bx,by) = [(starts[i][0]-x,starts[i][1]-y) for i in arms]
-                norms = math.hypot(ax,ay)*math.hypot(bx,by)
-                if not norms or (ax*bx+ay*by)/norms > -.95:
-                    continue
-            configurable.append(phase_id)
-        result.append({'cross_id':cross, 'phases':phases, 'configurable_phases':configurable,
-                       'actions':[], 'min_green':5, 'yellow':3, 'all_red':2,
-                       'target_phase':-1, 'stage':'draft'})
-    return result
+def preset_signals(signals):
+    """Use native lane/turn validation even before stepping. No live colors or actions in drafts."""
+    drafts = []
+    for controller in signals:
+        if 'configurable_phases' not in controller:
+            continue
+        draft = {key: controller[key] for key in
+                 ('cross_id', 'configurable_phases', 'min_green', 'yellow', 'all_red')}
+        phases = []
+        for phase in controller['phases']:
+            arms = dict.fromkeys(a['link_id'] for a in phase['approaches'])
+            phases.append({'id': phase['id'], 'direction': phase['direction'],
+                           'approaches': [{'link_id': i} for i in arms], 'color': '?'})
+        drafts.append(dict(draft, phases=phases, actions=[], target_phase=-1, stage='draft'))
+    return drafts
 
 
 def validate_phase_plan(plan, supported, minimum):
@@ -1146,7 +1125,12 @@ class Sandbox:
                 scenario = prepared
             geometry = load_geometry(scenario)
             geometry['junction_repair'] = report if report['modified'] else compiled.get('junction_repair', report)
-            draft_phases = {c['cross_id']:c for c in preset_signals(scenario, geometry)} if not name.startswith('job-') else {}
+            engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
+            engine.get_state(initialize=True)
+            draft_phases = {}
+            if not name.startswith('job-'):
+                drafts = preset_signals(engine.get_signals()['signals'])
+                draft_phases = {c['cross_id']: c for c in drafts}
             proposed = {}
             if startup_plans is not None:
                 if not isinstance(startup_plans, list) or len(startup_plans) > len(draft_phases):
@@ -1188,15 +1172,12 @@ class Sandbox:
                         link['cut_reason'] = road.get('cut_reason') or '截图选区边缘截断'
                     if road.get('completed'):
                         link['completed'] = road['completed']
-            engine = EngineClient(self.exe, scenario, timeout=timeout, seed=seed)
-            engine.get_state(initialize=True)  # expose editable origins without generating traffic
             trial, coach_observer = None, None
             if coach:
                 edge = compiled['edge_ids']
                 main, ramp, outlet = (edge[key] for key in ('west_to_merge','ramp_to_merge','merge_to_east'))
                 receipt = engine.configure_coach_trial(main=main, ramp=ramp, outlet=outlet,
                     target=ramp if coach['stream']=='ramp' else main, ordinal=1, coach=coach['vehicle']=='coach')
-                engine.set_following('G',0)
                 trial = {**coach,'seed':seed,'main':main,'ramp':ramp,'outlet':outlet,
                          'cross_id':receipt['cross_id'],'outlane':receipt['outlane'],
                          'duration_steps':COACH_TRIAL_STEPS}
@@ -1335,9 +1316,14 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         scenario = resolve_preset(name, output)
                     geometry = load_geometry(scenario)
-                    self.send_json(200, {'scenario':name, 'geometry':geometry,
-                                         'signals':preset_signals(scenario, geometry)})
-            except (ValueError, ET.ParseError, OSError) as error:
+                    # An isolated, paused step-zero preview must never modify the active run.
+                    signals = []
+                    if ET.parse(scenario / 'road.xml').find('Controller') is not None:
+                        with EngineClient(sandbox.exe, scenario) as preview:
+                            preview.get_state(initialize=True)
+                            signals = preset_signals(preview.get_signals()['signals'])
+                    self.send_json(200, {'scenario':name, 'geometry':geometry, 'signals':signals})
+            except (ValueError, ET.ParseError, OSError, EngineError) as error:
                 self.send_json(400, {'error':str(error)})
         elif path == '/api/ai/status':
             self.send_json(200, sandbox.ai_lab.status())

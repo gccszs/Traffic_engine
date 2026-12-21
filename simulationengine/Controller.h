@@ -18,7 +18,7 @@ class CController
 private:
 	CPhase* Phase_Array[MAX_PHASE_NUMBER];
 	SafeSignalControl external_signal_;
-	bool External_Phase_Is_Valid(int slot) const;
+	bool External_Phase_Is_Valid(int slot, std::string* reason = nullptr) const;
 public:
 	int Cross_ID;
 	int Phase_Number;//ÏàÎ»Êý

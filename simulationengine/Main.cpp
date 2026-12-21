@@ -55,6 +55,13 @@ bool is_sim_step = false;					// 是否以仿真步为粒度
 std::string g_sim_files_dir = "SimFiles";	// 仿真文件目录(包括需要的路网/OD文件, 插件目录等)
 int sim_delay_ms = 0;						// 仿真一步(操作)的延迟(毫秒)
 
+int g_step_target = 0;  // Temporary stop for a single step command, independent of the run limit.
+bool ReachedStepLimit()
+{
+    return (g_max_sim_step > 0 && simu_time >= g_max_sim_step) ||
+           (g_step_target > 0 && simu_time >= g_step_target);
+}
+
 bool g_at_step_boundary = true;
 std::mutex g_sim_mutex;
 BWebSocket* g_bws = nullptr;// WebSokcet to Backend
@@ -168,6 +175,12 @@ std::string HandleOpe(std::string msg, std::string addition)
 	boost::json::object ope_args;// 获取参数
 	if (json_obj.as_object().contains("data")) ope_args = json_obj.at("data").as_object();
 	
+    // Both arms of the comparison run the same immutable fixture.
+    if (coach_trial.enabled && ope != "getstate" && ope != "getsignals" && ope != "hi" &&
+        ope != "step" && ope != "start" && ope != "pause" && ope != "exit" && ope != "stop" &&
+        ope != "setdelay" && ope != "setmaxstep" && ope != "changesimmode")
+        throw std::invalid_argument("coach_trial_locked");
+
     if (ope == "setcoachtrial") {
         const auto main = ope_args.at("Main").as_int64(), ramp = ope_args.at("Ramp").as_int64();
         const auto outlet = ope_args.at("Outlet").as_int64(), target = ope_args.at("Target").as_int64();
@@ -176,7 +189,8 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (coach_trial.enabled || !g_at_step_boundary || !SimOpe::IsBlocked() || simu_time != 0)
             throw std::invalid_argument("Coach trial must be configured before stepping");
         SimOpe::InitSimEnv();
-        if (Car_Moving_Model_Type != 'F' || Meter_Per_Cell != 1 || Pixel_Per_Cell != 1 ||
+        if (Car_Moving_Model_Type != 'F' || Car_Following_Model_Type != 'G' || Change_Lane_Model_Type != 'A' ||
+            Meter_Per_Cell != 1 || Pixel_Per_Cell != 1 ||
             main < 0 || ramp < 0 || outlet < 0 || main >= G_Link_Number || ramp >= G_Link_Number ||
             outlet >= G_Link_Number || main == ramp || (target != main && target != ramp) ||
             ordinal < 1 || ordinal > 1000)
@@ -511,19 +525,28 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (target_link < 0) { reject("off_road"); return "err"; }
         auto* lane = Lane_Array[target_link][target_lane];
         auto* dest = lane->Lane_Cell[target_cell];
-        const int gap = std::max(1, (VEHICLE_LENGTH + std::max(1, Meter_Per_Cell) - 1) /
-                                    std::max(1, Meter_Per_Cell));
-        for (int k = std::max(0, target_cell - gap + 1); k < std::min(lane->Cell_Number, target_cell + gap); ++k) {
-            auto* other = lane->Lane_Cell[k];
-            if (other && other->IsVehInCell() && other->GetVehFromCell() != vehicle) {
-                reject("occupied"); return "err";
-            }
+        const int exit_cell = vehicle->ExitCell(target_link, target_lane);
+        if (exit_cell >= 0 && target_cell > exit_cell) { reject("past_destination"); return "err"; }
+        if (!vehicle->RoadFootprintRoom(target_link, target_lane, target_cell, 0.0)) {
+            reject("occupied"); return "err";
         }
         const bool reroute = from_cross || target_link != old_link;
         const auto* route = reroute ? Get_Shortest_Path(target_link, vehicle->End_Link_ID) : nullptr;
         if (reroute && !route) { reject("no_route"); return "err"; }
 
         if (origin != dest) {
+            // Evaluate a rerouted placement without touching occupancy, RNG or the live vehicle.
+            CVeh candidate = *vehicle;
+            if (route) {
+                std::copy_n(route->Shortest_Path, MAX_ROUTE_LENGTH, candidate.Current_Route_Array);
+                candidate.Current_Link_Index = 0;
+            }
+            candidate.Clear_Dest_Lane_Array();
+            candidate.Set_Dest_Lane(target_link);
+            if (!candidate.Dest_Lane_or_Not(target_lane, Link_Array[target_link]->Lane_Number) &&
+                target_cell >= candidate.Get_Wait_Cell_ID(target_link, target_lane)) {
+                reject("missed_lane_change"); return "err";
+            }
             origin->PutVehInCell(nullptr);
             dest->PutVehInCell(vehicle);
             vehicle->is_in_cross = false;
@@ -532,6 +555,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             vehicle->Link_Loc = target_link;
             vehicle->Lane_Loc = target_lane;
             vehicle->Cell_Loc = vehicle->Last_Cell_Loc = target_cell;
+            vehicle->road_remainder = 0;
             vehicle->Cur_Spd = vehicle->Last_Spd = 0;
             vehicle->Veh_State = 0;
             vehicle->Waiting_Time = 0;
@@ -544,8 +568,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 vehicle->Current_Link_Index = 0;
                 vehicle->Current_Route_Dist = route->Shortest_Path_Dist;
             }
-            vehicle->Clear_Dest_Lane_Array();
-            vehicle->Set_Dest_Lane(target_link);
+            std::copy_n(candidate.Dest_Lane, MAX_LANE_NUMBER, vehicle->Dest_Lane);
             vehicle->Set_On_Link_Max_Speed(target_link);
             ++g_state_version;
         }
@@ -682,9 +705,11 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (count < 1 || count > (std::numeric_limits<int>::max)() - simu_time)
             throw std::invalid_argument("Invalid step count");
         if (!g_at_step_boundary) throw std::invalid_argument("Finish interactive step before stepping");
+        if (g_max_sim_step > 0 && simu_time + count > g_max_sim_step)
+            throw std::invalid_argument("step_limit_exceeded");
         SimOpe::InitSimEnv();
         is_sim_step = true;
-        g_max_sim_step = simu_time + static_cast<int>(count);
+        g_step_target = simu_time + static_cast<int>(count);
         SimOpe::UnsetBlockState();
         SendOpeMsg("{\"result\":\"step_ok\"}", "handleope");
     }
@@ -694,6 +719,9 @@ std::string HandleOpe(std::string msg, std::string addition)
 	}
 	else if (ope == "start")
 	{
+        if (g_max_sim_step > 0 && simu_time >= g_max_sim_step)
+            throw std::invalid_argument("step_limit_reached");
+        g_step_target = 0;
 		SimOpe::InitSimEnv();// 初始化仿真环境
 
 		SimOpe::UnsetBlockState();
@@ -702,6 +730,7 @@ std::string HandleOpe(std::string msg, std::string addition)
 	}
 	else if (ope == "pause")
 	{
+        g_step_target = 0;
 		SimOpe::SetBlockState();
 		LOG_INFO("[*] Pause Sim");
 		SendOpeMsg("{\"result\": \"pause_ok\"}", "handleope");
@@ -735,8 +764,9 @@ std::string HandleOpe(std::string msg, std::string addition)
 	{
 		auto step = ope_args.at("Step").as_int64();
         if (step < 0 || step > (std::numeric_limits<int>::max)()) throw std::invalid_argument("Step out of range");
-        int max_step = static_cast<int>(step);
-		g_max_sim_step = max_step;
+        if (step && (step < simu_time || step < g_step_target))
+            throw std::invalid_argument("step_limit_below_current_or_pending_step");
+		g_max_sim_step = static_cast<int>(step);
 		LOG_INFO("[+] Set Max Sim Step: " << g_max_sim_step);
 		SendOpeMsg("{\"result\": \"setmaxstep_ok\"}", "handleope");
 	}
@@ -799,7 +829,9 @@ std::string HandleOpe(std::string msg, std::string addition)
 	return ope;
     } catch (const std::exception& e) {
         LOG_ERROR("Invalid command: " << e.what());
-        SendOpeMsg("{\"result\":\"command_err\"}", "handleope");
+        boost::json::object error{{"result", "command_err"}};
+        if (dynamic_cast<const std::invalid_argument*>(&e)) error["reason"] = e.what();
+        SendOpeMsg(boost::json::serialize(error), "handleope");
         return "err";
     }
 }
@@ -819,7 +851,7 @@ void SimWorkThread()
         std::lock_guard<std::mutex> state_lock(g_sim_mutex);
         if (!g_running) break;
         if (SimOpe::IsBlocked()) continue;
-        if (g_max_sim_step > 0 && simu_time >= g_max_sim_step) { SimOpe::SetBlockState(); continue; }
+        if (ReachedStepLimit()) { g_step_target = 0; SimOpe::SetBlockState(); continue; }
         simuFun = CSimuFun::GetCSimuFunInstance();
         try {
         if (g_at_step_boundary) ApplyModelCommands();
@@ -844,12 +876,14 @@ void SimWorkThread()
         if (g_at_step_boundary) ApplyModelCommands();
 
 		//判断是否到底最大步
-		if ((g_max_sim_step > 0) && (simu_time >= g_max_sim_step))
+		if (ReachedStepLimit())
 		{
+            g_step_target = 0;
 			SimOpe::SetBlockState();//阻塞
 		}
         } catch (const std::exception& e) {
             LOG_ERROR("Simulation paused after error: " << e.what());
+            g_step_target = 0;
             SimOpe::SetBlockState();
         }
 	}

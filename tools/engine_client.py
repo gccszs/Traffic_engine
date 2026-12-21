@@ -96,7 +96,9 @@ class EngineClient:
             except queue.Empty:continue
             if self.fault:raise self.fault
             if event is None:raise EngineError(f'Engine exited ({self.proc.poll()}): '+ '\n'.join(self.logs))
-            if event.get('result') == 'command_err':raise EngineError('Engine rejected command')
+            if event.get('result') == 'command_err':
+                detail = event.get('reason')
+                raise EngineError('Engine rejected command' + (f': {detail}' if detail else ''))
             if predicate(event):return event
 
     def get_state(self, offset=0, limit=100, *, initialize=False):
@@ -174,6 +176,8 @@ class EngineClient:
             'not_on_road': '车辆已离开当前路网，请选择另一辆。',
             'plugin': '车辆由插件接管，不能手动拖动。',
             'off_road': '请将车辆放到道路车道上，不能放在路口内部或路外。',
+            'missed_lane_change': '此车道已错过安全换道区，请选择可通往下一路段的车道或向上游移动。',
+            'past_destination': '目标位置已超过车辆的离网点，请向上游移动。',
             'occupied': '目标车道位置已有车辆，或与其他车辆距离太近。',
             'no_route': '从这个路段无法到达车辆的原目的地，请换一个位置。',
         }

@@ -24,7 +24,15 @@ class CDetector;
 int simu_time=0;
 char Current_Control_Type='P';
 struct CMyObject {int Object_ID=0;char Object_Type='C';struct XY{double x,y;} Object_Coodinate;};
-struct CLink:CMyObject {CMyObject* Start_Object=nullptr;CMyObject* End_Object=nullptr;};
+struct CLink:CMyObject {
+ CMyObject* Start_Object=nullptr;
+ CMyObject* End_Object=nullptr;
+ int Lane_Number=1, Next_Left_Link=-1, Next_Straight_Link=-1, Next_Right_Link=-1;
+};
+struct CLane {CPhase* Phase=nullptr; int Cell_Number=1; int* Lane_Cell[1]{};};
+struct CCross_Lane {int Start_Link_ID, Start_Lane_ID, End_Link_ID, End_Lane_ID, Cell_Number;};
+CLane* Lane_Array[MAX_LINK_NUMBER][MAX_LANE_NUMBER]{};
+CCross_Lane* Cross_Lane_Array[MAX_CROSS_NUMBER][MAX_CROSS_LANE_NUMBER]{};
 struct CVeh {
  bool is_in_cross=false;
  int cross_id=-1;

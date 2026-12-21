@@ -3,7 +3,11 @@
 #include <cstdlib>
 #include <cmath>
 #include <stdexcept>
-#include <stdexcept>
+#include <map>
+#include <set>
+#include <sstream>
+#include <memory>
+#include <boost/json.hpp>
 #include "EngineOut.h"
 
 // 插件相关
@@ -1201,6 +1205,8 @@ void CSimuFun::Get_XML_FixedODMap()
 	for (int i = 0; i < webParmInfo.roadNum; ++i)
 	{
 		int Origin = webParmInfo.od[i].orgin;
+		if (Origin < 0 || Origin >= G_Link_Number || !Link_Array[Origin])
+			throw std::invalid_argument("Unknown OD orginID " + std::to_string(Origin));
 		int Demand = webParmInfo.flow[i].demand;//以前是-> 写错了？
 		FixedODMapOrigin fo{ Origin, Demand, 0 ,"" };
 		if (webParmInfo.od[i].inputPath !=  "") {
@@ -1320,6 +1326,25 @@ void CSimuFun::Get_XML_FixedODMap()
 //	
 //}
 
+namespace {
+int RequiredId(xmlNodePtr row, const char* field, int limit)
+{
+	int id = -1;
+	for (auto* child = row->children; child; child = child->next) {
+		if (child->type != XML_ELEMENT_NODE || xmlStrcmp(child->name, BAD_CAST field)) continue;
+		if (id >= 0) throw std::invalid_argument(std::string("Duplicate field ") + field);
+		auto* content = xmlNodeGetContent(child);
+		std::istringstream input(content ? reinterpret_cast<char*>(content) : "");
+		xmlFree(content);
+		char extra;
+		if (!(input >> id) || (input >> extra) || id < 0 || id >= limit)
+			throw std::invalid_argument(std::string("Invalid ") + field);
+	}
+	if (id < 0) throw std::invalid_argument(std::string("Missing ") + field);
+	return id;
+}
+}
+
 void CSimuFun::Get_XML_SimConfig() {
 	//打开配置文件
 
@@ -1390,37 +1415,25 @@ void CSimuFun::Get_XML_SimConfig() {
 	nodeSet = result->nodesetval;
 
 	int Length = nodeSet->nodeNr;
-	if (Length != webParmInfo.roadNum) throw std::runtime_error("flow count must match roadNum");
+	if (Length != webParmInfo.roadNum) throw std::invalid_argument("flow roadID count must match roadNum");
+	std::map<int, trafficFlowParm> flows;
 	for (int i = 0; i < Length; i++) {
-		//printf("flow %d: \n", i);
-		cur = nodeSet->nodeTab[i];
-		cur = cur->xmlChildrenNode;
-		while (cur) {
-			if (cur->type == XML_ELEMENT_NODE) {
-				content = (char*)xmlNodeGetContent(cur);
-				if (!xmlStrcmp(cur->name, BAD_CAST"roadID")) {
-					webParmInfo.flow[i].roadID = atoi(content);
-					//printf(" roadID = %d\n", webParmInfo.flow[i].roadID);
-				}
-				else if (!xmlStrcmp(cur->name, BAD_CAST"policy")) {
-					webParmInfo.flow[i].policy = atoi(content);
-					//printf(" policy = %d\n", webParmInfo.flow[i].policy);
-				}
-				else if (!xmlStrcmp(cur->name, BAD_CAST"demand")) {
-					webParmInfo.flow[i].demand = atof(content);
-					//printf(" demand = %lf\n", webParmInfo.flow[i].demand);
-				}
-				else if (!xmlStrcmp(cur->name, BAD_CAST"extra")) {
-					webParmInfo.flow[i].extra = atof(content);
-					//printf(" extra = %lf\n", webParmInfo.flow[i].extra);
-				}
-			}
-			cur = cur->next;
+		auto* row = nodeSet->nodeTab[i];
+		const int id = RequiredId(row, "roadID", MAX_LINK_NUMBER);
+		auto [entry, inserted] = flows.try_emplace(id);
+		if (!inserted) throw std::invalid_argument("Duplicate flow roadID " + std::to_string(id));
+		auto& flow = entry->second;
+		flow.roadID = id;
+		for (cur = row->children; cur; cur = cur->next) {
+			if (cur->type != XML_ELEMENT_NODE) continue;
+			content = (char*)xmlNodeGetContent(cur);
+			if (!xmlStrcmp(cur->name, BAD_CAST"policy")) flow.policy = atoi(content);
+			else if (!xmlStrcmp(cur->name, BAD_CAST"demand")) flow.demand = atof(content);
+			else if (!xmlStrcmp(cur->name, BAD_CAST"extra")) flow.extra = atof(content);
+			xmlFree(content);
 		}
 	}
 
-
-	// /Data/OD/orgin
 	xpath = (xmlChar*)BAD_CAST"/Data/OD/orgin";
 	result = getNodeset(doc, xpath);
 	if (result == NULL) {
@@ -1430,20 +1443,23 @@ void CSimuFun::Get_XML_SimConfig() {
 	nodeSet = result->nodesetval;
 
 	Length = nodeSet->nodeNr;
-	if (Length != webParmInfo.roadNum) throw std::runtime_error("OD origin count must match roadNum");
+	if (Length != webParmInfo.roadNum) throw std::invalid_argument("OD orginID count must match roadNum");
+	std::set<int> origins;
 	for (int i = 0; i < Length; i++) {
-		//printf("orgin %d: \n", i);
-		cur = nodeSet->nodeTab[i];
-		cur = cur->xmlChildrenNode;
+		auto* row = nodeSet->nodeTab[i];
+		const int id = RequiredId(row, "orginID", MAX_LINK_NUMBER);
+		if (!origins.insert(id).second)
+			throw std::invalid_argument("Duplicate OD orginID " + std::to_string(id));
+		const auto found = flows.find(id);
+		if (found == flows.end()) throw std::invalid_argument("Missing flow roadID " + std::to_string(id));
+		// Keep the complete generation policy aligned with its OD row, even for sparse road IDs.
+		webParmInfo.od[i].orgin = id;
+		webParmInfo.flow[i] = found->second;
+		cur = row->children;
 		int j = 0;
 		while (cur) {
 			if (cur->type == XML_ELEMENT_NODE) {
-				if (!xmlStrcmp(cur->name, BAD_CAST"orginID")) {
-					content = (char*)xmlNodeGetContent(cur);
-					webParmInfo.od[i].orgin = atoi(content);
-					//printf(" orginID = %d\n", webParmInfo.od[i].orgin);
-				}
-				else if (!xmlStrcmp(cur->name, BAD_CAST"dist")) {
+				if (!xmlStrcmp(cur->name, BAD_CAST"dist")) {
 					//printf(" dist %d:\n", j);
 					if (j >= webParmInfo.roadNum) throw std::runtime_error("Too many OD destination entries");
 					child = cur->xmlChildrenNode;
@@ -2055,23 +2071,30 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 }
 
 namespace {
-int MovementAttribute(xmlNodePtr node, const char* name)
+int MovementAttribute(xmlNodePtr node, const char* name, const std::string& context = {})
 {
 	auto* value = xmlGetProp(node, BAD_CAST name);
-	if (!value) throw std::runtime_error("Missing explicit movement attribute");
+	if (!value) throw std::invalid_argument(context + "missing attribute " + name);
 	char* end = nullptr;
 	const long number = std::strtol(reinterpret_cast<const char*>(value), &end, 10);
 	const bool valid = end != reinterpret_cast<char*>(value) && *end == '\0' && number >= 0 && number < 1000;
 	xmlFree(value);
-	if (!valid) throw std::runtime_error("Invalid explicit movement attribute");
+	if (!valid) throw std::invalid_argument(context + "invalid attribute " + name);
 	return static_cast<int>(number);
 }
 }
 
 void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 {
-	auto* result = getNodeset(doc, BAD_CAST "/Data/Cross[Cross_Type=4]");
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(
+		getNodeset(doc, BAD_CAST "/Data/Cross[Cross_Type=4]"), xmlXPathFreeObject);
 	if (!result) return;
+	struct SignalConfig {
+		std::map<int, int> sources;
+		int green = 0, yellow = 0, allRed = 0;
+	};
+	std::map<int, SignalConfig> signals;
+	std::set<int> assigned;
 	for (int i = 0; i < G_Link_Number; ++i)
 	{
 		auto* link = Link_Array[i];
@@ -2085,28 +2108,32 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 	for (int i = 0; i < result->nodesetval->nodeNr; ++i)
 	{
 		auto* node = result->nodesetval->nodeTab[i];
+		const int id = RequiredId(node, "Object_ID", G_Cross_Number);
+		auto* cross = Cross_Array[id];
+		const std::string label = "Cross " + std::to_string(id) + ": ";
 		for (auto* move = node->children; move; move = move->next)
 		{
 			if (move->type != XML_ELEMENT_NODE) continue;
 			if (!xmlStrcmp(move->name, BAD_CAST "SignalApproach"))
 			{
-				const int source = MovementAttribute(move, "source");
-				const int slot = MovementAttribute(move, "slot");
-				if (source >= G_Link_Number || !Link_Array[source]->Explicit_Approach || slot >= MAX_LINK_NUMBER)
-					throw std::runtime_error("Invalid explicit signal approach");
-				auto* link = Link_Array[source];
-				auto* cross = static_cast<ACross*>(link->End_Object);
-				if (xmlHasProp(node, BAD_CAST "green")) {
-                    cross->Signal_Green = MovementAttribute(node, "green");
-                    cross->Signal_Yellow = MovementAttribute(node, "yellow");
-                    cross->Signal_All_Red = MovementAttribute(node, "all_red");
-                    if (cross->Signal_Green < 5 || cross->Signal_Green > 300 ||
-                        cross->Signal_Yellow < 1 || cross->Signal_Yellow > 30 ||
-                        cross->Signal_All_Red < 1 || cross->Signal_All_Red > 30)
-                        throw std::runtime_error("Invalid signal timing");
-                }
-                link->Explicit_Signal_Slot = slot;
-				cross->Explicit_Signal_Approaches = (std::max)(cross->Explicit_Signal_Approaches, slot + 1);
+				const int source = MovementAttribute(move, "source", label);
+				const int slot = MovementAttribute(move, "slot", label);
+				if (source >= G_Link_Number || !Link_Array[source] || !Link_Array[source]->Explicit_Approach ||
+					Link_Array[source]->End_Object != cross || !assigned.insert(source).second)
+					throw std::invalid_argument(label + "invalid or duplicate source " + std::to_string(source));
+				auto& config = signals[id];
+				if (slot >= MAX_LINK_NUMBER)
+					throw std::invalid_argument(label + "invalid slot " + std::to_string(slot));
+				if (!config.sources.emplace(slot, source).second)
+					throw std::invalid_argument(label + "duplicate slot " + std::to_string(slot));
+				if (config.sources.size() == 1 && xmlHasProp(node, BAD_CAST "green")) {
+					config.green = MovementAttribute(node, "green", label);
+					config.yellow = MovementAttribute(node, "yellow", label);
+					config.allRed = MovementAttribute(node, "all_red", label);
+					if (config.green < 5 || config.green > 300 || config.yellow < 1 || config.yellow > 30 ||
+						config.allRed < 1 || config.allRed > 30)
+						throw std::invalid_argument(label + "invalid signal timing");
+				}
 				continue;
 			}
 			if (xmlStrcmp(move->name, BAD_CAST "Movement")) continue;
@@ -2135,7 +2162,25 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 			}
 		}
 	}
-	xmlXPathFreeObject(result);
+	// Commit only after validating every intersection, including gaps between slots.
+	for (const auto& [id, config] : signals) {
+		int expected = 0;
+		for (const auto& entry : config.sources) {
+			if (entry.first != expected)
+				throw std::invalid_argument("Cross " + std::to_string(id) + ": missing slot " + std::to_string(expected));
+			++expected;
+		}
+	}
+	for (const auto& [id, config] : signals) {
+		auto* cross = Cross_Array[id];
+		cross->Explicit_Signal_Approaches = static_cast<int>(config.sources.size());
+		if (config.green) {
+			cross->Signal_Green = config.green;
+			cross->Signal_Yellow = config.yellow;
+			cross->Signal_All_Red = config.allRed;
+		}
+		for (const auto& [slot, source] : config.sources) Link_Array[source]->Explicit_Signal_Slot = slot;
+	}
 }
 
 void CSimuFun::OnInitObject()
@@ -3543,7 +3588,7 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 						for (; it != g_all_vehs.end(); ++it) {
 							CVeh* veh = (*it).p_veh;
 							int veh_id = veh->Veh_ID, veh_link_id = veh->Link_Loc, veh_lane_id = veh->Lane_Loc, veh_cell_id = veh->Cell_Loc;
-							int veh_cur_spd = veh->Cur_Spd;
+							const auto veh_cur_spd = boost::json::serialize(boost::json::value(veh->Cur_Spd));
 							double veh_x = (double)(Lane_Array[veh_link_id][veh_lane_id]->Lane_Cell[veh_cell_id]->Cell_Center->x);
 							double veh_y = (double)(Lane_Array[veh_link_id][veh_lane_id]->Lane_Cell[veh_cell_id]->Cell_Center->y);
 							std::string veh_router;
@@ -3562,7 +3607,7 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 							added_vehs_info += one_reuslt;
 						}
 						if (added_vehs_info.size() >= 2) added_vehs_info.erase(added_vehs_info.size() - 2);//去除末尾多余的,\n
-						produce_veh_result = boost::str(result_fmt%simu_time%added_vehs_info);
+						produce_veh_result = boost::str(result_fmt%(simu_time + 1)%added_vehs_info);
 
 						//更新context
 						context->gen_veh_link_i = gv_link_i;
@@ -3634,7 +3679,8 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 					std::string veh_update_reuslt;
 					if ((*it).is_in_network) {
 						int veh_id = p_veh->Veh_ID, veh_cl_id = -1, veh_lane_id = -1, veh_cell_id = -1;
-						int veh_cur_spd = p_veh->Cur_Spd, veh_last_spd = p_veh->Last_Spd;
+						const auto veh_cur_spd = boost::json::serialize(boost::json::value(p_veh->Cur_Spd));
+						const auto veh_last_spd = boost::json::serialize(boost::json::value(p_veh->Last_Spd));
 						double veh_x, veh_y;
 						if (!(p_veh->is_in_cross))//Link 
 						{
@@ -3664,7 +3710,7 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 						veh_update_reuslt = boost::str(veh_update_fmt % id);
 					}
 
-					std::string result_str = boost::str(result_fmt % simu_time % veh_update_reuslt);
+					std::string result_str = boost::str(result_fmt % (simu_time + 1) % veh_update_reuslt);
 
 					//更新context
 					auto next_it = ++it;
@@ -3740,7 +3786,7 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 					}
 				}
 				if (phase_str.size() >= 2) phase_str.erase(phase_str.size() - 2);//去除末尾的,\n
-				result_str = boost::str(result_fmt % simu_time % cross_id % phase_str);
+				result_str = boost::str(result_fmt % (simu_time + 1) % cross_id % phase_str);
 				//更新context
 				context->controller_cross_i = ++controller_cross_i;
 
@@ -3754,7 +3800,8 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 		context->controller_cross_i = G_Cross_Number;
 	}
 
-	boost::format sim_one_step_fmt = boost::format("{ \"pos\":\"sim_one_step\", \"over_step:\":%1%, \"next_step\":%2% }");
+	// Completed steps match getstate. Keep the legacy zero-based "over_step:" alias.
+	boost::format sim_one_step_fmt = boost::format("{ \"pos\":\"sim_one_step\", \"over_step\":%2%, \"over_step:\":%1%, \"next_step\":%2% }");
 	// Interactive departure events are emitted before this completed boundary.
     g_all_vehs.remove_if([](const VEHINFO& vehicle) { return !vehicle.is_in_network; });
 	int over_step = simu_time++;//完成一个仿真步

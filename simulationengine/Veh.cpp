@@ -240,7 +240,7 @@ bool CVeh::MergeTailInCross(int cross) const
 bool CVeh::RoadFootprintRoom(int link, int lane_id, int cell, double clearance) const
 {
     const auto* lane = Lane_Array[link][lane_id];
-    const int span = int(std::ceil((std::max(14.0, BodyLengthM()) + clearance)/Meter_Per_Cell));
+    const int span = int(std::ceil((std::max(CoachLengthM, BodyLengthM()) + clearance)/Meter_Per_Cell));
     for (int i=std::max(0,cell-span); i<std::min(lane->Cell_Number,cell+span+1); ++i) {
         const auto* other = lane->Lane_Cell[i]->GetVehFromCell();
         if (!other || other==this) continue;
@@ -370,6 +370,16 @@ bool CVeh::Dest_Lane_or_Not(int Lane_ID, int Lane_Number)
 	}
 	return On_Dest_Lane;
 }
+bool CVeh::ApproachIsGreen(int link) const
+{
+	if (coach_trial.ProbeApproach(link)) return true;
+	if (Link_Array[link]->Explicit_Approach) return Explicit_Signal_Color(link, simu_time) == 'G';
+	const int dest = Dest_Lane[0];
+	if (dest < 0 || dest >= Link_Array[link]->Lane_Number) return false;
+	auto* phase = Lane_Array[link][dest]->Phase;
+	return !phase || phase->Get_Phase_LCT().Light_Color == 'G';
+}
+
 void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 {
 	double Big_Number = 2000000.0;
@@ -398,22 +408,7 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	}
 	else //there is no ahead veh
 	{
-		Info_Light_Color_and_Time LCT;
-		char Light_Color;
-		int Dest;
-		Dest = Dest_Lane[0];            //watch traffic light
-
-		if (Lane_Array[Link_ID][Dest]->Phase != NULL)
-		{
-			LCT = Lane_Array[Link_ID][Dest]->Phase->Get_Phase_LCT();
-			Light_Color = LCT.Light_Color;
-		}
-		else
-		{
-			Light_Color = 'G';
-		}
-
-		if (Light_Color != 'G' && !coach_trial.ProbeApproach(Link_ID))     // Conservatively stop for yellow, red or unknown signals.
+		if (!ApproachIsGreen(Link_ID))     // Conservatively stop for yellow, red or unknown signals.
 		{
 			Cur_FrontVeh_Loc = Lane_Array[Link_ID][Lane_ID]->Cell_Number;      //suppose the front veh is at the end of the link, Note the last Cell ID is (Cell_Number-1).
 			Cur_FrontVeh_Spd = 0;
@@ -456,7 +451,7 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
         }
         if (safe < Cur_Speed) {
             Cur_Speed = safe;
-            Cur_Location = Cell_ID + static_cast<int>(safe);
+            Cur_Location = Cell_ID + RoadAdvance(safe);
         }
     }
 
@@ -574,7 +569,8 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	////////////////
 	//prevent from crashing
 	if (Cur_Location >= Wait_Cell_ID)
-		Cur_Location = Wait_Cell_ID  - 1;
+		Cur_Location = (std::max)(Cell_ID, Wait_Cell_ID - 1);
+	if (Cell_ID >= Wait_Cell_ID - 1) Cur_Speed = 0;
 
 	if (Front_pVeh != NULL)
 		if (Cur_Location >= Front_pVeh->Cell_Loc)
@@ -794,6 +790,12 @@ double CVeh::Get_Cur_Speed(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double
 	}
 	return Cur_Speed;
 }
+int CVeh::RoadAdvance(double speed) const
+{
+	// A one-second step. Tolerate roundoff at integer boundaries (e.g. ten 0.1 steps).
+	return static_cast<int>(std::floor(road_remainder + speed + 1e-10));
+}
+
 int CVeh::Get_Cur_Location(int Cur_Loc, double Cur_Spd, int FrontVeh_Loc, double Max_Speed)
 {
 	int Cur_Location = -1;
@@ -809,10 +811,8 @@ int CVeh::Get_Cur_Location(int Cur_Loc, double Cur_Spd, int FrontVeh_Loc, double
 		{
 		case 'X':
 		case 'G':
-			Cur_Location = Location_From_Gipps(Cur_Loc, Cur_Spd);
-			break;
-        case 'D':
-			Cur_Location = Location_From_IDM(Cur_Loc, Cur_Spd);
+		case 'D':
+			Cur_Location = Cur_Loc + RoadAdvance(Cur_Spd);
 			break;
 		case 'N':
 			Cur_Location = Location_From_Newell(Cur_Loc, FrontVehLoc, MaxSpeed);
@@ -823,12 +823,17 @@ int CVeh::Get_Cur_Location(int Cur_Loc, double Cur_Spd, int FrontVeh_Loc, double
 	return Cur_Location;
 }
 
+int CVeh::ExitCell(int link, int lane) const
+{
+	const auto* destination = Link_Array[link]->Dest;
+	if (link != End_Link_ID || !destination) return -1;
+	return (std::min)(destination->Located_Cell_ID, Lane_Array[link][lane]->Cell_Number - 1);
+}
+
 bool CVeh::Leave_Net_Or_Not(int Link_ID, int Lane_ID, int Start_Cell_ID, int End_Cell_ID)
 {
-    const auto* destination = Link_Array[Link_ID]->Dest;
-    if (Link_ID != End_Link_ID || !destination) return false;
-    // The destination is configured on lane zero. Other lanes can end sooner.
-    const int exit_cell = (std::min)(destination->Located_Cell_ID, Lane_Array[Link_ID][Lane_ID]->Cell_Number - 1);
+    const int exit_cell = ExitCell(Link_ID, Lane_ID);
+    if (exit_cell < 0) return false;
     if (Start_Cell_ID <= exit_cell && exit_cell <= End_Cell_ID)
 	{
 		CVeh* p;
@@ -893,27 +898,7 @@ bool CVeh::Able_To_Enter_Cross(int Link_ID, int Lane_ID, int Cell_ID, int Suppos
 	if (Next_Link < 0)	  // last link, don't need anything about intersection
 		return false;
 
-	Info_Light_Color_and_Time LCT;
-	int Cross_Lane_ID = -1;
-	int Dest;
-	int Light_Color;
-
-	Dest = Dest_Lane[0];            //watch traffic light, take the first lane in the dest lane array as the object
-
-	if (Lane_Array[Link_ID][Dest]->Phase != NULL)
-	{
-		LCT = Lane_Array[Link_ID][Dest]->Phase->Get_Phase_LCT();     //watch light---phase
-		Light_Color = LCT.Light_Color;
-	}
-	else
-		Light_Color = 'G';
-
-	if (Light_Color == 'G' || coach_trial.ProbeApproach(Link_ID))   //Green light
-	{
-		if (Supposed_End_Cell_ID > Lane_Array[Link_ID][Lane_ID]->Cell_Number - 1)	//if able to enter crossing
-			return true;
-	}
-	return false;
+	return ApproachIsGreen(Link_ID) && Supposed_End_Cell_ID >= Lane_Array[Link_ID][Lane_ID]->Cell_Number;
 }
 
 int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_ID)
@@ -1093,9 +1078,11 @@ void CVeh::Enter_Cross(int Link_ID, int Lane_ID, int Cell_ID, int Cross_Lane_ID)
 }
 bool CVeh::Veh_Run_on_Link(int Start_Link_ID, int Start_Lane_ID, int Start_Cell_ID, int End_Link_ID, int End_Lane_ID, int End_Cell_ID, double New_Speed, int Out_Put_Flag)
 {
+    if (Start_Link_ID == End_Link_ID && Start_Lane_ID == End_Lane_ID && End_Cell_ID < Start_Cell_ID) {
+        End_Cell_ID = Start_Cell_ID;
+        New_Speed = 0;
+    }
     if (coach_trial.enabled) {
-        if (Start_Link_ID==End_Link_ID && Start_Lane_ID==End_Lane_ID && End_Cell_ID<Start_Cell_ID)
-            End_Cell_ID = Start_Cell_ID, New_Speed = 0;
         const auto* dest = Lane_Array[End_Link_ID][End_Lane_ID];
         if (End_Cell_ID>=0 && End_Cell_ID<dest->Cell_Number && !RoadFootprintRoom(End_Link_ID,End_Lane_ID,End_Cell_ID)) {
             Update_Loc_And_Spd(this, 0.0);
@@ -1109,7 +1096,7 @@ bool CVeh::Veh_Run_on_Link(int Start_Link_ID, int Start_Lane_ID, int Start_Cell_
         if (changing && (End_Cell_ID < Start_Cell_ID || End_Cell_ID >= lane->Cell_Number)) return false;
         const int first = std::max(0, Start_Cell_ID - int(std::ceil(BodyLengthM()/Meter_Per_Cell)));
         const int last = std::min(lane->Cell_Number, std::max(Start_Cell_ID, End_Cell_ID) +
-            int(std::ceil(std::max(14.0, BodyLengthM())/Meter_Per_Cell)) + 1);
+            int(std::ceil(std::max(CoachLengthM, BodyLengthM())/Meter_Per_Cell)) + 1);
         for (int i = first; i < last; ++i) {
             const auto* other = lane->Lane_Cell[i]->GetVehFromCell();
             if (!other || other == this) continue;
@@ -1133,6 +1120,11 @@ bool CVeh::Veh_Run_on_Link(int Start_Link_ID, int Start_Lane_ID, int Start_Cell_
         Update_Loc_And_Spd(this, 0.0);
         return false;
     }
+    // Lane-change candidates are predictions. Consume the fraction once, only on commit.
+    if (Start_Link_ID != End_Link_ID || Car_Moving_Model_Type != 'F')
+        road_remainder = 0;
+    else if (New_Speed > 0 && End_Cell_ID - Start_Cell_ID == RoadAdvance(New_Speed))
+        road_remainder = (std::max)(0.0, road_remainder + New_Speed - (End_Cell_ID - Start_Cell_ID));
     Update_Loc_And_Spd(this, End_Link_ID, End_Lane_ID, End_Cell_ID, New_Speed, Out_Put_Flag);
     Last_Cell_Loc = Start_Cell_ID;
     return true;
@@ -1389,6 +1381,7 @@ int CVeh::Move_Veh_in_Cross(CVeh* p, int Cross_id, int Cross_Lane_ID, int Move_C
 	}
 
 	//2024.12.1 新增
+	p->road_remainder = 0;
 	p->is_in_cross = true;//在Cross中
 	p->cross_id = Cross_id;
 	p->cross_lane_id = Cross_Lane_ID;
@@ -1738,7 +1731,7 @@ bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool r
         const double after=accel(this,newFront), backAfter=accel(newBack,this);
         if (!mobil::safe(gap,rear,after,backAfter)) continue;
         const double accepted=std::min(speed,std::max(0.0,Cur_Spd+after/pitch));
-        const int landing=std::min(next,cell+int(accepted));
+        const int landing=std::min(next,cell+RoadAdvance(accepted));
         if (newBack && rear+(landing-cell)*pitch-(newBack->Cur_Spd*pitch+backAfter)<mobil::minimum_gap)
             continue;
         // A necessary turn adds urgency, never an exemption from gap or braking checks.

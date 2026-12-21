@@ -625,12 +625,13 @@ int CController::Get_Veh_Sum(int Link_ID, int Lane_ID, int Smaller_Cell_ID, int 
 //}
 
 
-bool CController::External_Phase_Is_Valid(int slot) const
+bool CController::External_Phase_Is_Valid(int slot, std::string* reason) const
 {
+    if (reason) *reason = "invalid_or_unsupported_phase";
+    bool usable = false;
     if (slot < 0 || slot >= MAX_PHASE_NUMBER || !Phase_Array[slot]) return false;
     CPhase* phase = Phase_Array[slot];
     if (phase->Direction < 0 || phase->Direction > 2) return false;
-    int connected = 0;
     CLink* first = nullptr;
     for (int i = 0; i < LINK_IN_ONE_PHASE; ++i) {
         const int id = phase->Connect_Link_Array[i];
@@ -649,10 +650,27 @@ bool CController::External_Phase_Is_Valid(int slot) const
             const double norms = std::sqrt((ax*ax+ay*ay)*(bx*bx+by*by));
             if (!std::isfinite(norms) || norms <= 0 || (ax*bx+ay*by) / norms > -0.95) return false;
         }
+        const int exit = phase->Direction == 0 ? link->Next_Left_Link :
+                         phase->Direction == 1 ? link->Next_Straight_Link : link->Next_Right_Link;
+        if (!usable && exit >= 0 && exit < G_Link_Number && Link_Array[exit]) {
+            for (int k = 0; k < MAX_CROSS_LANE_NUMBER; ++k) {
+                const auto* path = Cross_Lane_Array[Cross_ID][k];
+                if (!path || path->Cell_Number <= 0 || path->Start_Link_ID != id || path->End_Link_ID != exit ||
+                    path->Start_Lane_ID < 0 || path->Start_Lane_ID >= link->Lane_Number ||
+                    path->End_Lane_ID < 0 || path->End_Lane_ID >= Link_Array[exit]->Lane_Number) continue;
+                const auto* in = Lane_Array[id][path->Start_Lane_ID];
+                const auto* out = Lane_Array[exit][path->End_Lane_ID];
+                if (in && in->Phase == phase && in->Cell_Number > 0 &&
+                    out && out->Cell_Number > 0 && out->Lane_Cell[0]) {
+                    usable = true;
+                    break;
+                }
+            }
+        }
         first = link;
-        ++connected;
     }
-    return connected > 0;
+    if (!usable && reason) *reason = "empty_phase";
+    return usable;
 }
 
 bool CController::Request_External_Phase(int phase_id, int now, std::string& reason)
@@ -664,7 +682,7 @@ bool CController::Request_External_Phase(int phase_id, int now, std::string& rea
             slot = i;
         }
     }
-    if (!External_Phase_Is_Valid(slot)) { reason = "invalid_or_unsupported_phase"; return false; }
+    if (!External_Phase_Is_Valid(slot, &reason)) return false;
     unsigned int green = 0;
     int hold = 0;
     if (!external_signal_.enabled()) {

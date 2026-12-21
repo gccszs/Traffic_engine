@@ -16,6 +16,26 @@ int main() {
  CHECK(controller.Add_Phase(p0)==1);CHECK(controller.Add_Phase(p1)==1);CHECK(controller.Add_Phase(invalid)==1);
  CHECK(controller.Get_Phase(-1)==nullptr);CHECK(controller.Get_Phase(MAX_PHASE_NUMBER)==nullptr);
  std::string reason;
+ // Geometric approaches alone are insufficient. Attach a lane, a turn and a usable exit.
+ CHECK(controller.Get_External_Phase_Actions(0).empty());
+ CHECK(!controller.Request_External_Phase(20,0,reason) && reason=="empty_phase");
+ CLink outlet; Link_Array[3]=&outlet; G_Link_Number=4;
+ CLane lanes[4]; int entry=0;
+ for (int i=0;i<4;++i) Lane_Array[i][0]=&lanes[i];
+ lanes[0].Phase=lanes[1].Phase=p0;
+ lanes[2].Phase=p1;
+ CCross_Lane paths[3]{};
+ for (int i=0;i<3;++i) {
+     roads[i].Next_Straight_Link=3;
+     paths[i]={i,0,3,0,1};
+     Cross_Lane_Array[0][i]=&paths[i];
+ }
+ CHECK(controller.Get_External_Phase_Actions(0).empty());
+ lanes[3].Lane_Cell[0]=&entry;
+ paths[2].Cell_Number=0;
+ CHECK(!controller.Request_External_Phase(20,0,reason) && reason=="empty_phase");
+ paths[2].Cell_Number=1;
+ CHECK(controller.Get_External_Phase_Actions(0)==std::vector<int>({10,20}));
  CHECK(!controller.Request_External_Phase(30,0,reason));
  CHECK(!controller.Get_External_Signal_State(0).enabled);
  CHECK(controller.Request_External_Phase(20,0,reason));
