@@ -24,7 +24,8 @@ CController::CController(int cross_id, int phase_amount)
 	Start_Time = 0;
     external_signal_.set_clearance_check([this]() {
         for (const auto& info : g_all_vehs) {
-            if (info.is_in_network && info.p_veh && info.p_veh->is_in_cross && info.p_veh->cross_id == Cross_ID)
+            if (info.is_in_network && info.p_veh &&
+                ((info.p_veh->is_in_cross && info.p_veh->cross_id == Cross_ID) || info.p_veh->MergeTailInCross(Cross_ID)))
                 return false;
         }
         return true;

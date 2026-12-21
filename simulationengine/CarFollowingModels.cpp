@@ -12,7 +12,7 @@ int Location_From_Gipps(int Cur_Loc, double Cur_Spd)
 	return Next_Loc;
 }
 
-double Speed_From_Gipps(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double FrontVeh_Spd, double Max_Speed)
+double Speed_From_Gipps(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double FrontVeh_Spd, double Max_Speed, double acceleration, double deceleration)
 {
 	///////////////////////
 	//parameters
@@ -21,8 +21,8 @@ double Speed_From_Gipps(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double Fr
 		!std::isfinite(Veh_Spd) || Veh_Spd < 0 ||
 		!std::isfinite(FrontVeh_Spd) || FrontVeh_Spd < 0 || FrontVeh_Loc <= Veh_Loc) return 0.0;
 	double Vmax = Max_Speed;   //free flow speed
-	double A = 1.7;               //Acceleration: 1.7m/s^2            
-	double B = 3.0;             //the estimated breaking parameter: 3.0m/s^2                 
+	double A = acceleration;
+	double B = deceleration;
 	double B0 = 2.8;           //the actual braking parameter: 2.8m/s^2                    
 	double THETA = 0.5;       // theta is safety margin parameter, gipps sets theta equals one-half of tao   
 	double S0 = VEHICLE_LENGTH;     //here is 7m       //veh length of the (first) veh : 6.5m
@@ -104,41 +104,6 @@ int Location_From_IDM(int Cur_Loc, double Cur_Spd)
 	return Next_Loc;
 }
 
-double Speed_From_IDM(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double FrontVeh_Spd, double Max_Speed)
-{
-	if (!std::isfinite(Max_Speed) || Max_Speed <= 0 ||
-		!std::isfinite(Veh_Spd) || Veh_Spd < 0 ||
-		!std::isfinite(FrontVeh_Spd) || FrontVeh_Spd < 0 || FrontVeh_Loc <= Veh_Loc) return 0.0;
-	double Vmax = Max_Speed;   //free flow speed
-	double A = 1.7;                         //Acceleration: 1.7m/s^2
-	double B = 3.0;                       //the estimated breaking parameter: 3.0m/s^2
-	double T = 1.5;                       //time headway---1.5(s)
-	double s0 = VEHICLE_LENGTH;                        //minimum gap---2(m)
-	double index = 4;						// index of acceleration
-
-	double dv = Veh_Spd - FrontVeh_Spd;
-	double v = Veh_Spd;
-	double s = double(FrontVeh_Loc) - double(Veh_Loc);
-	double sb = Veh_Spd - B;
-
-	double Ssafe = s0 + v * T + v * dv / (2 * sqrt(A * B));
-
-	double Aspeed = A * (1 - pow((Veh_Spd / Vmax), index)) * 0.5;
-	double Ad = A * (std::tanh(Heaviside(s - Ssafe))) * 0.5;
-	double Asafe = B * pow((Ssafe / s), 2) * (Heaviside(dv) + Heaviside(sb - s));
-
-	double Next_Speed = Veh_Spd + Aspeed + Ad - Asafe;
-
-	if (Next_Speed > Vmax)
-		Next_Speed = Vmax;
-	else if (Next_Speed <= 0)
-		Next_Speed = 0.0;
-	else
-		Next_Speed = floor(Next_Speed);
-
-	return Next_Speed;
-}
-
 double Speed_From_Standard_IDM(int position, double speed, int leader_position, double leader_speed, double speed_limit)
 {
     if (!std::isfinite(speed_limit) || speed_limit <= 0 || !std::isfinite(speed) || speed < 0 ||
@@ -152,12 +117,6 @@ double Speed_From_Standard_IDM(int position, double speed, int leader_position, 
     const double dv = acceleration * (1 - std::pow(speed / speed_limit, 4) - std::pow(desired_gap / gap, 2));
     return std::fmax(0.0, std::fmin(speed_limit, speed + dv));
 }
-
-double Heaviside(double x)
-{
-	return x <= 0.0 ? 0.0 : 1.0;
-}
-
 
 int Location_From_Newell(int CurX, int CurLeaderX, double Max_Speed)    //t-tao or t-1 is current time, t is next step
 {

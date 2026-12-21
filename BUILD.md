@@ -61,13 +61,17 @@ This does not invent signal phases, lane connections, or missing OSM geometry.
 
 ### Neighborhood import
 
-Open **导入路网 → 街区导入**. Pan and zoom the embedded map, then move or resize
-the selection. The Duboce / Valencia preset covers seven named street
-intersections. If Overpass is unavailable, this preset uses its bundled
-OpenStreetMap extract and labels the source accordingly.
+Open **地图 → 框选街区**. On desktop, drag the divider at the right of the
+map drawer to change its width. Pan and zoom the embedded map, then move or
+resize the selection and choose **先预览与审核** or **框选并试跑**. The **旧金山 · 离线样例** button
+automatically previews the bundled OpenStreetMap extract. Smaller selections
+within that area also work offline.
 
-OSM XML, OSM JSON and Overpass JSON can be uploaded directly. Install the
-optional dependencies with `python -m pip install osmium Pillow` for PBF and
+OSM XML, OSM JSON and Overpass JSON can be uploaded directly, including TXT
+files containing the same data. Use the roadnet file panel for structured
+roadnet JSON and legacy engine XML (including XML in a TXT file). Legacy XML
+uploads preview the geometry and require matching OD data for simulation. Install the
+optional dependencies with `python -m pip install osmium Pillow scikit-image` for PBF and
 PNG/JPEG/WebP screenshots. An OSC update can be chosen alongside the matching
 base. Where both versions are available, the importer checks each version
 increment. Each file can be up to 32 MiB. The same selection and preview
@@ -80,12 +84,35 @@ same zoom to compare entry markings. Missing left-turn markings default to
 disabled for the trial. The switch can be changed after testing and takes
 effect when loading a new trial. Existing OSM bans still apply.
 
-Screenshot extraction uses pairs of visible continuous edges. Each candidate
-starts on its own road, with a flat trial scale of one metre per preview
-pixel. Review roads to confirm level and direction. Confirm an outlet and inlet
-to connect two nearby endpoints. Different levels require a confirmed ramp,
-and ambiguous overlaps remain separate. A picture alone does not provide
-traffic volumes, permitted turns, or signal timings.
+By default, OSM and screenshot crops keep complete road segments between interior junctions
+or visible endpoints. They discard fragments cut by the selection border.
+When clipping splits a network into disconnected groups, the importer keeps
+the group with the greatest street length weighted toward the crop center. If
+the crop leaves a road network without an entry-to-exit route, the trial can
+place its origin and destination on retained links. Check **保留道路至选框边缘**
+to include visible road fragments up to the boundary and separate components.
+**对照原图与中心线** overlays the retained centerlines and connection nodes on
+the crop or original OSM geometry. Clear it to inspect the simulation lanes.
+New neighborhood exports use a nominal 3.5 m lane width and preserve short
+connectors. Older scenarios without a width keep their original drawing units.
+
+For a screenshot, upload a PNG, JPEG or WebP, position the crop rectangle, and
+choose **先预览与审核** or **框选并试跑**. Use a rendered street map with clearly differentiated
+road fills. Automatic extraction removes small label gaps, thins the street
+mask to a skeleton, walks its branches and simplifies the resulting curves.
+It assumes planar, two-way traffic with one lane per direction and one metre
+per preview pixel (longest side capped at 1440 pixels). This scale is an
+assumption. Use OSM data for metric geometry and tagged driving restrictions.
+Clear **自动连接平面路口** to review direction, levels and connections manually
+for maps with bridges or ramps. Actual lane rules, traffic volumes and signal
+timings need a separate data source.
+
+`python tests/roadnet/test_neighborhood.py --native` checks three crops of a
+street map rendered from the bundled Duboce extract. Precision and recall
+measure centerline pixels within three pixels of the corresponding vector
+geometry in both directions. The tests also compare shortest path lengths
+on a curved block and run the imported scenarios with the Windows engine.
+These checks do not establish accuracy on satellite imagery or other map styles.
 
 The sandbox compiles directed links and explicit lane movements into
 `road.xml` and `od.xml`. The engine routes over those movements and uses the
@@ -115,8 +142,13 @@ The page renders engine cell centers and signal approach coordinates over XML
 baselines. Playback rate is a target in steps per wall-clock second. Throughput
 is measured over up to 60 simulation steps. Queue counts stationary vehicles in
 the last 60 cells of a link. Parking delay is cumulative stopped-vehicle steps.
-The offline replay exports the last 180 completed frames and can play without
-an engine or network. The live service binds only to loopback.
+Offline HTML plays without an engine or network. It contains up to 180 recent
+frames (241 for the coach comparison), subject to a 60,000 vehicle-sample
+budget. The local replay library saves runs from the first advance, including
+step zero. Export JSONL for a full recording. The default Windows directory is
+`%LOCALAPPDATA%/SimEngPI/replays`. Use `--replay-dir` to change it. Delete old
+runs from the library to free database space for reuse. The live service
+binds to loopback by default. See the [Chinese manual](docs/rebuild/system-manual.md).
 
 The built-in fixed, actuated and pressure strategies are local. After an
 adaptive takeover, selecting fixed uses a cyclic schedule through the safety

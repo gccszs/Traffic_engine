@@ -40,7 +40,10 @@ class EngineClient:
             raise ValueError('seed must be an unsigned 32-bit integer')
         wine = os.environ.get('SIMENGPI_WINE') if os.name == 'posix' else None
         command = engine_command(exe, scenario, seed=seed, wine=wine)
-        self.proc = subprocess.Popen(command, bufsize=0,
+        # Native snapshot replies can be hundreds of KiB in a single line.
+        # Buffered reads avoid a byte-at-a-time FileIO.readline on Windows.
+        # Commands still flush immediately in _send.
+        self.proc = subprocess.Popen(command, bufsize=64*1024,
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read,daemon=True)
         self.reader.start()
@@ -48,11 +51,14 @@ class EngineClient:
     def _read(self):
         try:
             for raw in self.proc.stdout:
-                line = re.sub(r'\x1b\[[0-9;]*m','',raw.decode('utf8','replace')).strip()
-                self.logs.append(line)
-                if 'Send:' not in line:
+                line = raw.decode('utf8','replace').strip()
+                if '\x1b' in line:
+                    line = re.sub(r'\x1b\[[0-9;]*m','',line)
+                self.logs.append(line[:2048] + (' …' if len(line) > 2048 else ''))
+                _, separator, payload = line.partition('Send:')
+                if not separator:
                     continue
-                event = json.loads(line.split('Send:',1)[1].strip())['data']
+                event = json.loads(payload)['data']
                 if not isinstance(event,dict):raise EngineError('Expected an object event from engine')
                 self.events.put_nowait(event)
         except Exception as error:
@@ -93,13 +99,21 @@ class EngineClient:
             if event.get('result') == 'command_err':raise EngineError('Engine rejected command')
             if predicate(event):return event
 
-    def get_state(self, offset=0, limit=100):
+    def get_state(self, offset=0, limit=100, *, initialize=False):
         if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=1000:
             raise ValueError('offset >= 0 and limit 1..1000 must be integers')
         with self.lock:
-            self._send('getstate',{'Offset':offset,'Limit':limit})
+            self._send('getstate',{'Offset':offset,'Limit':limit, **({'Initialize':True} if initialize else {})})
             return self._wait(lambda x:x.get('result')=='state',time.monotonic()+self.timeout,
                               waiting_for='getstate')
+
+    def configure_coach_trial(self, *, main, ramp, outlet, target, ordinal, coach, probe=False):
+        """Configure the opt-in metric merge fixture before its first step."""
+        with self.lock:
+            self._send('setcoachtrial', {'Main':main, 'Ramp':ramp, 'Outlet':outlet,
+                'Target':target, 'Ordinal':ordinal, 'Coach':coach, 'Probe':probe})
+            return self._wait(lambda x:x.get('result')=='coach_trial',
+                              time.monotonic()+self.timeout, waiting_for='coach trial')
 
     def step(self, count=1):
         if type(count) is not int or not 1<=count<=10000:raise ValueError('count must be integer 1..10000')
@@ -114,8 +128,16 @@ class EngineClient:
             self._wait(lambda x:x.get('pos')=='sim_one_step' and x.get('next_step')==target,deadline)
             return self.get_state()
 
+    def set_lane_change(self, model, expected_step):
+        if model not in ('A','M') or type(expected_step) is not int or expected_step < 0:
+            raise ValueError('请选择原有换道或 MOBIL，并提供有效仿真步。')
+        with self.lock:
+            self._send('setlanechange', {'Model':model, 'ExpectedStep':expected_step})
+            return self._wait(lambda x:x.get('result')=='command_applied' and x.get('lane_change_model')==model,
+                              time.monotonic()+self.timeout)
+
     def set_following(self, model, expected_step=None):
-        if model not in ('G','I','D'):raise ValueError('model must be G, I or D')
+        if model not in ('G','D'):raise ValueError('请选择 Gipps (G) 或标准 IDM (D)。')
         if expected_step is not None and (type(expected_step) is not int or expected_step<0):raise ValueError('expected_step must be nonnegative integer')
         with self.lock:
             state=self.get_state()

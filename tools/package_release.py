@@ -34,6 +34,9 @@ def package(output, dependencies):
     if presets.is_dir():
         files += [presets / 'manifest.json', *presets.glob('*/road.xml'), *presets.glob('*/od.xml')]
     files += list((ROOT / 'docs/rebuild').glob('*.md'))
+    files += list((ROOT / 'docs/rebuild/images').glob('*.png'))
+    files += [ROOT / 'docs/rebuild/examples' / name for name in ('coach-trace.csv', 'coach-report.json')]
+    files += [ROOT / 'tools/berlin_junction.json', ROOT / 'output/pdf/SimEngPI-system-manual.pdf']
     files += list((ROOT / 'tests/roadnet').glob('*.json'))
     for scenario in ('tests/scenarios/basic', 'tests/signals/scenario'):
         files.extend((ROOT / scenario / name) for name in ('od.xml', 'road.xml'))

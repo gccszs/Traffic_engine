@@ -9,8 +9,31 @@
   const tiles = new Map();
   const box = $('box');
   let center, bounds, zoom = 16, drag, needsFit = false;
-  let upload, screenshot, preview, selected, busy = false, previewHitPaths = [];
+  let upload, screenshot, crop, preview, selected, presetOverview, preset, busy = false, previewHitPaths = [];
   const worldSize = () => 256 * 2 ** zoom;
+  const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+
+  const divider = document.getElementById('map-width');
+  const drawer = document.getElementById('map-drawer');
+  const workspace = drawer.parentElement;
+  function resizeDrawer(width) {
+    workspace.style.setProperty('--map-drawer-width', Math.round(width) + 'px');
+  }
+  let resizeStart;
+  divider.onpointerdown = event => {
+    if (event.button !== 0) return;
+    resizeStart = [event.clientX, drawer.offsetWidth];
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (resizeStart) resizeDrawer(resizeStart[1] + event.clientX - resizeStart[0]);
+  };
+  divider.onlostpointercapture = () => { resizeStart = undefined; };
+  divider.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    resizeDrawer(drawer.offsetWidth + (event.key === 'ArrowLeft' ? -32 : 32));
+    event.preventDefault();
+  };
 
   function world(lon, lat) {
     const sin = Math.sin(Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180);
@@ -58,12 +81,31 @@
     paintMap();
   }
 
+  function imagePlacement() {
+    const {naturalWidth, naturalHeight} = screenshot.image;
+    const scale = Math.min(map.clientWidth / naturalWidth, map.clientHeight / naturalHeight);
+    return [(map.clientWidth - naturalWidth * scale) / 2, (map.clientHeight - naturalHeight * scale) / 2, scale];
+  }
+
   function paintMap() {
-    if (!map.clientWidth || screenshot) return;
+    if (!map.clientWidth) return;
+    if (screenshot) {
+      const canvas = $('overview'), context = canvas.getContext('2d');
+      prepareCanvas(canvas, context);
+      const [x, y, scale] = imagePlacement();
+      const image = screenshot.image;
+      context.drawImage(image, x, y, image.naturalWidth * scale, image.naturalHeight * scale);
+      const [l, t, r, b] = crop;
+      Object.assign(box.style, {left: x + l * scale + 'px', top: y + t * scale + 'px',
+        width: (r - l) * scale + 'px', height: (b - t) * scale + 'px'});
+      return;
+    }
     const [x, y] = origin();
     const span = 2 ** zoom;
+    const insidePreset = presetOverview && bounds[0] >= duboce[0] - 1e-7 && bounds[1] >= duboce[1] - 1e-7 &&
+      bounds[2] <= duboce[2] + 1e-7 && bounds[3] <= duboce[3] + 1e-7;
     const keep = new Set();
-    for (let tx = Math.floor(x / 256); !upload && tx <= Math.floor((x + map.clientWidth) / 256); tx++) {
+    for (let tx = Math.floor(x / 256); !upload && !insidePreset && tx <= Math.floor((x + map.clientWidth) / 256); tx++) {
       for (let ty = Math.floor(y / 256); ty <= Math.floor((y + map.clientHeight) / 256); ty++) {
         if (ty < 0 || ty >= span) continue;
         const id = [zoom, tx, ty].join('/');
@@ -92,7 +134,7 @@
     prepareCanvas(canvas, context);
     context.strokeStyle = '#8fadbf';
     context.lineWidth = 1.25;
-    for (const road of upload?.overview ?? []) {
+    for (const road of upload?.overview ?? (insidePreset ? presetOverview : [])) {
       drawLine(context, road.map(([lon, lat]) => {
         const [ax, ay] = world(lon, lat);
         return [ax - x, ay - y];
@@ -131,23 +173,52 @@
                                  map.clientHeight * .73, x, y));
   }
 
+  function moveCrop(rect, dx, dy, corner) {
+    const {naturalWidth: width, naturalHeight: height} = screenshot.image;
+    let [l, t, r, b] = rect;
+    if (corner) {
+      if (corner.includes('w')) l = clamp(l + dx, 0, r - 40);
+      else r = clamp(r + dx, l + 40, width);
+      if (corner.includes('n')) t = clamp(t + dy, 0, b - 40);
+      else b = clamp(b + dy, t + 40, height);
+    } else {
+      dx = clamp(dx, -l, width - r);
+      dy = clamp(dy, -t, height - b);
+      l += dx; r += dx;
+      t += dy; b += dy;
+    }
+    crop = [l, t, r, b].map(Math.round);
+    clearPreview();
+    paintMap();
+  }
+
   map.addEventListener('wheel', event => {
+    if (screenshot || busy) return;
     event.preventDefault();
     const rect = map.getBoundingClientRect();
     shiftZoom(event.deltaY < 0 ? 1 : -1, [event.clientX - rect.left, event.clientY - rect.top]);
   }, {passive: false});
 
   map.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button, a')) return;
+    if (busy || event.button !== 0 || event.target.closest('button, a')) return;
     const px = event.clientX, py = event.clientY;
-    const rect = viewportPosition();
-    drag = {px, py, rect, origin: origin(), box: box.contains(event.target), corner: event.target.dataset.corner};
+    const onBox = box.contains(event.target), corner = event.target.dataset.corner;
+    if (screenshot) {
+      if (!onBox) return;
+      drag = {px, py, rect: crop, scale: imagePlacement()[2], corner};
+    } else {
+      drag = {px, py, rect: viewportPosition(), origin: origin(), box: onBox, corner};
+    }
     map.setPointerCapture(event.pointerId);
   });
 
   map.addEventListener('pointermove', event => {
-    if (!drag) return;
+    if (!drag || busy) return;
     const dx = event.clientX - drag.px, dy = event.clientY - drag.py;
+    if (screenshot) {
+      moveCrop(drag.rect, dx / drag.scale, dy / drag.scale, drag.corner);
+      return;
+    }
     const [x, y] = drag.origin;
     let [l, t, r, b] = drag.rect;
     if (!drag.box) {
@@ -171,8 +242,14 @@
   }
 
   map.addEventListener('keydown', event => {
-    if (event.target !== map) return;
+    if (event.target !== map || busy) return;
     const shifts = {ArrowUp: [0, -60], ArrowDown: [0, 60], ArrowLeft: [-60, 0], ArrowRight: [60, 0]};
+    if (screenshot) {
+      if (!shifts[event.key]) return;
+      moveCrop(crop, ...shifts[event.key].map(delta => delta / 6));
+      event.preventDefault();
+      return;
+    }
     if (event.key === '+' || event.key === '=' || event.key === '-') shiftZoom(event.key === '-' ? -1 : 1);
     else if (shifts[event.key]) {
       const [x, y] = origin(), [dx, dy] = shifts[event.key];
@@ -185,11 +262,43 @@
   });
 
   $('bounds').addEventListener('input', clearPreview);
+  $('bounds').oninvalid = () => { $('bounds').closest('details').open = true; };
   $('plus').onclick = () => shiftZoom(1);
   $('minus').onclick = () => shiftZoom(-1);
 
+  function explainBorder() {
+    const mode = $('border').value;
+    $('border-help').textContent = mode === 'complete' ?
+      '沿 OSM 道路寻找 150 m 内的共享节点或原始端点。补不全的路段标紫，禁止发车。' :
+      mode === 'keep' ? '紫色截断段可驶出，不生成来车。只有完整路段可作为入口。' :
+      (screenshot ? '截图没有框外 OSM 节点。' : '') + '移除截断路段，保留靠近中心的连通路网。';
+  }
+
+  let osmBorder = $('border').value;
+  function imageMode(enabled) {
+    const complete = $('border').querySelector('[value="complete"]');
+    if (enabled && !complete.disabled) {
+      osmBorder = $('border').value;
+      $('border').value = 'drop';
+    }
+    if (!enabled && complete.disabled) $('border').value = osmBorder;
+    complete.hidden = complete.disabled = enabled;
+    explainBorder();
+    map.classList.toggle('is-image', enabled);
+    $('tiles').hidden = $('coordinate').hidden = $('bounds').disabled = enabled;
+    $('image-mode').hidden = !enabled;
+    const manual = enabled && !$('auto-connect').checked;
+    $('border-mode').hidden = $('left-rule').hidden = $('quick').hidden = manual;
+    $('hint').hidden = manual;
+    map.setAttribute('aria-label', enabled ? '截图框选，方向键移动选框' : '地图框选，方向键平移，加减键缩放');
+    $('map-help').textContent = enabled ? '优先使用道路清晰、标注较少的地图。截图按平面双向道路推断，桥隧和单行道请用 OSM 数据核对。' :
+      '拖动底图平移，滚轮缩放，拖动选框或四角调整边界。';
+  }
+
   function online() {
     upload = screenshot = undefined;
+    preset = presetOverview = undefined;
+    imageMode(false);
     $('file').value = $('change').value = $('image').value = '';
     map.hidden = $('form').hidden = false;
     $('online').hidden = true;
@@ -199,7 +308,9 @@
 
   $('duboce').onclick = () => {
     online();
+    preset = 'duboce';
     fit(duboce);
+    $('form').requestSubmit();
   };
   $('online').onclick = () => {
     online();
@@ -207,7 +318,10 @@
   };
 
   function clearPreview() {
+    if (preview) $('feedback').textContent = '选区或规则已更改，可重新预览或试跑。';
     preview = selected = undefined;
+    $('quick').textContent = '框选并试跑';
+    $('preview').textContent = '先预览与审核';
     $('result').hidden = true;
   }
 
@@ -223,8 +337,10 @@
   async function perform(task) {
     if (busy) return;
     busy = true;
-    const controls = ['file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear'];
+    drag = undefined;
+    const controls = ['quick', 'bounds', 'plus', 'minus', 'file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear', 'auto-connect', 'border', 'start'];
     controls.forEach(id => { $(id).disabled = true; });
+    $('routes').inert = true;
     try {
       await task();
     } catch (error) {
@@ -232,8 +348,12 @@
     } finally {
       busy = false;
       controls.forEach(id => { $(id).disabled = false; });
-      $('run').disabled = !preview?.roads.some(road => road.edges.length);
-      $('left').disabled = Boolean(screenshot);
+      $('routes').inert = false;
+      if (preview) checkRoutes(); else $('run').disabled = $('start').disabled = true;
+      $('quick').textContent = preview ? '按当前配置试跑' : '框选并试跑';
+      $('preview').textContent = preview ? '重新预览' : '先预览与审核';
+      $('bounds').disabled = Boolean(screenshot);
+      $('left').disabled = Boolean(screenshot) && !$('auto-connect').checked;
     }
   }
 
@@ -248,6 +368,8 @@
     if (change) request.change_base64 = await asBase64(change);
     upload = await apiPost('/api/roadnet/neighborhood/upload', request, 60000);
     screenshot = undefined;
+    preset = presetOverview = undefined;
+    imageMode(false);
     $('image').value = '';
     $('online').hidden = false;
     $('feedback').textContent = '已读取 ' + file.name + '。可以继续调整选框。';
@@ -261,53 +383,199 @@
     if (!file) return;
     if (file.size > 12 * 1024 * 1024) throw new Error('截图不能超过 12 MiB。');
     clearPreview();
-    $('feedback').textContent = '正在提取截图中的道路候选…';
+    $('feedback').textContent = '正在读取截图…';
     const bytes = await asBase64(file);
-    const data = await apiPost('/api/roadnet/neighborhood/screenshot', {data_base64: bytes}, 60000);
+    const image = new Image();
+    image.src = 'data:' + (file.type || 'image/png') + ';base64,' + bytes;
+    try {
+      await image.decode();
+    } catch {
+      throw new Error('无法读取 PNG、JPEG 或 WebP 截图。');
+    }
+    const {naturalWidth: width, naturalHeight: height} = image;
+    if (width < 40 || height < 40 || width * height > 16000000) {
+      throw new Error('截图宽和高至少 40 像素，且总像素数不能超过 1600 万。');
+    }
     upload = undefined;
-    screenshot = new Image();
-    screenshot.onload = paintResult;
-    screenshot.src = 'data:' + file.type + ';base64,' + bytes;
+    preset = presetOverview = undefined;
+    screenshot = {image, bytes};
+    crop = [width, height].map(size => Math.min(Math.round(size * .12), Math.floor((size - 40) / 2)));
+    crop.push(width - crop[0], height - crop[1]);
+    imageMode(true);
     $('file').value = $('change').value = '';
     $('online').hidden = false;
-    showPreview(data);
+    $('feedback').textContent = '已读取截图。可拖动四角裁剪，预览中心线或直接试跑。';
+    paintMap();
   });
 
+  $('auto-connect').onchange = () => {
+    imageMode(true);
+    clearPreview();
+  };
+  $('border').onchange = () => { clearPreview(); explainBorder(); };
   $('form').onsubmit = event => {
     event.preventDefault();
-    if (screenshot) return;
-    void perform(async () => {
-      clearPreview();
-      $('feedback').textContent = '正在分析选区道路…';
-      const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked};
-      if (upload) data.upload_id = upload.upload_id;
-      const result = await apiPost('/api/roadnet/neighborhood/preview', data, 65000);
-      const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
-      if (changed) fit(result.bounds);
-      showPreview(result);
-    });
+    void perform(previewSelection);
   };
 
+  async function previewSelection() {
+    clearPreview();
+    if (screenshot) {
+      $('feedback').textContent = '正在提取截图选区内的道路…';
+      showPreview(await apiPost('/api/roadnet/neighborhood/screenshot',
+        {data_base64: screenshot.bytes, crop, auto_connect: $('auto-connect').checked, allow_left: $('left').checked,
+         center_only: $('border').value === 'drop'}, 60000));
+      return;
+    }
+    $('feedback').textContent = '正在分析选区道路…';
+    const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked,
+      center_only: $('border').value === 'drop', complete_edges: $('border').value === 'complete'};
+    if (upload) data.upload_id = upload.upload_id;
+    if (preset) data.preset = preset;
+    const result = await apiPost('/api/roadnet/neighborhood/preview', data, 90000);
+    if (result.overview) {
+      presetOverview = result.overview;
+      $('online').hidden = false;
+    }
+    const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
+    if (changed) fit(result.bounds);
+    else paintMap();
+    showPreview(result);
+  }
+
   $('left').onchange = () => perform(async () => {
-    if (!preview || screenshot) return;
+    if (screenshot) { clearPreview(); return; }
+    if (!preview) return;
+    const id = preview.preview_id;
+    clearPreview();
     showPreview(await apiPost('/api/roadnet/neighborhood/preview',
-      {preview_id: preview.preview_id, allow_left: $('left').checked}));
+      {preview_id: id, allow_left: $('left').checked}));
   });
 
-  $('run').onclick = () => perform(async () => {
-    if (!preview || pending) return;
-    $('feedback').textContent = '正在编译并用原生引擎试跑…';
-    const job = await apiPost('/api/roadnet/neighborhood/compile', {preview_id: preview.preview_id}, 65000);
-    if (await command('load_job', {job_id: job.job_id})) {
-      $('feedback').textContent = '街区已载入，点击运行观察车辆。';
-      setDrawer('map', false);
-      document.getElementById('live-controls').scrollIntoView({behavior: 'smooth'});
-    } else $('feedback').textContent = document.getElementById('feedback').textContent;
-  });
+  let routeRows=[];
+  function assignments(){
+    return routeRows.filter(r=>r.dest.value).map(r=>({
+      entry:r.entry.id,exit:r.dest.value,rate:r.rate.valueAsNumber
+    }));
+  }
+  function checkRoutes(){
+    const active=assignments();
+    const enabled=active.filter(r=>r.rate>0);
+    const valid=active.length && active.some(r=>r.rate>0) &&
+      active.every(r=>Number.isInteger(r.rate)&&r.rate>=0&&r.rate<=60);
+    $('route-status').textContent=valid?'已启用 '+enabled.length+' 个入口 · 合计 '+
+      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分':!routeRows.length && preview?.roads.some(road => road.truncated)
+      ? '没有可发车的完整道路。请扩大选框。' : '至少保留一个有流量的可达入口，每分钟 0–60 辆。';
+    $('run').disabled = $('start').disabled = busy || !valid;
+    return valid;
+  }
+  function showRoutes({entries,exits,internal}){
+    const byId=new Map(exits.map(e=>[e.id,e]));
+    $('boundary-title').textContent = internal ? '内部起终点 · 试跑推断' :
+      entries.length+' 个候选入口 · '+exits.length+' 个候选出口';
+    $('route-help').textContent = internal ?
+      '没有可达的边界入口，暂从完整路段内部发车。可改选终点。' :
+      '青色为入口，橙色为出口，暗色未启用。优先跨越街区，每个入口默认 6 辆/分。可停用入口或改选出口。';
+    routeRows=entries.map(entry=>{
+      const row=document.createElement('div'),label=document.createElement('button');
+      const dest=document.createElement('select'),rate=document.createElement('input');
+      label.type='button';
+      label.textContent='入 R'+entry.link_id+' · '+entry.name;
+      const focus=()=>{
+        const edge=preview.roads.flatMap(r=>r.edges).find(e=>e.id===entry.id);
+        selected=edge?.points[0];
+        paintResult();
+      };
+      label.onclick=focus;
+      dest.setAttribute('aria-label','入口 R'+entry.link_id+' 的出口');
+      for(const id of entry.reachable){
+        const out=byId.get(id);
+        dest.add(new Option('出 R'+out.link_id+' · '+out.name,id));
+      }
+      dest.add(new Option(entry.reachable.length?'停用此入口':'没有可达出口',''));
+      dest.disabled=!entry.reachable.length;
+      rate.type='number';rate.min=0;rate.max=60;rate.step=1;rate.value=6;
+      rate.disabled=!dest.value;
+      rate.setAttribute('aria-label','R'+entry.link_id+' 每分钟车辆');
+      dest.onchange=()=>{rate.disabled=!dest.value;checkRoutes();focus();};
+      rate.oninput=()=>{checkRoutes();paintResult();};
+      row.append(label,dest,rate);
+      return {row,entry,dest,rate};
+    });
+    $('routes').replaceChildren(...routeRows.map(r=>r.row));
+    checkRoutes();
+  }
+
+  function drawBoundaries(ctx,at){
+    if(!preview.boundaries)return;
+    const inlets=new Map(preview.boundaries.entries.map(e=>[e.id,e]));
+    const outlets=new Map(preview.boundaries.exits.map(e=>[e.id,e]));
+    const active=assignments().filter(r=>r.rate>0);
+    ctx.save();
+    for(const road of preview.roads)for(const edge of road.edges){
+      const line=edge.points.map(at);
+      for(const start of [true,false]){
+        const tag=(start?inlets:outlets).get(edge.id);
+        if(!tag || line.length<2)continue;
+        const [x,y]=start?line[0]:line.at(-1);
+        const [a,b]=start?line[1]:line.at(-2);
+        const theta=Math.atan2(start?b-y:y-b,start?a-x:x-a);
+        const enabled=active.some(r=>(start?r.entry:r.exit)===edge.id);
+        if (preview.boundaries.internal && !enabled) continue;
+        const dx=Math.cos(theta),dy=Math.sin(theta);
+        const px=x+(start?1:-1)*dx*12+dy*6, py=y+(start?1:-1)*dy*12-dx*6;
+        ctx.save();
+        ctx.translate(px,py);ctx.rotate(theta);
+        ctx.fillStyle=start?(enabled?'#53ffe0':'#50817e'):(enabled?'#ffb454':'#a78050');
+        ctx.beginPath();ctx.moveTo(8,0);ctx.lineTo(-6,5);ctx.lineTo(-3,0);ctx.lineTo(-6,-5);ctx.closePath();
+        ctx.fill();ctx.lineWidth=1;ctx.strokeStyle='#07121a';ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  $('quick').onclick = () => {
+    if ($('form').reportValidity()) void perform(() => startDistrict(true));
+  };
+  $('start').onclick = () => perform(() => startDistrict(true));
+  $('run').onclick = () => perform(() => startDistrict(false));
+
+  async function startDistrict(quick) {
+    if (pending || !frame || replayFrames) throw new Error('请等待沙盘就绪后再试。');
+    if (quick && !['paused', 'stopped'].includes(frame.mode)) {
+      throw new Error('请先暂停当前仿真，再试跑新选区。');
+    }
+    const seed = document.getElementById('seed');
+    if (quick && !seed.checkValidity()) throw new Error('请检查顶部随机种子。');
+    const guard = {session_id:frame.session_id, expected_revision:frame.revision,
+      seed:seed.value === '' ? 723 : seed.valueAsNumber};
+    if (!preview && quick) await previewSelection();
+    if (!preview || !checkRoutes()) {
+      throw new Error('没有有效的入口流量。请扩大选区、检查转向或调整下方出入口。');
+    }
+    const routes = assignments();
+    const active = routes.filter(r => r.rate > 0).length;
+    const total = preview.boundaries.entries.length;
+    const originLabel = preview.boundaries.internal ? '内部起终点（试跑推断）' : '启用 ' + active + '/' + total + ' 个入口';
+    const summary = preview.source + ' · ' + originLabel + ' · ' +
+      routes.reduce((sum, r) => sum + r.rate, 0) + ' 辆/分';
+    $('feedback').textContent = summary + '。正在编译并由独立引擎检查 60 步…';
+    const job = await apiPost('/api/roadnet/neighborhood/compile',
+      {preview_id:preview.preview_id, assignments:routes, seed:quick ? guard.seed : 723}, 65000);
+    if (pending) throw new Error('沙盘有其他操作，请稍后重试。');
+    const ok = quick
+      ? await command('run_neighborhood', {job_id:job.job_id, ...guard})
+      : await command('load_job', {job_id:job.job_id});
+    if (!ok) throw new Error(document.getElementById('feedback').textContent || '载入失败，请重试。');
+    $('feedback').textContent = quick ? summary + ' · 已开始试跑。' : '街区已载入，点击运行观察车辆。';
+    setDrawer('map', false);
+    document.getElementById('live-controls').scrollIntoView({behavior:'smooth'});
+  }
 
   function renderScreenshotReview() {
-    $('image-review').hidden = !screenshot || !preview.roads.length;
-    if (!screenshot) return;
+    $('image-review').hidden = !screenshot || preview.automatic || !preview.roads.length;
+    if ($('image-review').hidden) return;
     for (const id of ['review-road', 'review-from', 'review-to']) {
       const value = $(id).value;
       $(id).replaceChildren(...preview.roads.map(road => new Option(road.name, road.way_id)));
@@ -353,7 +621,7 @@
     const node = id => junctions.find(junction => junction.id === id)?.point;
     if ($('category').value === 'roads') return roads.map(road => ({
       label: road.name + ' · ' + road.way_id, point: road.points[Math.floor(road.points.length / 2)],
-      detail: '道路 ' + (road.road_source ?? '原始数据') + '。层级 ' + road.layer + '（' + road.layer_source +
+      detail: cropDescription(road) + '道路 ' + (road.road_source ?? '原始数据') + '。层级 ' + road.layer + '（' + road.layer_source +
         '）。方向（' + road.direction_source + '）。' + road.edges.map(edge => (edge.sign === 1 ? '正向' : '反向') +
         ' ' + edge.lanes + ' 车道（' + edge.lane_source + '），' + Math.round(edge.speed_mps * 3.6) +
         ' km/h（' + edge.speed_source + '）').join('；')
@@ -402,16 +670,28 @@
 
   function showPreview(data) {
     preview = data;
+    showRoutes(data.boundaries);
     $('result').hidden = false;
-    const junctions = data.junctions.filter(j => j.arms >= 3);
-    const named = junctions.filter(j => j.named_crossing).length;
-    const crossings = named ? named + ' 个具名道路交会点（共 ' + junctions.length + ' 个交会点）' : junctions.length + ' 个交会点';
-    $('feedback').textContent = data.roads.length ? '已生成街区预览。' : '选区内没有可接入的道路。';
-    $('summary').textContent = [data.source, data.roads.length + ' 段道路', crossings,
+    $('left-help').hidden = Boolean(screenshot) && !data.automatic;
+    const directed = data.roads.reduce((count, road) => count + road.edges.length, 0);
+    const named = data.junctions.filter(j => j.arms >= 3 && j.named_crossing).length;
+    $('feedback').textContent = directed ? (data.boundaries.internal ? '已生成预览，使用推断的内部起终点。' : '已生成街区预览。') : '选区内没有完整的可用路段，请扩大选框或更换区域。';
+    if (data.automatic && data.issues.some(issue => issue.kind === 'layer')) {
+      $('feedback').textContent += ' 检测到疑似跨层道路，已单独识别。请用 OSM 核对桥隧和匝道。';
+    }
+    showCropKey('district', data.roads.filter(r=>r.completed?.length).length,
+      data.roads.filter(r=>r.truncated).length);
+    $('summary').textContent = [data.source, data.complete_edges ? '沿原路补全' : data.center_only === false ? '保留至边缘' : data.center_only ? '中心路网' : '',
+      data.roads.length + ' 段道路（' + directed + ' 条有向路段）',
+      data.junctions.length + ' 个连接节点', named ? named + ' 个具名道路交会点' : '',
       data.movements.filter(move => move.enabled).length + ' 个可用转向',
       data.attribution].filter(Boolean).join(' · ');
     renderReport();
     renderScreenshotReview();
+    const pane = drawer.querySelector('.drawer-content');
+    if (pane.clientHeight && $('result-map').getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
+      pane.scrollTop += $('feedback').getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
+    }
   }
 
   function paintResult() {
@@ -419,21 +699,61 @@
     const canvas = $('result-map'), ctx = canvas.getContext('2d');
     const {width, height} = prepareCanvas(canvas, ctx);
     const all = preview.roads.flatMap(road => road.points);
-    if (!all.length && !preview.image_size) return;
+    const overlay = $('overlay').checked;
+    $('after').disabled = overlay;
+    $('legend').hidden = !overlay;
+    if (!all.length && !preview.image_size && !preview.reference_size) return;
     const min = [Infinity, Infinity], max = [-Infinity, -Infinity];
     for (const point of all) for (let i = 0; i < 2; i++) {
       min[i] = Math.min(min[i], point[i]);
       max[i] = Math.max(max[i], point[i]);
     }
-    if (preview.image_size) { min[0] = min[1] = 0; [max[0], max[1]] = preview.image_size; }
+    const extent = preview.image_size ?? preview.reference_size;
+    if (extent) for (let i=0; i<2; i++) {
+      min[i] = Math.min(0, min[i]);
+      max[i] = Math.max(max[i], extent[i]);
+    }
     const scale = Math.min((width - 30) / Math.max(1, max[0] - min[0]), (height - 30) / Math.max(1, max[1] - min[1]));
     const at = ([x, y]) => [width / 2 + (x - (min[0] + max[0]) / 2) * scale,
                             height / 2 - (y - (min[1] + max[1]) / 2) * scale];
-    if (screenshot?.complete && screenshot.naturalWidth && preview.image_size) {
-      const [x, y] = at([0, max[1]]);
-      ctx.globalAlpha = .55;
-      ctx.drawImage(screenshot, x, y, max[0] * scale, max[1] * scale);
+    if (preview.complete_edges) drawCropFrame(ctx, at, preview.reference_size);
+    if (screenshot && preview.image_size) {
+      const [x, y] = at([-.5, max[1] - .5]);
+      const [l, t, r, b] = crop;
+      ctx.globalAlpha = overlay ? .95 : .55;
+      ctx.drawImage(screenshot.image, l, t, r - l, b - t, x, y, max[0] * scale, max[1] * scale);
       ctx.globalAlpha = 1;
+    }
+    if (overlay) {
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#8898a3';
+      ctx.lineWidth = 4;
+      for (const path of preview.reference_paths ?? []) drawLine(ctx, path.map(at));
+      previewHitPaths = preview.roads.map(road => ({id: road.way_id, segment:road, points: road.points.map(at)}));
+      ctx.lineWidth = 2;
+      previewHitPaths.forEach((path,i) => {
+        const road = preview.roads[i];
+        ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : screenshot ? '#006ec9' : '#56c5ff';
+        drawLine(ctx, path.points);
+      });
+      for (const node of preview.junctions) {
+        ctx.beginPath();
+        ctx.arc(...at(node.point), 3, 0, 2 * Math.PI);
+        ctx.fillStyle = '#ffa638';
+        ctx.fill();
+        ctx.strokeStyle = '#5b3815';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      if (selected) {
+        ctx.beginPath();
+        ctx.arc(...at(selected), 8, 0, 2 * Math.PI);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#d54d48';
+        ctx.stroke();
+      }
+      drawBoundaries(ctx,at);
+      return;
     }
     const after = $('after').checked;
     const junctionPoints = new Map();
@@ -443,7 +763,7 @@
     ctx.lineJoin = 'round';
     const orderedRoads = preview.roads.slice().sort((a, b) => (+a.layer || 0) - (+b.layer || 0));
     for (const road of orderedRoads) {
-      previewHitPaths.push({id: road.way_id, points: road.points.map(at)});
+      previewHitPaths.push({id: road.way_id, segment:road, points: road.points.map(at)});
       if (!road.edges.length) {
         ctx.strokeStyle = '#908376';
         ctx.lineWidth = 2;
@@ -452,15 +772,15 @@
       for (const edge of road.edges) {
         const baseline = after ? edge.gates ?? edge.points : edge.points;
         const line = baseline.map(at);
-        const edgeWidth = 10 * edge.lanes * scale;
+        const edgeWidth = (preview.lane_width ?? 10) * edge.lanes * scale;
         const outer = roadStripe(line, -edgeWidth);
-        ctx.fillStyle = road.layer === '0' ? '#40586a' : '#56677b';
+        ctx.fillStyle = cropFill(road) ?? (road.layer === '0' ? '#40586a' : '#56677b');
         ctx.beginPath();
         ctx.moveTo(...line[0]);
         [...line.slice(1), ...outer.slice().reverse()].forEach(point => ctx.lineTo(...point));
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#a8c1d0';
+        ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : '#a8c1d0';
         ctx.lineWidth = 1;
         drawLine(ctx, line);
         for (const [key, index] of [[edge.source, 0], [edge.target, line.length - 1]]) {
@@ -486,7 +806,7 @@
       const junction = junctions.get(edge.target);
       if (!junction) continue;
       const line = (after ? edge.gates ?? edge.points : edge.points).map(at);
-      const outer = roadStripe(line, -10 * edge.lanes * scale);
+      const outer = roadStripe(line, -(preview.lane_width ?? 10) * edge.lanes * scale);
       ctx.strokeStyle = '#d9e8ed';
       ctx.lineWidth = 1.5;
       drawLine(ctx, [line.at(-1), outer.at(-1)]);
@@ -497,6 +817,7 @@
         ctx.fill();
       }
     }
+    drawBoundaries(ctx,at);
     if (selected) {
       ctx.beginPath();
       ctx.arc(...at(selected), 8, 0, 2 * Math.PI);
@@ -518,27 +839,28 @@
         const t = length2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / length2)) : 0;
         const candidate = Math.hypot(x - ax - t * dx, y - ay - t * dy);
         if (candidate < distance) {
-          closest = road.id;
+          closest = road;
           distance = candidate;
         }
       }
     }
     if (closest === undefined) return;
-    if (screenshot) {
+    if (screenshot && !preview.automatic) {
       $('image-review').open = true;
-      $('review-road').value = closest;
+      $('review-road').value = closest.id;
       $('review-road').onchange();
     }
     $('category').value = 'roads';
     renderReport();
-    const index = preview.roads.findIndex(road => road.way_id === closest);
+    const index = preview.roads.indexOf(closest.segment);
     $('items').children[index]?.firstElementChild.click();
   };
   $('category').onchange = renderReport;
   $('after').onchange = paintResult;
+  $('overlay').onchange = paintResult;
   new ResizeObserver(paintResult).observe($('result-map'));
   new ResizeObserver(() => {
-    if (needsFit && map.clientWidth && map.clientHeight) fit(bounds);
+    if (!screenshot && needsFit && map.clientWidth && map.clientHeight) fit(bounds);
     else paintMap();
   }).observe(map);
   fit(duboce);

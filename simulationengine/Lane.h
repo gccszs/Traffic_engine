@@ -16,7 +16,7 @@ public:
 	void Set_Value(Cpoint, Cpoint);
 	//void Set_Curve_Value(std::vector<Cpoint>&,double); //by wayne
 	void Set_Curve_Value(Cpoint, Cpoint, Struct_BaseLine& sb, int lane_number);
-	void Set_Directed_Value(const Struct_BaseLine& baseline, int lane);
+	void Set_Directed_Value(const Struct_BaseLine& baseline, int lane, double width);
 private:
 	int Set_Lane_Cell(Cpoint, Cpoint);
 	//int Set_Curve_Lane_Cell(std::vector<Cpoint>&,double,int);  //by wayne

@@ -42,6 +42,10 @@ int main() {
  CVeh occupant;occupant.is_in_cross=true;occupant.cross_id=0;g_all_vehs.push_back({true,&occupant});
  simu_time=30;CHECK(p0->Get_Current_Color()=='R');CHECK(p1->Get_Current_Color()=='R');
  CHECK(controller.Get_External_Signal_State(30).stage=="all_red");CHECK(controller.Get_External_Signal_State(30).earliest_switch_time==-1);
+ // The reference point is outside, but the coach tail still occupies the conflict zone.
+ occupant.is_in_cross=false;occupant.cross_id=-1;occupant.tail_cross=0;
+ simu_time=31;CHECK(p1->Get_Current_Color()=='R');
+ CHECK(controller.Get_External_Signal_State(31).stage=="all_red");
  simu_time=32;CHECK(p1->Get_Current_Color()=='R');g_all_vehs.clear();CHECK(p1->Get_Current_Color()=='R');
  simu_time=33;CHECK(p1->Get_Current_Color()=='G');CHECK(controller.Get_External_Signal_State(33).earliest_switch_time==38);
  CHECK(!controller.Request_External_Phase(10,34,reason));CHECK(reason=="minimum_green_not_elapsed");

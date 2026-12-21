@@ -1,6 +1,7 @@
 """Real executable and MCP stdio integration; no external APIs or sockets."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -11,7 +12,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 from engine_client import EngineClient,EngineError
-EXE=ROOT/'build/x64/Release/SimulationEngine.exe'
+EXE=Path(os.environ.get('SIMENGPI_TEST_EXE',ROOT/'build/x64/Release/SimulationEngine.exe'))
 SCENARIO=ROOT/'tests/roadnet/generated'
 
 class Integration(unittest.TestCase):
@@ -19,8 +20,8 @@ class Integration(unittest.TestCase):
         with EngineClient(EXE,SCENARIO) as client:
             self.assertEqual(client.get_state()['step'],0)
             self.assertEqual(client.step(3)['step'],3)
-            self.assertEqual(client.set_following('I',3)['model'],'I')
-            self.assertEqual(client.get_state()['following_model'],'I')
+            self.assertEqual(client.set_following('D',3)['model'],'D')
+            self.assertEqual(client.get_state()['following_model'],'D')
             with self.assertRaises(EngineError):client.set_following('G',0)
             self.assertEqual(client.step(2)['step'],5)
             self.assertEqual(client.get_signals()['signals'],[])
@@ -50,8 +51,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(len(send('tools/list')['result']['tools']),6)
             def call(name,args):return send('tools/call',{'name':name,'arguments':args})
             self.assertEqual(call('engine_step',{'count':3})['result']['structuredContent']['step'],3)
-            self.assertEqual(call('engine_set_following',{'model':'I','expected_step':3})['result']['structuredContent']['model'],'I')
-            self.assertEqual(call('engine_get_state',{})['result']['structuredContent']['following_model'],'I')
+            self.assertEqual(call('engine_set_following',{'model':'D','expected_step':3})['result']['structuredContent']['model'],'D')
+            self.assertEqual(call('engine_get_state',{})['result']['structuredContent']['following_model'],'D')
             self.assertEqual(call('engine_set_demand',{'link_id':0,'vehicles_per_minute':0,'expected_step':3})['result']['structuredContent']['effective_step'],3)
             self.assertEqual(call('engine_step',{'count':True})['error']['code'],-32602)
             self.assertTrue(call('engine_set_following',{'model':'G','expected_step':0})['result']['isError'])

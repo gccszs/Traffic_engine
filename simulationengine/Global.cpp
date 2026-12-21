@@ -117,7 +117,7 @@ int Out_Veh_Number = 0;
 int Current_Demand = 0;
 double CA_P = DEFAULT_P;
 double CA_P2 = DEFAULT_P2;
-char Car_Following_Model_Type = 'G';   //'G'-Gipps; 'N'-Newell; 'I'-IDM
+char Car_Following_Model_Type = 'G';   //'G'-Gipps; 'N'-Newell; 'D'-IDM
 char Change_Lane_Model_Type = 'A';	// 'U'- 匀加速换道模型；'A'-加速度自适应换道模型	
 
 int Entering_Boundry;

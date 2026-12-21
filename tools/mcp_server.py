@@ -18,8 +18,8 @@ TOOLS=[
   'inputSchema':schema({'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':1000}})},
  {'name':'engine_step','description':'Advance 1..10000 complete steps from a paused boundary; wait for completion and return state.',
   'inputSchema':schema({'count':{'type':'integer','minimum':1,'maximum':10000}},['count'])},
- {'name':'engine_set_following','description':'At a paused boundary select G (Gipps), D (IDM) or I (legacy custom IDM); wait for applied receipt.',
-  'inputSchema':schema({'model':{'type':'string','enum':['G','I','D']},'expected_step':{'type':'integer','minimum':0}},['model'])},
+ {'name':'engine_set_following','description':'At a paused boundary select G (Gipps) or D (standard IDM) and wait for applied receipt.',
+  'inputSchema':schema({'model':{'type':'string','enum':['G','D']},'expected_step':{'type':'integer','minimum':0}},['model'])},
  {'name':'engine_set_demand','description':'Set the arrival rate at an editable boundary origin at a specified paused step.',
   'inputSchema':schema({'link_id':{'type':'integer','minimum':0},'vehicles_per_minute':{'type':'integer','minimum':0,'maximum':60},'expected_step':{'type':'integer','minimum':0}},['link_id','vehicles_per_minute','expected_step'])},
 ]

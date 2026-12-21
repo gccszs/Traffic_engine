@@ -1,6 +1,6 @@
 """Exercise HTTP handlers and the real engine. Pass --tcp to use loopback TCP."""
 
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from http.client import HTTPResponse
 from http.server import ThreadingHTTPServer
 from io import BytesIO, StringIO
@@ -68,14 +68,14 @@ class SandboxIntegration(unittest.TestCase):
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.opener = build_opener(ProxyHandler({}))
 
-    def request(self, path, body=None, *, host=None, origin=None):
+    def request(self, path, body=None, *, host=None, origin=None, content_type='application/json'):
         headers = {}
         if host:
             headers['Host'] = host
         if origin:
             headers['Origin'] = origin
         if body:
-            headers['Content-Type'] = 'application/json'
+            headers['Content-Type'] = content_type
         if USE_TCP:
             try:
                 with self.opener.open(Request(self.url + path, body, headers), timeout=10) as response:
@@ -121,7 +121,7 @@ class SandboxIntegration(unittest.TestCase):
         candidate = json.loads((ROOT / 'tests/roadnet/basic.json').read_text(encoding='utf-8'))
         draft = {'schema_version': '1', 'title': 'Following model check', 'experiment_kind': 'car_following',
                  'roadnet': candidate, 'duration_steps': 40, 'seeds': [5], 'metrics': ['mean_speed'],
-                 'variants': [{'id': 'idm', 'model': 'I', 'policy': 'fixed', 'demand_scale': 0.5}],
+                 'variants': [{'id': 'idm', 'model': 'D', 'policy': 'fixed', 'demand_scale': 0.5}],
                  'assumptions': []}
         payload = {'draft': draft, 'variant_id': 'idm', 'seed': 5, 'confirmed': False}
         self.assertEqual(self.request('/api/ai/prepare', json.dumps(payload).encode())[0], 400)
@@ -132,7 +132,7 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(prepared['mode'], 'paused')
         self.assertEqual(prepared['state']['step'], 0)
         self.assertEqual(prepared['state']['seed'], 5)
-        self.assertEqual(prepared['state']['following_model'], 'I')
+        self.assertEqual(prepared['state']['following_model'], 'D')
         self.assertEqual(prepared['experiment']['variant']['id'], 'idm')
         expected_demand = round(candidate['demands'][0]['vehicles_per_minute'] * 0.5)
         job_id = prepared['scenario'].removeprefix('job-')
@@ -183,6 +183,25 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertTrue(frame['geometry']['links'])
                 self.assertEqual(frame['state']['step'], 0)
                 self.assertEqual(self.command('step', count=2)['state']['step'], 2)
+
+    def test_uploaded_txt_roadnet(self):
+        road = ET.parse(ROOT / 'tests/scenarios/basic/road.xml').getroot()
+        road.find('Link/Object_Label').text = '主路'
+        for encoding in ('utf-8', 'utf-16', 'gb18030'):
+            with self.subTest(encoding=encoding):
+                txt = ET.tostring(road, encoding=encoding, xml_declaration=True)
+                status, body = self.request('/api/roadnet/inspect', json.dumps({'data_base64': b64encode(txt).decode()}).encode())
+                self.assertEqual(status, 200, body)
+                result = json.loads(body)
+                self.assertEqual(result['status'], 'preview')
+                self.assertEqual(result['map']['links'][0]['label'], '主路')
+        candidate = (ROOT / 'tests/roadnet/basic.json').read_bytes()
+        status, body = self.request('/api/roadnet/inspect', json.dumps({'data_base64': b64encode(candidate).decode()}).encode())
+        self.assertEqual(status, 200, body)
+        self.command('load_job', job_id=json.loads(body)['job']['job_id'], seed=723)
+        self.assertGreater(self.command('step', count=60)['state']['generated_vehicles'], 0)
+        status, _ = self.request('/api/roadnet/inspect', b'{"data_base64":"cGxhaW4gdGV4dA=="}')
+        self.assertEqual(status, 400)
 
     def test_drag_moves_real_vehicle_and_rejects_invalid_state(self):
         self.command('load', scenario='straight', seed=723)
@@ -509,7 +528,8 @@ class SandboxIntegration(unittest.TestCase):
         initial = json.loads(self.read("/api/state"))
         self.assertEqual(initial["state"]["step"], 0)
         self.assertEqual(len(initial["geometry"]["links"]), 1)
-        self.assertEqual(self.command("model", model="I")["state"]["following_model"], "I")
+        self.command("model", status=400, model="I")
+        self.assertEqual(self.command("model", model="D")["state"]["following_model"], "D")
         self.command("step", status=400, count=True)
         self.command("rate", rate=8)
         self.command("run")
@@ -542,6 +562,132 @@ class SandboxIntegration(unittest.TestCase):
         stopped = self.command("stop")
         self.assertEqual(stopped["mode"], "stopped")
         self.assertIsNone(stopped["state"])
+
+    def test_coach_trial_live_and_replay_observations(self):
+        self.command('load_coach_trial', stream='ramp', vehicle='truck', seed=723, status=400)
+        timelines = {}
+        for stream in ('ramp','main'):
+            for kind in ('car','coach'):
+                loaded = self.command('load_coach_trial', stream=stream, vehicle=kind, seed=723)
+                run = loaded['run_id']
+                self.assertEqual((loaded['scenario'], loaded['mode'], loaded['state']['step']), ('ramp','paused',0))
+                self.assertEqual((loaded['coach_trial']['stream'],loaded['coach_trial']['vehicle']), (stream,kind))
+                self.command('policy', status=400, policy='pressure')
+                final = self.command('step',count=80)
+                replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+                frames = json.loads(replay)['frames']
+                subject = final['state']['trial_vehicle_id']
+                cars = [v for row in frames for v in row['state']['vehicles'] if v['id']==subject]
+                self.assertTrue(cars)
+                self.assertTrue(all(v['vehicle_type']==kind and v['body_length_m']==(14 if kind=='coach' else 5) for v in cars))
+                self.assertEqual(max(sum(v['vehicle_type']=='coach' for v in row['state']['vehicles']) for row in frames),
+                                 1 if kind=='coach' else 0)
+                live = final['state']['coach_merge']
+                self.assertIsNotNone(live['tail_clear_step'])
+                before = frames[live['tail_clear_step']-1]['state']['coach_merge']
+                self.assertEqual(before['tail_state'],'tail_occupies')
+                clear = frames[live['tail_clear_step']]['state']['coach_merge']
+                self.assertEqual(clear['tail_state'],'cleared')
+                # Identify the same follower after the leader leaves its road.
+                # A successful rolling approach must not fabricate a refusal.
+                follower = [(row['state']['step'], v) for row in frames for v in row['state']['vehicles']
+                            if v['origin_link_id'] == loaded['coach_trial'][stream] and v['origin_ordinal'] == 2]
+                entered = next(step for step,v in follower if v['in_cross'])
+                self.assertGreaterEqual(entered, live['tail_clear_step'])
+                self.assertLess(entered, live['tail_clear_step'] + 5)
+                approach = [v for step,v in follower if step < entered]
+                self.assertLessEqual(max(v['braking_mps2'] or 0 for v in approach), 3)
+                self.assertEqual(approach[-1]['merge_wait_steps'], 0)
+                for a,b in zip(approach,approach[1:]):
+                    self.assertEqual(b['cell_id'] - a['cell_id'], b['speed_mps'])
+                    self.assertEqual(b['braking_mps2'], max(0, a['speed_mps'] - b['speed_mps']))
+                if kind=='coach' and stream=='main':
+                    self.assertGreater(min(v['speed_mps'] for v in approach[-10:]), 0)
+                self.assertTrue(any(v['net_gap_m'] is not None and v['braking_mps2'] is not None
+                                    for row in frames for v in row['state']['vehicles']))
+                timelines[stream,kind]=[(row['state']['step'], row['state']['generated_vehicles']) for row in frames]
+                path = f'/api/trace.csv?run={run}&kind=vehicle&to_step=80&id={subject}'
+                trace = self.read(path).decode('utf-8-sig')
+                self.assertIn('body_length_m',trace)
+                self.assertIn('braking_mps2',trace)
+            self.assertEqual(timelines[stream,'car'],timelines[stream,'coach'])
+        for count in [100,100]:
+            final=self.command('step',count=count)
+        self.assertEqual((final['mode'],final['state']['step']),('paused',240))
+        replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+        self.assertEqual([f['state']['step'] for f in json.loads(replay)['frames']], list(range(241)))
+        self.command('run',status=409)
+        normal=self.command('load',scenario='ramp',seed=723)
+        self.assertIsNone(normal['coach_trial'])
+
+    def test_cross_stream_coach_tail_reserves_shared_outlet(self):
+        from run_coach_merge import compile_roadnet, load, run_case
+        sandbox = self.server.sandbox
+        scenario = compile_roadnet(load(ROOT/'tests/roadnet/ramp.json'), sandbox.data_dir/'contention')
+        ids = json.loads((scenario/'manifest.json').read_text())['edge_ids']
+        for origin,ordinal in [('west_to_merge',2), ('ramp_to_merge',1)]:
+            # Simultaneous greens are a test-only contention probe.
+            run = run_case(sandbox.exe, scenario, ids, ids[origin], ordinal, True, 723, 100, probe=True)
+            self.assertTrue(run['opposite_blocks'])
+            for event in run['opposite_blocks']:
+                frame = run['frames'][event['to_step']-1]
+                # Link traversal order can clear the tail later in this tick.
+                self.assertTrue(any(run['frames'][i-1][run['subject']]['tail_in_merge']
+                                    for i in (event['from_step'],event['to_step'])))
+                other = frame[event['stream'],event['ordinal']]
+                self.assertFalse(other['in_cross'])
+                self.assertEqual(other['last_tail_leader'], run['subject_id'])
+                self.assertGreater(other['merge_wait_steps'], 0)
+                self.assertTrue(any(f.get(other['key'],{}).get('link_id') == ids['merge_to_east']
+                                    for f in run['frames'][max(run['tail_window']):]))
+
+    def test_preset_preview_and_pre_run_plan(self):
+        before = json.loads(self.read('/api/state'))
+        junction = json.loads(self.read('/api/scenario-preview?scenario=junction'))
+        legacy = json.loads(self.read('/api/scenario-preview?scenario=legacy-nine-intersection-mixed-lane-v1'))
+        ramp = json.loads(self.read('/api/scenario-preview?scenario=ramp'))
+        self.assertEqual(len(junction['geometry']['links']), 8)
+        self.assertEqual(len(legacy['geometry']['junctions']), 9)
+        self.assertTrue(ramp['geometry']['links'])
+        self.assertEqual(before, json.loads(self.read('/api/state')))
+        ids = junction['signals'][0]['configurable_phases']
+        order = list(reversed(ids))
+        plan = [[phase, 19] for phase in order]
+        self.command('load', status=400, scenario='junction', phase_plans=[[0,[[ids[0],2]]]])
+        loaded = self.command('load', scenario='junction', phase_plans=[[0,plan]])
+        self.assertEqual(loaded['state']['step'], 0)
+        self.assertEqual(loaded['startup_signals'][0]['fixed_order'], order)
+        newer = [[phase, 22] for phase in order]
+        staged = self.command('phase_plan', cross_id=0, run_id=loaded['run_id'], plan=newer)
+        self.assertEqual(staged['state']['step'], 0)
+        self.assertEqual(staged['startup_signals'][0]['fixed_plan'][str(order[0])], 22)
+        first = self.command('step', count=1)
+        self.assertEqual(first['signals'][0]['fixed_plan'][str(order[0])], 22)
+        self.assertEqual(first['signals'][0]['fixed_order'], order)
+
+    def test_state_polling_skips_unchanged_data_and_replay_budget_preserves_trace(self):
+        initial = json.loads(self.read('/api/state'))
+        session, rev, run = initial['session_id'], initial['revision'], initial['run_id']
+        url = f'/api/state?session={session}&after={rev}&geometry_run={run}'
+        code, payload = self.request(url)
+        self.assertEqual((code,payload), (204,b''))
+        finished = []
+        reader = threading.Thread(target=lambda: finished.append(self.request(url)), daemon=True)
+        with self.server.sandbox.changed:
+            reader.start()
+            reader.join(timeout=2)
+            self.assertEqual(finished, [(204,b'')], 'live readers must not wait on the engine lock')
+        with patch('sandbox_server.MAX_REPLAY_VEHICLE_SAMPLES', 5):
+            self.command('step', count=70)
+        updates = json.loads(self.read(url))
+        self.assertEqual(updates['state']['step'], 70)
+        self.assertNotIn('geometry', updates)
+        self.assertIn('geometry', json.loads(self.read(url.replace(session, 'other-session'))))
+        replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
+        frames = json.loads(replay)['frames']
+        self.assertLess(len(frames), 70)
+        trace = self.read(f'/api/trace.csv?kind=network&run={run}&to_step=70')
+        self.assertEqual(len(trace.splitlines()),72)
 
     def test_custom_fixed_plan_and_live_signal_intervention(self):
         initial = self.command("load", scenario="junction")
@@ -580,6 +726,186 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreaterEqual(first_resume - target_green, 17)
         self.assertGreater(after, first_resume)
         self.command("phase_intervene", status=409, run_id=run-1, cross_id=0, phase_id=target, hold_steps=17)
+
+    def test_recordings_survive_restart_seek_archive_and_roundtrip(self):
+        from replay_library import ReplayLibrary
+        self.command('load',scenario='ramp',seed=723)
+        self.command('step',count=100)
+        before=self.command('step',count=100)
+        auto=before['recording_id']
+        def change(action,key,name='归档'):
+            return self.request('/api/replays',json.dumps(dict(id=key,action=action,name=name)).encode())
+        self.assertEqual(change('delete',auto)[0],400)
+        status,body=change('archive',auto)
+        self.assertEqual(status,200)
+        copy=json.loads(body)['id']
+        self.command('step',count=40)
+        data=self.read('/api/replays/export?id='+copy)
+        self.assertEqual(len(data.splitlines()),202)
+        self.assertEqual(json.loads(data.splitlines()[-1])['state'],before['state'])
+        status,body=self.request('/api/replays/import',data,content_type='application/x-ndjson')
+        self.assertEqual(status,200)
+        uploaded=json.loads(body)['id']
+        self.assertEqual(self.request('/api/replays/import',data[:-200],content_type='application/x-ndjson')[0],400)
+        self.assertEqual(len(json.loads(self.read('/api/replays'))['records']),3)
+        self.assertEqual(change('rename',uploaded,'导入样本')[0],200)
+        page=json.loads(self.read('/api/replays/window?id='+uploaded+'&step=91'))
+        self.assertLess(len(page['frames']),130)
+        self.assertIn(91,[f['state']['step'] for f in page['frames']])
+        self.assertEqual(change('delete',copy)[0],200)
+        self.assertEqual(self.request('/api/replays/window?id='+copy)[0],400)
+        self.assertNotIn(b'src="/neighborhood.js"',self.read('/api/replay.html'))
+        self.command('stop')
+        root=self.server.sandbox.replay_root
+        reopened=ReplayLibrary(root)
+        try:
+            self.assertEqual(reopened.metadata(auto)['last_step'],240)
+            self.assertEqual(reopened.metadata(uploaded)['name'],'导入样本')
+            self.assertEqual(reopened.window(uploaded,200)['frames'][-1]['state'],before['state'])
+            self.assertEqual(reopened.window(auto,0)['frames'][0]['state']['seed'],723)
+        finally:
+            reopened.close()
+
+    def test_recording_failure_does_not_stop_live_engine(self):
+        with patch('replay_library.ReplayLibrary.reserve',side_effect=OSError('full')):
+            data=self.command('step',count=3)
+            self.assertTrue(data['recording_error'])
+            self.assertEqual(data['state']['step'],3)
+            self.assertIn(b'replay-data',self.read('/api/replay.html'))
+
+    def test_boundary_assignments_reach_native_od(self):
+        from osm_neighborhood import read_extract
+        fixture=ROOT/'tests/roadnet/duboce.osm.json'
+        raw=read_extract(fixture.read_bytes(),fixture.name)
+        with patch('sandbox_server.fetch_ways',side_effect=OSError()), patch('sandbox_server.fetch_boundary_extract',return_value=raw):
+            status,body=self.request('/api/roadnet/neighborhood/preview',
+                json.dumps({'selection':'-122.4238,37.7675,-122.421,37.7704'}).encode())
+        self.assertEqual(status,200,body[:200])
+        preview=json.loads(body)
+        entries=preview['boundaries']['entries']
+        self.assertTrue(any(not e['reachable'] for e in entries))
+        entry=max(entries,key=lambda e:len(e['reachable']))
+        self.assertGreater(len(entry['reachable']),1)
+        def compile_to(target):
+            payload={'preview_id':preview['preview_id'],
+                     'assignments':[{'entry':entry['id'],'exit':target,'rate':11}]}
+            return self.request('/api/roadnet/neighborhood/compile',json.dumps(payload).encode())
+        self.assertEqual(compile_to('unknown')[0],400)
+        target=entry['reachable'][-1]
+        status,body=compile_to(target)
+        self.assertEqual(status,200,body[:200])
+        job=json.loads(body)
+        self.assertEqual(job['provenance']['destinations'],{entry['id']:target})
+        frame=self.command('load_job',job_id=job['job_id'],seed=723)
+        self.assertEqual(frame['state']['editable_origins'],[{'link_id':entry['link_id'],'vehicles_per_minute':11}])
+        state=self.command('step',count=30)['state']
+        self.assertGreater(state['generated_vehicles'],0)
+        self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
+
+    def test_quick_neighborhood_verifies_and_starts_once(self):
+        from osm_neighborhood import read_extract
+        fixture = ROOT / 'tests/roadnet/duboce.osm.json'
+        raw = read_extract(fixture.read_bytes(), fixture.name)
+        active = self.command('load', scenario='ramp', seed=123)
+        with patch('sandbox_server.fetch_ways', return_value=raw):
+            preview = self.server.sandbox.preview_neighborhood({
+                'selection':'-122.4238,37.7675,-122.421,37.7704', 'center_only':False})
+        payload = {'preview_id':preview['preview_id'], 'seed':934}
+        with self.assertRaises(ValueError):
+            self.server.sandbox.compile_neighborhood(dict(payload, assignments=[]))
+        self.assertEqual(json.loads(self.read('/api/state'))['run_id'], active['run_id'])
+        job = self.server.sandbox.compile_neighborhood(payload)
+        guard = dict(job_id=job['job_id'], session_id=active['session_id'],
+                     expected_revision=active['revision'], seed=934)
+        for bad in ({'session_id':'expired'}, {'expected_revision':active['revision']-1}, {'seed':-1}, {'seed':935}):
+            self.command('run_neighborhood', status=400, **{**guard, **bad})
+        self.assertEqual(json.loads(self.read('/api/state'))['run_id'], active['run_id'])
+        started = self.command('run_neighborhood', **guard)
+        self.assertEqual((started['mode'], started['state']['step'], started['state']['seed']), ('running',0,934))
+        self.assertTrue(started['geometry']['boundary_routes'])
+        # Short segments now retain Duboce Ave / Stevenson St as well.
+        self.assertEqual(started['geometry']['district']['named'], 8)
+        self.assertIn('65314345', job['provenance']['junction_ids'])
+        self.assertFalse(started['geometry']['district']['center_only'])
+        self.assertEqual(started['geometry']['lane_width'], 3.5)
+        self.command('run_neighborhood', status=400, **{**guard, 'expected_revision':started['revision']})
+        paused = self.command('pause')
+        self.assertEqual(paused['run_id'],started['run_id'])
+        blocked = {link['id'] for link in started['geometry']['links'] if link['truncated']}
+        self.assertIn(24, blocked)
+        self.assertTrue(blocked.isdisjoint(row['link_id'] for row in paused['state']['editable_origins']))
+        self.command('demand', status=409, link_id=24, vehicles_per_minute=6, expected_step=paused['state']['step'])
+        self.command('flow_import', status=400, run_id=paused['run_id'], expected_step=paused['state']['step'],
+                     source='[{"link_id":24,"vehicles_per_minute":10}]')
+        self.assertGreater(self.command('step',count=60)['state']['generated_vehicles'], 0)
+
+    def test_lane_model_changes_trajectory_without_reset(self):
+        traces = []
+        for model in ('A','M'):
+            initial = self.command('load',scenario='corridor',seed=723)
+            run = initial['run_id']
+            self.command('lane_model',model='X',run_id=run,status=400)
+            selected = self.command('lane_model',model=model,run_id=run)
+            self.assertEqual(selected['state']['lane_change_model'],model)
+            self.assertEqual(initial['state']['vehicles'],selected['state']['vehicles'])
+            frame = self.command('step',count=60)
+            self.assertEqual(frame['metrics']['conservation_gap'],0)
+            history=json.loads(self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0])
+            trace=[]
+            for record in history['frames']:
+                cars=[v for v in record['state']['vehicles'] if not v['in_cross']]
+                cells={(v['link_id'],v['lane_id'],v['cell_id']) for v in cars}
+                self.assertEqual(len(cars),len(cells))
+                trace.append(sorted((v['id'],v['lane_id']) for v in cars))
+            traces.append(trace)
+            switched = self.command('model',model='D')
+            self.assertEqual(switched['state']['lane_change_model'],model)
+            self.assertEqual(switched['state']['step'],60)
+            self.assertEqual(switched['state']['vehicles'],frame['state']['vehicles'])
+        self.assertNotEqual(*traces)
+
+    def test_road_comparison_samples_survive_poll_gaps(self):
+        frame=self.command('load',scenario='ramp',seed=123)
+        frame=self.command('step',count=28)
+        url=f"/api/road-means?run={frame['run_id']}&links=4,5&end=28"
+        rows=json.loads(self.read(url))['rows']
+        self.assertEqual([row['step'] for row in rows],list(range(29)))
+        self.assertEqual(rows[0]['means'],{})
+        for link in (4,5):
+            speeds=[v['speed_mps'] for v in frame['state']['vehicles'] if not v['in_cross'] and v['link_id']==link]
+            self.assertAlmostEqual(rows[-1]['means'][str(link)],sum(speeds)/len(speeds))
+        self.command('load',scenario='ramp')
+        self.assertEqual(self.request(url)[0],400)
+
+    def test_connection_probe_is_ephemeral(self):
+        config = dict(endpoint='https://example.test/v1/chat/completions', model='mock', api_key='dummy-probe-key')
+        with patch('ai_lab._open_request',return_value=BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')):
+            status, body = self.request('/api/ai/test',json.dumps(config).encode())
+            self.assertEqual((status,json.loads(body)),(200,{'connected':True}))
+        with patch('ai_lab._open_request',side_effect=OSError('dummy-probe-key')):
+            _, body = self.request('/api/ai/test',json.dumps(config).encode())
+            self.assertEqual(json.loads(body),{'connected':False})
+        self.assertFalse(self.server.sandbox.ai_lab.status()['configured'])
+
+    def test_import_flow_boundaries_and_validation(self):
+        frame = self.command('load', scenario='straight', seed=42)
+        data = dict(run_id=frame['run_id'], expected_step=0,
+                    source='link_id,start_step,end_step,vehicles_per_minute\n0,1,3,0\n0,4,6,60')
+        for invalid in ['0,3,7,2','0,7,8,61','999,9,10,5','0,0,2,3']:
+            self.command('flow_import', status=400, **{**data,'source':data['source']+'\n'+invalid})
+        self.assertEqual(self.request('/api/flow/preview', json.dumps(data).encode())[0], 200)
+        self.assertEqual(self.request('/api/flow/apply', json.dumps(data).encode())[0], 200)
+        self.assertEqual(self.command('step',count=3)['state']['active_vehicles'], 0)
+        frame = self.command('step',count=1)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],60)
+        self.assertGreater(frame['state']['active_vehicles'],0)
+        frame = self.command('step',count=3)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],30)
+        self.command('flow_import',run_id=frame['run_id'],expected_step=7,
+                     source='[{"link_id":0,"vehicles_per_minute":10}]')
+        self.assertEqual(self.command('step',count=1)['state']['editable_origins'][0]['vehicles_per_minute'],10)
+        frame=self.command('flow_clear',run_id=frame['run_id'],expected_step=8)
+        self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],30)
 
     def test_map_jobs_runtime_demand_events_and_replay(self):
         endpoint = '/api/v1/map-jobs'

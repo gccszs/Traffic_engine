@@ -45,7 +45,7 @@ void SetVehicleFollowingModel(int modelID)
 		Car_Following_Model_Type = 'G';
 		break;
 	case 2:
-		Car_Following_Model_Type = 'I';
+		Car_Following_Model_Type = 'D';
 		break;
 	default:
 		Car_Following_Model_Type = 'G';

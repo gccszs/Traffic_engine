@@ -14,8 +14,9 @@ from sandbox_server import ROOT, Sandbox
 
 EXPERIMENTS = {
     'corridor': ('corridor', ({'policy': 'fixed'}, {'policy': 'pressure'})),
-    'following': ('straight', ({'model': 'G'}, {'model': 'I'}, {'model': 'D'})),
-    'following-constrained': ('corridor', ({'model': 'G'}, {'model': 'I'}, {'model': 'D'})),
+    'lane-change': ('corridor', ({'lane_model':'A'}, {'lane_model':'M'})),
+    'following': ('straight', ({'model': 'G'}, {'model': 'D'})),
+    'following-constrained': ('corridor', ({'model': 'G'}, {'model': 'D'})),
     'ramp': ('ramp', ({'policy': 'fixed'}, {'policy': 'pressure'})),
     'mixed': ('mixed', ({'policy': 'fixed'}, {'policy': 'pressure'})),
     'entrance-demand': ('straight', ({'demand': (0, 12)}, {'demand': (0, 36)})),
@@ -52,7 +53,7 @@ def validate_frame(frame, step, seed, model, previous):
         raise RuntimeError('A cumulative traffic counter decreased')
 
 
-def run_case(exe, data_dir, *, scenario, seed, steps, model='G', policy='fixed', demand=None):
+def run_case(exe, data_dir, *, scenario, seed, steps, model='G', lane_model='A', policy='fixed', demand=None):
     if type(steps) is not int or not 1 <= steps <= 10000:
         raise ValueError('steps must be an integer from 1 to 10000')
 
@@ -67,6 +68,10 @@ def run_case(exe, data_dir, *, scenario, seed, steps, model='G', policy='fixed',
         if (receipt['model'], receipt['effective_step']) != (model, 0):
             raise RuntimeError('Engine model receipt differs from experiment plan')
         receipts = [receipt]
+        frame = sandbox.command({'action':'lane_model','model':lane_model,'run_id':frame['run_id']})
+        if frame['state']['lane_change_model']!=lane_model:
+            raise RuntimeError('Engine lane change model differs from experiment plan')
+        receipts.append(frame['events'][-1]['receipt'])
 
         validate_frame(frame, 0, seed, model, frame['metrics'])
         trace = hashlib.sha256()
@@ -84,7 +89,7 @@ def run_case(exe, data_dir, *, scenario, seed, steps, model='G', policy='fixed',
                 validate_frame(frame, step, seed, model, previous)
             except RuntimeError as error:
                 raise RuntimeError(f'{scenario}: seed={seed}, model={model}, policy={policy}, step={step}: {error}') from error
-            # Native boundary origins are initialized by the first step.
+            # Change demand at step 1 to exercise an in-run edit.
             if step == 1 and demand is not None:
                 link_id, rate = demand
                 frame = sandbox.command({'action': 'demand', 'link_id': link_id,
@@ -108,7 +113,7 @@ def run_case(exe, data_dir, *, scenario, seed, steps, model='G', policy='fixed',
             last_event_id = delta['events'][-1]['id']
 
         return {'scenario': scenario, 'seed': seed, 'steps': steps, 'model': model,
-                'policy': policy, 'configuration_receipts': receipts, 'trajectory_sha256': trace.hexdigest(),
+                'lane_model':lane_model, 'policy': policy, 'configuration_receipts': receipts, 'trajectory_sha256': trace.hexdigest(),
                 'vehicle_steps': vehicle_steps, 'peak_active_vehicles': peak_active,
                 'peak_approach_queue': peak_queue, 'phase_requests': phase_requests, 'phase_holds': phase_holds,
                 'mean_speed_vehicle_step_weighted': speed_sum / vehicle_steps if vehicle_steps else None,

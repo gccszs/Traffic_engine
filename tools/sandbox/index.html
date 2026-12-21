@@ -10,40 +10,101 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="brand"><span class="product">SimEngPI</span><h1>交通仿真沙盘</h1></div>
-    <div class="status-strip" aria-label="运行状态">
-      <span>步 <strong id="status-step">—</strong></span>
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 36 36"><rect x="1" y="1" width="34" height="34" rx="9" fill="#113f50"/>
+        <path d="M2 25h7c11 0 6-15 18-15h7M11 2v6c0 12 14 6 14 20v6" stroke="#55dfd0" fill="none" stroke-width="3"/>
+        <path d="M2 10h6m20 15h6M11 28v6M25 2v5" stroke="#86befe" stroke-width="3"/></svg>
+      <h1><span class="product">SimEngPI</span>交通仿真沙盘</h1>
+    </div>
+    <div class="status-strip" aria-label="运行指标">
+      <span>仿真步 <strong id="status-step">—</strong></span>
       <span>在网 <strong id="status-active">—</strong></span>
-      <span title="拥堵判定尚未启用">异常路段 <strong>—</strong></span>
+      <span class="stop-count">静止 <strong id="status-stationary">—</strong></span>
+      <span class="mean-speed">均速 <strong id="status-speed">—</strong>
+        <label class="units-control"><span class="visually-hidden">速度单位</span><select id="speed-unit"><option value="kmh">km/h</option><option value="mph">mph</option><option value="mps">m/s</option></select></label>
+      </span>
+      <button id="status-incidents" aria-controls="road-overview">异常路段 <strong>—</strong></button>
+    </div>
+    <div class="transport-status">
       <span id="recording-status">未录制</span>
-      <label class="units-control">速度单位<select id="speed-unit"><option value="kmh">km/h</option><option value="mph">mph</option><option value="mps">m/s</option></select></label>
       <span id="status" role="status">正在连接引擎</span>
     </div>
   </header>
   <main>
     <section id="live-controls" class="toolbar panel" aria-label="仿真控制">
-      <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false">地图</button>
-      <label>场景<select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
-      <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
-      <button id="load">载入场景</button>
-      <div class="actions">
-        <button id="run" class="primary">运行</button><button id="pause">暂停</button>
-        <button id="step">单步</button><button id="stop">停止</button>
+      <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16m6-14v16"/></svg>地图</button>
+      <label class="scene-select"><span class="visually-hidden">场景</span><select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
+      <button id="load">载入</button>
+      <button type="button" id="setup-toggle" aria-expanded="false" aria-controls="run-settings"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>设置</button>
+      <div id="run-settings" class="panel" hidden>
+        <div class="event-head"><h2>仿真设置</h2><button id="setup-close" type="button">收起</button></div>
+        <div class="setup-grid">
+          <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
+          <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
+          <div class="model-picker">
+            <label>跟驰模型<select id="model" aria-describedby="model-help"><option value="G">Gipps</option><option value="D">IDM</option></select></label>
+            <div role="tooltip" id="model-help"><strong>纵向速度如何变化</strong>
+              <span data-code="G">Gipps · 根据前车速度、车距和制动能力限制下一步速度。</span>
+              <span data-code="D">IDM · 按期望速度、跟车时距和接近速度连续调整加速度。</span></div>
+          </div>
+          <div class="model-picker">
+            <label>换道模型<select id="lane-model" aria-describedby="lane-model-help"><option value="A">原有换道</option><option value="M">MOBIL</option></select></label>
+            <div role="tooltip" id="lane-model-help"><strong>何时改变车道</strong>
+              <span data-code="A">原有换道 · 按行驶路线寻找目标车道，有空位时按概率尝试。</span>
+              <span data-code="M">MOBIL · 权衡本车和两条车道后车的加速度变化，净距不足或后车制动过重时放弃。</span></div>
+          </div>
+        </div>
+        <div class="setup-shortcuts">
+          <button id="scenario-preview-open" type="button" aria-controls="scenario-preview" aria-expanded="false">路网预览</button>
+          <button id="coach-open" type="button" aria-controls="coach-config" aria-expanded="false">匝道车型对照</button>
+          <a class="button-link" href="#experiment-panel">实验方案</a>
+        </div>
       </div>
-      <label>播放速率<select id="rate"><option value="1">1 步/秒</option><option value="2">2 步/秒</option><option value="4">4 步/秒</option><option value="8">8 步/秒</option></select></label>
-      <label>跟驰模型<select id="model"><option value="G">Gipps</option><option value="D">IDM</option><option value="I">IDM（旧版变体）</option></select></label>
-      <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
-      <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false">详情与控制</button>
-      <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog">查看回放</a>
+      <div class="actions">
+        <button id="run" class="primary"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z"/></svg>运行</button>
+        <button id="pause" class="primary" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 5v14M17 5v14"/></svg>暂停</button>
+        <button id="step"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5l11 7-11 7zM19 5v14"/></svg>单步</button>
+        <button id="stop"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5z"/></svg>停止</button>
+      </div>
+      <label><span class="visually-hidden">播放速率</span><select id="rate"><option value="1">1 步/秒</option><option value="2">2 步/秒</option><option value="4">4 步/秒</option><option value="8">8 步/秒</option></select></label>
+      <button id="detail-drawer-toggle" type="button" aria-controls="detail-drawer" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM14 4v16"/></svg>详情</button>
+      <a class="button-link" id="open-replay" href="/api/replay.html" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2"/></svg>回放</a>
+      <button id="library-open" type="button"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18v4H3zM5 10v10h14V10M10 14h4"/></svg>回放库</button>
+    </section>
+    <section id="coach-config" class="panel detail coach-config" aria-labelledby="coach-config-title" hidden>
+      <h2 id="coach-config-title">高架匝道 · 单车替换对照</h2>
+      <p class="muted">主线 16 辆/分钟，匝道 8 辆/分钟，固定配时和 Gipps 跟驰。只替换所选入口的第一辆车，每轮 240 步。</p>
+      <form id="coach-form" class="toolbar">
+        <label>替换入口<select id="coach-stream"><option value="ramp">客车从匝道并入</option><option value="main">客车在主线行驶</option></select></label>
+        <label>目标车型<select id="coach-vehicle"><option value="coach">长途大客车 · 14 m</option><option value="car">轿车对照 · 5 m</option></select></label>
+        <label>对照种子<input id="coach-seed" type="number" min="0" max="4294967295" required value="723"></label>
+        <button class="primary" id="coach-load" type="submit">载入对照</button>
+      </form>
+      <p class="muted">载入后可运行或单步。切换车型会开始新一轮。已录制的场次可在「本地回放库」查看，单车 CSV 请在切换前导出。</p>
+    </section>
+    <section id="scenario-preview" class="panel scenario-preview" aria-labelledby="scenario-preview-title" hidden>
+      <div>
+        <h2 id="scenario-preview-title">路网预览</h2>
+        <p id="scenario-preview-status" role="status">选择场景后查看大致路形。预览不会载入场景或推进仿真。</p>
+        <button id="scenario-phase-config" type="button" disabled>开跑前配置相位</button>
+        <button id="scenario-preview-close" type="button">收起预览</button>
+      </div>
+      <svg id="scenario-preview-map" role="img" aria-label="预设场景的路网形状" viewBox="0 0 640 210"></svg>
     </section>
     <p id="feedback" role="alert" hidden></p>
     <div class="workspace">
       <aside id="map-drawer" class="panel work-drawer" aria-labelledby="map-drawer-title" hidden>
-        <div class="drawer-head"><h2 id="map-drawer-title">地图与导出</h2><button id="map-drawer-close" type="button">收起</button></div>
+        <div class="drawer-head">
+          <h2 id="map-drawer-title">地图</h2>
+          <button id="map-area-link" type="button" aria-controls="map-import-slot">框选</button>
+          <button id="map-export-link" type="button" aria-controls="drawer-export">导出</button>
+          <button id="map-drawer-close" type="button">收起</button>
+        </div>
         <div class="drawer-content">
-          <section class="drawer-export" aria-labelledby="drawer-export-title">
+          <div id="map-import-slot"></div>
+          <section id="drawer-export" class="drawer-export" aria-labelledby="drawer-export-title">
             <h3 id="drawer-export-title">导出本次仿真</h3>
-            <p class="muted">回放用来重看过程，CSV 用来对照或分析已记录的数据。</p>
+            <p class="muted">HTML 导出保留最近片段。完整回放请在顶部「本地回放库」导出 JSONL。对象轨迹与路网统计见跟踪面板。</p>
             <div class="drawer-actions">
               <a class="button-link" id="export" href="/api/replay.html" download="traffic-replay.html">导出回放</a>
               <a class="button-link" id="export-data" href="/api/observations.csv" download="traffic-observations.csv">下载总体指标 CSV</a>
@@ -66,38 +127,16 @@
             </details>
           </section>
           <a class="button-link" href="#experiment-panel">实验方案</a>
-          <div id="map-import-slot"></div>
         </div>
       </aside>
+      <div id="map-width" role="separator" aria-label="调整地图面板宽度" aria-controls="map-drawer" aria-orientation="vertical" tabindex="0"></div>
       <div class="workspace-monitor">
-      <details id="metrics-panel" class="panel dashboard">
-        <summary>完整指标与趋势</summary>
-        <h2 id="dashboard-title" class="visually-hidden">仿真指标</h2>
-      <h2 id="dashboard-title">仿真指标</h2>
-        <dl class="metrics">
-          <div><dt>仿真步</dt><dd id="tick">—</dd></div>
-          <div><dt>在网车辆</dt><dd id="active">—</dd></div>
-          <div><dt>静止车辆</dt><dd id="stationary">—</dd></div>
-          <div><dt id="speed-label">平均速度</dt><dd id="speed">—</dd></div>
-          <div><dt>路段末端静止车辆</dt><dd id="queue">—</dd></div>
-          <div><dt>累计生成车辆</dt><dd id="generated">—</dd></div>
-          <div><dt>累计离网车辆</dt><dd id="exited">—</dd></div>
-          <div><dt>近期离网流率（辆/分）</dt><dd id="flow">—</dd></div>
-          <div><dt>累计停车延误（辆·步）</dt><dd id="delay">—</dd></div>
-          <div><dt>车辆守恒差</dt><dd id="conservation">—</dd></div>
-        </dl>
-        <section class="trend-panel" aria-labelledby="trend-title">
-          <div class="panel-head"><h2 id="trend-title">运行观测</h2><div class="legend"><i></i>在网 <i></i>静止</div></div>
-          <div class="queue-observation">
-            <span>排队最多的路段</span><strong id="queue-hotspot">未载入场景</strong>
-            <button type="button" id="queue-locate" hidden>在地图中查看</button>
-          </div>
-          <div class="trend"><canvas id="trend" role="img" aria-label="最近观测帧的在网和静止车辆数量"></canvas><p id="trend-empty">载入场景后显示观测数据</p></div>
-          <p id="trend-range"></p>
-        </section>
-      </details>
       <section class="panel map-panel" aria-labelledby="map-title">
-        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+        <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2>
+          <div class="crop-key"><button type="button" id="map-completed" class="is-complete" hidden></button><button type="button" id="map-truncated" class="is-cut" hidden></button></div><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+          <button type="button" id="full-map" aria-pressed="false" title="全屏显示沙盘，Esc 返回">全屏沙盘</button>
+          <button type="button" id="full-watch">跟踪</button>
+          <span id="full-progress"></span>
           <div class="map-grid-tools">
             <button id="map-grid-toggle" type="button" aria-pressed="false">坐标网格</button>
             <label><span class="visually-hidden">网格间距</span><select id="map-grid-spacing" disabled>
@@ -107,9 +146,13 @@
           </div>
         </div></div>
         <p id="berlin-map-note" class="berlin-map-note" hidden><span id="berlin-map-summary"></span> <a id="berlin-edit-link" href="#berlin-import">查看或修改试跑规则</a></p>
-        <p id="fleet-note" class="fleet-note" hidden>混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格</p>
-        <details id="junction-repair-note" class="junction-repair-note" hidden>
-          <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
+        <p id="district-live" class="fleet-note" hidden></p>
+        <details class="map-notes" id="map-notes">
+          <summary id="map-notes-title">车型与路网说明</summary>
+          <p id="fleet-note" class="fleet-note" hidden>混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格</p>
+          <details id="junction-repair-note" class="junction-repair-note" hidden>
+            <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
+          </details>
         </details>
         <div class="map"><canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
           <div class="map-corner-notes">
@@ -127,22 +170,93 @@
           <button id="replay-play" class="primary" type="button">播放</button>
           <label class="timeline">回放时间轴<input id="timeline" type="range" min="0" value="0"></label>
         </section>
-        <section class="panel detail event-panel" aria-labelledby="event-title">
-          <div class="event-head"><h2 id="event-title">控制记录</h2><div class="watch-actions">
-            <button id="events-toggle" type="button" aria-expanded="false" aria-controls="events">展开记录</button>
-            <button id="watch-open" type="button" aria-controls="watch-panel" aria-expanded="false">跟踪 0</button>
-          </div></div>
-          <p id="event-empty">运行、暂停或调整参数后，操作会记录在这里。</p>
-          <ol id="events" aria-label="最近控制操作"></ol>
+        <section class="panel console" aria-label="监测与记录">
+          <div class="event-head console-head">
+            <div class="console-views" role="group" aria-label="显示内容">
+              <button id="event-title" data-pane="control-history" aria-pressed="true">关键记录</button>
+              <button id="roads-tab" data-pane="road-overview" aria-pressed="false">路段监测</button>
+              <button data-pane="metrics-panel" aria-pressed="false">指标与趋势</button>
+              <button data-pane="coach-observations" aria-pressed="false" hidden>合流观测</button>
+            </div>
+            <div class="watch-actions">
+              <button id="peak-jump" hidden></button>
+              <button id="events-toggle" type="button" aria-expanded="false" aria-controls="events">展开记录</button>
+              <button id="watch-open" type="button" aria-controls="watch-panel" aria-expanded="false">跟踪 0</button>
+            </div>
+          </div>
+          <div id="control-history" class="detail event-panel" aria-labelledby="event-title">
+            <p id="event-empty">运行、暂停或调整参数后，操作会记录在这里。</p>
+            <ol id="events" aria-label="最近控制操作"></ol>
+          </div>
+          <div id="road-overview" hidden>
+            <p id="road-coverage"></p>
+            <div id="road-list"></div>
+          </div>
+          <section hidden id="metrics-panel" class="panel dashboard">
+            <h2 id="dashboard-title" class="visually-hidden">仿真指标</h2>
+            <dl class="metrics">
+              <div><dt>仿真步</dt><dd id="tick">—</dd></div>
+              <div><dt>在网车辆</dt><dd id="active">—</dd></div>
+              <div><dt>静止车辆</dt><dd id="stationary">—</dd></div>
+              <div><dt id="speed-label">平均速度</dt><dd id="speed">—</dd></div>
+              <div><dt>路段末端静止车辆</dt><dd id="queue">—</dd></div>
+              <div><dt>累计生成车辆</dt><dd id="generated">—</dd></div>
+              <div><dt>累计离网车辆</dt><dd id="exited">—</dd></div>
+              <div><dt>近期离网流率（辆/分）</dt><dd id="flow">—</dd></div>
+              <div><dt>累计停车延误（辆·步）</dt><dd id="delay">—</dd></div>
+              <div><dt>车辆守恒差</dt><dd id="conservation">—</dd></div>
+            </dl>
+            <section class="trend-panel" aria-labelledby="trend-title">
+              <div class="panel-head"><h2 id="trend-title">运行观测</h2><div class="legend"><i></i>在网 <i></i>静止</div></div>
+              <div class="queue-observation">
+                <span>排队最多的路段</span><strong id="queue-hotspot">未载入场景</strong>
+                <button type="button" id="queue-locate" hidden>在地图中查看</button>
+              </div>
+              <div class="trend"><canvas id="trend" role="img" aria-label="最近观测帧的在网和静止车辆数量"></canvas><p id="trend-empty">载入场景后显示观测数据</p></div>
+              <p id="trend-range"></p>
+            </section>
+          </section>
+          <section id="coach-observations" class="panel detail coach-observations" aria-labelledby="coach-observe-title" hidden>
+            <div class="event-head"><div><h2 id="coach-observe-title">合流观测</h2>
+              <p id="coach-observe-label" class="muted"></p></div>
+              <a id="coach-replay-download" class="button-link" href="/api/replay.html" download="coach-merge-replay.html">导出本轮回放</a>
+            </div>
+            <div class="coach-readouts">
+              <p><span>目标车尾</span><strong id="coach-tail-state"></strong></p>
+              <p><span>本步等待</span><strong id="coach-wait-count"></strong></p>
+              <p><span>本步净车距</span><strong id="coach-gap-now"></strong></p>
+              <p><span>观察车速度</span><strong id="coach-speed-now"></strong></p>
+              <p><span>本步制动</span><strong id="coach-brake-now"></strong></p>
+            </div>
+            <div class="coach-observe-actions">
+              <label>观察车辆<select id="coach-observe-car"></select></label>
+              <button id="coach-jump-approach" type="button" hidden>查看后车减速</button>
+              <button id="coach-jump-tail" type="button" hidden>跳到车尾清空</button>
+              <button id="coach-jump-wait" type="button" hidden>跳到首个等待</button>
+              <a id="coach-vehicle-export" class="button-link" hidden>导出车辆 CSV</a>
+            </div>
+            <div class="coach-plots">
+              <svg id="coach-gap-chart" role="img" aria-label="观察车辆的净车距趋势" viewBox="0 0 360 112"></svg>
+              <svg id="coach-brake-chart" role="img" aria-label="观察车辆的制动趋势" viewBox="0 0 360 112"></svg>
+            </div>
+            <p id="coach-wait-label" class="muted"></p>
+            <ul id="coach-waiting" aria-label="本步受阻车辆"></ul>
+            <p class="muted">只统计合流空间等待，不含红灯。净距量到同车道前车的车尾；制动只在连续同路段采样时计算。图表缺样处不连线。</p>
+          </section>
         </section>
-        <section id="watch-panel" class="panel watch-panel" aria-labelledby="watch-title" hidden>
-          <div class="event-head">
+        <section id="watch-panel" class="panel watch-panel floating-tool" aria-labelledby="watch-title" hidden>
+          <div class="event-head float-handle" data-float-handle>
             <h2 id="watch-title">对象跟踪 <small id="watch-count"></small></h2>
+            <div class="watch-actions">
+              <button id="watch-wide" type="button" aria-pressed="false">展开大视图</button>
+              <button id="watch-close" type="button">收起</button>
+            </div>
+          </div>
+          <div class="watch-tabbar">
             <div class="watch-actions">
               <button id="watch-alerts" type="button" aria-pressed="true">异常</button>
               <button id="watch-all" type="button" aria-pressed="false">全部</button>
               <button id="watch-compare" type="button" aria-pressed="false">道路对比</button>
-              <button id="watch-close" type="button">收起</button>
             </div>
           </div>
           <div class="watch-body">
@@ -151,6 +265,7 @@
             <ul id="watch-list" aria-label="关注对象"></ul>
             <figure id="watch-comparison" hidden>
               <figcaption>路段平均速度 · 同一仿真时间轴</figcaption>
+              <div id="watch-legend"></div>
               <svg id="watch-chart" role="img" aria-label="道路速度对比"></svg>
               <p id="watch-chart-summary"></p>
             </figure>
@@ -190,61 +305,88 @@
           </details>
         </section>
         <section id="demand-panel" class="panel detail"><h2>入口需求</h2>
-          <p id="demand-hint">场景推进一仿真步后可查看入口。</p>
+          <p id="demand-hint">载入场景后可查看入口。</p>
+          <details id="flow-panel">
+            <summary>导入入口流量表</summary>
+            <p>暂停后上传 CSV 或 JSON 数组，每行一个入口时段。按仿真步计，含首尾步。起始留空从下一步开始，结束留空持续至撤销。其余时段恢复原流量。</p>
+            <a id="flow-template" download="entry-flow.csv">下载当前路网模板</a>
+            <label>流量文件 · UTF-8<input id="flow-file" type="file" accept=".json,.csv"></label>
+            <output id="flow-preview" aria-live="polite"></output>
+            <button type="button" id="flow-apply" disabled>应用流量表</button>
+          </details>
+          <p id="flow-status" hidden></p><button type="button" id="flow-clear" hidden>撤销并恢复原流量</button>
           <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
             <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
         </section>
-        <section class="panel detail"><h2>信号控制</h2><div id="signals"></div></section>
+        <section class="panel detail"><h2>信号控制</h2>
+          <p id="signal-summary" class="muted"></p>
+          <button id="signal-open" type="button" aria-haspopup="dialog">打开相位工作台</button>
+        </section>
         </div>
       </aside>
     </div>
-    <section id="experiment-panel" class="panel experiment" aria-labelledby="experiment-title">
-      <div class="panel-head"><h2 id="experiment-title">实验方案 Agent</h2><span id="agent-status" role="status"></span></div>
-      <div class="experiment-body">
-        <details class="agent-config">
-          <summary>模型 API 设置</summary>
-          <form id="agent-config">
-            <label>API 地址<input id="agent-endpoint" type="url" placeholder="https://example.com/v1/chat/completions" required></label>
-            <label>模型名称<input id="agent-model" required></label>
-            <label>API Key<input id="agent-key" type="password" autocomplete="off" required></label>
-            <button>保存到当前会话</button>
+    <dialog id="experiment-dialog" aria-labelledby="experiment-title">
+      <form method="dialog"><button>返回沙盘</button></form>
+      <section id="experiment-panel" class="panel experiment" aria-labelledby="experiment-title">
+        <div class="panel-head"><h2 id="experiment-title">实验方案 Agent</h2><span id="agent-status" role="status"></span></div>
+        <div class="experiment-body">
+          <details class="agent-config">
+            <summary>模型 API 设置</summary>
+            <form id="agent-config">
+              <div class="api-intro"><strong>模型连接</strong><small>兼容 Chat Completions · 仅当前服务会话</small></div>
+              <label>服务选择<select id="agent-provider"><option value="">自定义兼容服务</option><option value="http://127.0.0.1:1234/v1/chat/completions">本地服务 · 1234</option><option value="https://api.openai.com/v1/chat/completions">OpenAI</option></select></label>
+              <label>模型名称<input id="agent-model" placeholder="服务提供的模型 ID" spellcheck="false" required></label>
+              <label class="api-wide">API 地址<input id="agent-endpoint" type="url" placeholder="https://example.com/v1/chat/completions" spellcheck="false" required></label>
+              <label class="api-wide" for="agent-key">API Key</label>
+              <div class="api-wide api-key-row"><input id="agent-key" type="password" placeholder="输入密钥" spellcheck="false" autocomplete="off" required>
+                <button type="button" id="agent-reveal" aria-pressed="false">显示</button></div>
+              <details class="api-wide"><summary>高级设置与连接说明</summary>
+                <label>浏览器等待上限（秒）<input type="number" id="agent-timeout" min="5" max="120" value="30" required></label>
+                <small>测试会向上方地址发送一条简短请求，可能计费。请核对地址。仅本机允许 HTTP，保存后输入框会清空。</small>
+              </details>
+              <div class="api-wide actions"><button type="button" id="agent-test">测试连接</button><button class="primary">保存到当前会话</button></div>
+              <output id="agent-result" class="api-wide" role="status"></output>
+            </form>
+          </details>
+          <form id="agent-request">
+            <label>讨论实验目标和修改意见<textarea id="agent-prompt" rows="3" placeholder="例如，设计双路口信号控制对比实验，比较固定配时和排队感应方案" required></textarea></label>
+            <button class="primary">生成或修订方案</button>
           </form>
-        </details>
-        <form id="agent-request">
-          <label>讨论实验目标和修改意见<textarea id="agent-prompt" rows="3" placeholder="例如，设计双路口信号控制对比实验，比较固定配时和排队感应方案" required></textarea></label>
-          <button class="primary">生成或修订方案</button>
-        </form>
-        <form id="agent-review">
-          <label>实验方案 JSON<textarea id="agent-draft" rows="12" spellcheck="false" placeholder="生成方案后，在此修改地图、种子、模型、控制策略和观测指标"></textarea></label>
-          <div class="actions"><button>校验方案</button><button id="agent-download" type="button" disabled>下载方案 JSON</button></div>
-        </form>
-        <form id="agent-preview" hidden>
-          <p id="agent-summary"></p>
-          <div class="preview-options">
-            <label>实验对照组<select id="agent-variant" required></select></label>
-            <label>随机种子<select id="agent-seed" required></select></label>
-          </div>
-          <label class="preview-confirm"><input id="agent-confirm" type="checkbox" required>确认用此方案载入当前沙盘，替换当前场景</label>
-          <button class="primary">载入实验</button>
-        </form>
-        <p id="agent-feedback" role="status"></p>
-        <ul id="agent-errors" hidden></ul>
-      </div>
-    </section>
+          <form id="agent-review">
+            <label>实验方案 JSON<textarea id="agent-draft" rows="12" spellcheck="false" placeholder="生成方案后，在此修改地图、种子、模型、控制策略和观测指标"></textarea></label>
+            <div class="actions"><button>校验方案</button><button id="agent-download" type="button" disabled>下载方案 JSON</button></div>
+          </form>
+          <form id="agent-preview" hidden>
+            <p id="agent-summary"></p>
+            <div class="preview-options">
+              <label>实验对照组<select id="agent-variant" required></select></label>
+              <label>随机种子<select id="agent-seed" required></select></label>
+            </div>
+            <label class="preview-confirm"><input id="agent-confirm" type="checkbox" required>确认用此方案载入当前沙盘，替换当前场景</label>
+            <button class="primary">载入实验</button>
+          </form>
+          <p id="agent-feedback" role="status"></p>
+          <ul id="agent-errors" hidden></ul>
+        </div>
+      </section>
+    </dialog>
     <section id="import-panel" class="panel experiment" aria-labelledby="import-title">
       <div class="panel-head"><h2 id="import-title">导入路网</h2></div>
       <div class="experiment-body">
 
         <section class="district-import" aria-labelledby="district-title">
           <div class="district-heading">
-            <h3 id="district-title">街区导入</h3>
-            <button id="district-duboce" type="button">旧金山 Duboce / Valencia</button>
+            <h3 id="district-title">框选街区</h3>
+            <button id="district-duboce" type="button">旧金山 · 离线样例</button>
           </div>
+          <details class="district-files">
+          <summary>本地地图与截图</summary>
           <div class="district-sources">
-            <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf"></label>
+            <label>本地 OSM 数据 <input id="district-file" type="file" accept=".osm,.xml,.json,.pbf,.txt"></label>
             <label>对应的 OSC 更新（可选）<input id="district-change" type="file" accept=".osc"></label>
             <label>道路截图 <input id="district-image" type="file" accept="image/png,image/jpeg,image/webp"></label>
           </div>
+          </details>
           <div id="district-map" class="district-map" tabindex="0" aria-label="地图框选，方向键平移，加减键缩放">
             <div id="district-tiles" aria-hidden="true"></div>
             <canvas id="district-overview" aria-hidden="true"></canvas>
@@ -254,22 +396,52 @@
             <div class="district-zoom"><button id="district-plus" type="button" aria-label="放大">+</button><button id="district-minus" type="button" aria-label="缩小">−</button></div>
             <a class="district-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
           </div>
-          <p class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
+          <p id="district-map-help" class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
           <form id="district-form" class="osm-form">
-            <label>选区坐标<input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标"></label>
-            <button id="district-preview" class="primary">预览整个选区</button>
+            <details id="district-coordinate" class="district-position"><summary>精确输入选区坐标</summary>
+              <input id="district-bounds" maxlength="160" required aria-label="西、南、东、北坐标" placeholder="西经度,南纬度,东经度,北纬度">
+            </details>
+            <div class="district-actions">
+              <button id="district-quick" type="button" class="primary">框选并试跑</button>
+              <button id="district-preview" type="submit">先预览与审核</button>
+            </div>
+            <label id="district-image-mode" class="preview-confirm" hidden><input id="district-auto-connect" type="checkbox" checked>自动连接平面路口</label>
+            <label id="district-border-mode">选框边界
+              <select id="district-border" aria-describedby="district-border-help">
+                <option value="complete">沿原路补全（推荐）</option>
+                <option value="drop">丢弃截断段 · 保留中心路网</option>
+                <option value="keep">保留截断段 · 禁止发车</option>
+              </select>
+              <span id="district-border-help">沿 OSM 道路寻找 150 m 内的共享节点或原始端点。补不全的路段标紫，禁止发车。</span>
+            </label>
+            <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许未标注左转（试跑默认禁用）</label>
+            <p class="muted" id="district-hint">每个可用入口默认 6 辆/分。种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
           <p id="district-feedback" role="status"></p>
           <div id="district-result" hidden>
             <div class="district-tools">
+              <label class="preview-confirm"><input id="district-overlay" type="checkbox" checked>对照原图与中心线</label>
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
-              <label class="preview-confirm"><input id="district-left" type="checkbox">允许未标左转参与试跑</label>
-              <button id="district-run" class="primary" type="button">载入沙盘</button>
             </div>
-            <p class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
+            <p id="district-left-help" class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
+            <p id="district-legend" class="muted">蓝线为保留的道路中心线，橙点为连接节点。取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>
+            <div class="crop-key">
+              <span id="district-completed" class="is-complete" hidden></span>
+              <span id="district-truncated" class="is-cut" hidden></span>
+            </div>
+            <section class="boundary-routes">
+              <h3 id="district-boundary-title">出入口与流量</h3>
+              <p id="district-route-help"></p>
+              <div id="district-routes"></div>
+              <output id="district-route-status" role="status"></output>
+              <div class="district-tools district-route-actions">
+                <button id="district-start" class="primary" type="button">按当前配置试跑</button>
+                <button id="district-run" type="button">仅载入，暂不运行</button>
+              </div>
+            </section>
             <details id="district-image-review" hidden>
               <summary>核对截图道路层级和端点</summary>
               <p class="muted">在预览中点选道路核对位置。只有明确确认的出口与入口才会连接。</p>
@@ -339,7 +511,7 @@
 </div></details>
 <details class="osm-file"><summary>从本地文件导入</summary>
 <form id="import-form">
-          <label>路网文件（JSON、XML 或包含 XML 的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>
+          <label>路网文件（JSON、XML 或包含相同内容的 TXT）<input id="import-file" type="file" accept=".json,.xml,.txt" required></label>
           <button>检查文件</button>
         </form>
         <p id="import-feedback" role="status"></p>
@@ -347,14 +519,39 @@
       </div>
     </section>
   </main>
+  <dialog id="signal-workbench" class="floating-tool" aria-labelledby="signal-workbench-title">
+    <header class="signal-workbench-bar float-handle" data-float-handle>
+      <div><h2 id="signal-workbench-title">相位工作台</h2><p>实时路口状态、固定配时和临时放行</p></div>
+      <div class="watch-actions">
+        <button id="signal-wide" type="button" aria-pressed="false">展开大视图</button>
+        <button id="signal-close" type="button" aria-label="关闭相位工作台">关闭</button>
+      </div>
+    </header>
+    <div id="signals"></div>
+  </dialog>
   <a id="replay-return-direct" class="button-link" href="/#live-controls" hidden>返回实时仿真</a>
+  <dialog id="local-library" aria-labelledby="library-title">
+    <header class="panel-head"><h2 id="library-title">本地回放库</h2><button id="library-close">关闭</button></header>
+    <div class="library-content">
+      <p id="library-directory" class="muted"></p>
+      <p>首次推进后自动保存全程。归档会保留当前进度的独立副本。记录持续占用本机磁盘，可手动删除。</p>
+      <div class="actions">
+        <button id="library-save" class="primary">归档本轮</button>
+        <button id="library-refresh">刷新</button>
+        <button id="library-import">导入 JSONL</button>
+        <input type="file" hidden id="library-file" accept=".jsonl,.ndjson">
+      </div>
+      <output id="library-status" role="status"></output>
+      <div id="library-list"></div>
+    </div>
+  </dialog>
   <dialog id="replay-viewer" aria-labelledby="replay-viewer-title">
     <header class="replay-viewer-bar">
       <button id="replay-exit" type="button" autofocus>← 返回实时仿真</button>
       <h2 id="replay-viewer-title">录制回放</h2>
       <span>回放不会改变实时仿真</span>
     </header>
-    <iframe id="replay-document" title="仿真录制回放"></iframe>
+    <iframe allowfullscreen id="replay-document" title="仿真录制回放"></iframe>
   </dialog>
 </body>
 </html>

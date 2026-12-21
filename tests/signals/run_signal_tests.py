@@ -25,7 +25,12 @@ int simu_time=0;
 char Current_Control_Type='P';
 struct CMyObject {int Object_ID=0;char Object_Type='C';struct XY{double x,y;} Object_Coodinate;};
 struct CLink:CMyObject {CMyObject* Start_Object=nullptr;CMyObject* End_Object=nullptr;};
-struct CVeh {bool is_in_cross=false;int cross_id=-1;};
+struct CVeh {
+ bool is_in_cross=false;
+ int cross_id=-1;
+ int tail_cross=-1;
+ bool MergeTailInCross(int id) const {return tail_cross>=0 && tail_cross==id;}
+};
 struct VEHINFO {bool is_in_network=false;CVeh* p_veh=nullptr;};
 std::vector<VEHINFO> g_all_vehs;
 int G_Link_Number=0;

@@ -2,6 +2,7 @@
 #include "Origin.h"
 #include "Global.h"
 #include "Veh.h"
+#include "CoachTrial.h"
 #include <math.h>
 
 
@@ -69,7 +70,10 @@ void COrigin::Produce_Veh()
 {
 	extern int simu_time;
 
-	if (Online_Flag) {
+	if (coach_trial.enabled && (Located_Link_ID == coach_trial.main || Located_Link_ID == coach_trial.ramp)) {
+        // Offered demand is independent of traffic state; blocked departures retry.
+        if (trial_departures >= static_cast<long long>(simu_time)*Demand/60) return;
+    } else if (Online_Flag) {
 		std::ifstream infile;
 		infile.open(Online_Input_Path);
 		int i = 0;
@@ -100,7 +104,19 @@ void COrigin::Produce_Veh()
 		}
 	}
 
-	int Load_Lane_ID = Get_Load_Lane_ID();
+	const bool trial = coach_trial.enabled && (Located_Link_ID == coach_trial.main || Located_Link_ID == coach_trial.ramp);
+    int Load_Lane_ID = trial ? -1 : Get_Load_Lane_ID();
+    if (trial) {
+        Load_Lane_ID = -1;
+        for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+            auto* lane = Cross_Lane_Array[coach_trial.cross][i];
+            if (lane && lane->Start_Link_ID==Located_Link_ID && lane->End_Link_ID==coach_trial.outlet &&
+                lane->End_Lane_ID==coach_trial.outlane) {
+                Load_Lane_ID=lane->Start_Lane_ID;
+                break;
+            }
+        }
+    }
 	if (Load_Lane_ID == -1)
 		return;
 
@@ -129,7 +145,17 @@ void COrigin::Produce_Veh()
 			if (Load_Lane_ID < 0) return;
 		}
 		int End_Link_ID = spi->End_Link_ID;
-		int Veh_Type = Get_Veh_Type();
+		const auto ordinal = trial_departures + 1;
+        int Veh_Type = trial && coach_trial.as_coach && Located_Link_ID == coach_trial.target &&
+            ordinal == coach_trial.ordinal ? 3 : Get_Veh_Type();
+        if (trial) {
+            const auto* lane = Lane_Array[Located_Link_ID][Load_Lane_ID];
+            const int scan = (std::min)(lane->Cell_Number, Located_Cell_ID+24);
+            for (int i=Located_Cell_ID; i<scan; ++i) {
+                const auto* other = lane->Lane_Cell[i]->GetVehFromCell();
+                if (other && (i-Located_Cell_ID)*Meter_Per_Cell < other->BodyLengthM()+2.5) return;
+            }
+        }
 		
 		CVeh* p = new CVeh(Total_Veh_Number, Veh_Type, Located_Cell_ID, Located_Link_ID, End_Link_ID, spi);
 		//add 2022 Get_Veh_Link_Time();
@@ -148,6 +174,12 @@ void COrigin::Produce_Veh()
 
 		std::unique_lock<std::mutex> lck(in_vehicle_number);
 		Total_Veh_Number++;
+        if (trial) {
+            ++trial_departures;
+            p->trial_origin_ordinal = ordinal;
+            if (Located_Link_ID == coach_trial.target && ordinal == coach_trial.ordinal)
+                coach_trial.subject = p->Veh_ID;
+        }
 		lck.release()->unlock();
 	}
 }

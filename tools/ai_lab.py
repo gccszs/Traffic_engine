@@ -45,7 +45,7 @@ exit other than its own boundary. For the ramp-only profile use the east exit fo
 and give the reverse entrance zero flow. Use integral coordinates and an integer speed from 1 to
 40 m/s. If a request exceeds these limits, document the supported substitute in assumptions.
 Set duration_steps to a positive integer (up to 100000), seeds to 1 to 32 distinct unsigned 32-bit
-integers, and variants to 1 to 12 objects with distinct id, model (G, D, or I), policy
+integers, and variants to 1 to 12 objects with distinct id, model (G or D), policy
 ({', '.join(STRATEGIES)}), and demand_scale (positive and no greater than 10). Use metrics from {METRICS}.
 Use assumptions to document which settings are proposed, estimated, incomplete, or require user review.
 Distinguish source facts stated by the user from your own assumptions. Never request or include secrets.'''
@@ -102,7 +102,7 @@ def _validate_draft(draft):
         identifier(variant['id'], f'{where}.id')
         _require(variant['id'] not in ids, 'variant IDs must be distinct')
         ids.add(variant['id'])
-        _require(variant['model'] in ('G', 'D', 'I'), f'{where}.model is unsupported')
+        _require(variant['model'] in ('G', 'D'), f'{where}.model is unsupported. Choose Gipps (G) or standard IDM (D).')
         _require(variant['policy'] in STRATEGIES, f'{where}.policy is unsupported')
         scale = variant['demand_scale']
         _require(type(scale) in (int, float) and 0 < scale <= 10 and math.isfinite(scale),
@@ -149,20 +149,34 @@ class OpenAICompatibleProvider:
         self.endpoint, self.model, self._api_key = endpoint, model.strip(), api_key
         self._request_function = _open_request if request_function is None else request_function
 
+    def probe(self):
+        """A minimal explicit test. Never expose provider content or credentials."""
+        body = {'model': self.model, 'messages': [{'role':'user','content':'Reply OK.'}]}
+        try:
+            content = self._chat(body, timeout=10)
+            return {'connected': bool(content.strip())}
+        except urllib.error.HTTPError as exc:
+            return {'connected': False, 'status': exc.code}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+            return {'connected': False}
+
     def __call__(self, prompt, draft):
         body = {'model': self.model, 'messages': [
             {'role': 'system', 'content': SYSTEM_PROMPT},
             {'role': 'user', 'content': _json_bytes({'prompt': prompt, 'draft': draft}).decode('utf-8')},
         ]}
+        return _decode(self._chat(body))
+
+    def _chat(self, body, timeout=15):
         request = urllib.request.Request(self.endpoint, method='POST', data=_json_bytes(body), headers={
             'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json',
         })
-        with self._request_function(request, 15) as response:
+        with self._request_function(request, timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
         _require(len(raw) <= MAX_RESPONSE_BYTES, 'oversize model response')
         content = _decode(raw)['choices'][0]['message']['content']
         _require(isinstance(content, str), 'missing model draft')
-        return _decode(content)
+        return content
 
 
 class AiLab:
@@ -186,6 +200,9 @@ class AiLab:
             return cls.from_config(config)
         except ValueError:
             return cls(configuration_error=True)
+
+    def test_connection(self):
+        return self._provider.probe()
 
     def status(self):
         return {'configured': self._provider is not None, 'configuration_error': self._configuration_error}

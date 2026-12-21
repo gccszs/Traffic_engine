@@ -2,7 +2,7 @@
 
 `engine_client.py` owns a real engine subprocess, writes structured commands to stdin, drains engine logs on a reader thread and parses only `Send:` events. It serializes requests because the legacy protocol has no request IDs for queries. Replies have deadlines; a timeout closes the subprocess so a late response cannot be mistaken for a later command. Queued model/signal receipts are matched by command_id. Event buffers and retained diagnostics are bounded.
 
-The adapter requires a paused, complete boundary for stepping and mutation. This deliberately narrows the lower-level API to synchronous tool calls with definite completion. Signal command_applied means a transition target was accepted, not that its light is already green; call engine_step and query signals to observe progression. Model switching is limited to repaired builtin G and legacy custom I; arbitrary Python plugin hot swapping is not exposed.
+The adapter requires a paused, complete boundary for stepping and mutation. This deliberately narrows the lower-level API to synchronous tool calls with definite completion. Signal command_applied means a transition target was accepted, not that its light is already green; call engine_step and query signals to observe progression. Model switching is limited to repaired builtin G and standard IDM D; arbitrary Python plugin hot swapping is not exposed.
 
 ## MCP protocol scope
 
@@ -14,7 +14,7 @@ Messages are UTF-8 JSON-RPC 2.0, one per line. Engine logs never go to MCP stdou
 
 - engine_get_state(offset=0, limit=100): snapshot page; pause for coherent multi-page reads.
 - engine_step(count): wait for 1..10000 completed steps and return the resulting state.
-- engine_set_following(model, expected_step?): choose G or I and wait for an applied receipt.
+- engine_set_following(model, expected_step?): choose G or D and wait for an applied receipt.
 - engine_get_signals(): current controller states and allowed phase actions.
 - engine_request_phase(cross_id, phase_id, expected_step?): request a target phase and wait for applied/rejected receipt.
 

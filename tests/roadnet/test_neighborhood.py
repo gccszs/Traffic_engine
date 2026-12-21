@@ -2,8 +2,10 @@
 
 from base64 import b64encode
 from collections import defaultdict
+from contextlib import closing
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -15,15 +17,16 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from engine_client import EngineClient
+from boundary_routes import boundary_options, select_routes
 from neighborhood_compile import compile_neighborhood, prepare_gates
-from osm_neighborhood import apply_change, neighborhood, read_extract
+from osm_neighborhood import HIGHWAYS, apply_change, neighborhood, read_extract
 from osm_roadnet import windows_https_proxy
-from sandbox_server import Sandbox
+from sandbox_server import Sandbox, load_geometry
 from screenshot_roadnet import review_screenshot, screenshot_preview
 
 FIXTURE = Path(__file__).with_name('duboce.osm.json')
 BOUNDS = (-122.4238, 37.7675, -122.421, 37.7704)
-CROSSINGS = {'65292028', '65307645', '65309825', '65309827', '65309828', '65314348', '65314351'}
+CROSSINGS = {'65292028', '65307645', '65309825', '65309827', '65309828', '65314345', '65314348', '65314351'}
 RUN_NATIVE = '--native' in sys.argv
 if RUN_NATIVE:
     sys.argv.remove('--native')
@@ -45,6 +48,94 @@ def to_osm_xml(elements):
         for key, val in element.get('tags', {}).items():
             ET.SubElement(obj, 'tag', k=key, v=val)
     return ET.tostring(root, encoding='utf-8')
+
+
+def grid_image(angle, image_format):
+    from PIL import Image, ImageDraw
+
+    image = Image.new('RGB', (560, 560), '#e9e7df')
+    draw = ImageDraw.Draw(image)
+    cosine, sine = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def rotate(x, y):
+        return round(280 + cosine*x - sine*y), round(280 + sine*x + cosine*y)
+
+    for offset in (-68, 68):
+        draw.line([rotate(-335, offset), rotate(335, offset)], fill='white', width=14)
+        draw.line([rotate(offset, -335), rotate(offset, 335)], fill='white', width=14)
+    output = BytesIO()
+    image.save(output, format=image_format)
+    return output.getvalue()
+
+
+def png(image):
+    buf = BytesIO()
+    image.save(buf, 'PNG')
+    return buf.getvalue()
+
+
+def render_duboce(elements):
+    """Rasterize the original OSM coordinates independently of the importer."""
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (590, 670), '#e9e7df')
+    draw = ImageDraw.Draw(image)
+    nodes = {a['id']: ((a['lon'] + 122.424) * 590 / .0032, (37.7706 - a['lat']) * 670 / .0033)
+             for a in elements if a['type'] == 'node'}
+    ways = []
+    for item in elements:
+        tags = item.get('tags', {})
+        if item['type'] != 'way' or tags.get('highway') not in HIGHWAYS or tags.get('access') == 'private':
+            continue
+        line = [nodes[i] for i in item['nodes'] if i in nodes]
+        if len(line) > 1:
+            ways.append((tags['highway'] in {'primary', 'secondary', 'tertiary'}, line))
+    for main, line in ways:
+        draw.line(line, '#aaa79e', 15 if main else 11)
+    for main, line in ways:
+        draw.line(line, '#fff5d4' if main else 'white', 13 if main else 9)
+    return png(image)
+
+
+def centerline_scores(size, expected, actual):
+    """Fraction of predicted / reference centerline pixels within three pixels of the other."""
+    from PIL import Image, ImageDraw
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt
+
+    def raster(paths):
+        image = Image.new('1', size)
+        draw = ImageDraw.Draw(image)
+        for points in paths:
+            draw.line(points, 1)
+        return np.asarray(image)
+
+    reference, prediction = raster(expected), raster(actual)
+    if not reference.any() or not prediction.any():
+        return 0, 0
+    return ((distance_transform_edt(~reference)[prediction] <= 3).mean(),
+            (distance_transform_edt(~prediction)[reference] <= 3).mean())
+
+
+def curved_block(background, ink, labels=False):
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (540, 480), background)
+    draw = ImageDraw.Draw(image)
+    paths = []
+    for y in (125, 335):
+        # Retain analytical coordinates for the route-length reference. Adding
+        # a stair-step at every raster pixel would overstate the arc length.
+        line = [(x, y + 45*math.sin((x-90)/360*math.pi)) for x in range(540)]
+        draw.line([(x, round(v)) for x, v in line], ink, 11)
+        paths.append(line[90:451])
+    for x in (90, 450):
+        draw.line([(x, 0), (x, 479)], ink, 11)
+        paths.append([(x, 125), (x, 335)])
+    if labels:
+        draw.text((240, 164), 'Market Street', fill='#676767')
+        draw.text((200, 375), '14th Street', fill='#666666')
+        draw.rectangle((155, 226, 290, 250), fill='#cec5ba')
+        draw.rectangle((155, 260, 270, 280), fill='#cec5ba')
+    return png(image), [[(x, 479-y) for x, y in line] for line in paths]
 
 
 class NeighborhoodTests(unittest.TestCase):
@@ -86,12 +177,167 @@ class NeighborhoodTests(unittest.TestCase):
             self.addCleanup(sandbox.close)
             request = {'selection': ','.join(map(str, BOUNDS))}
             online = sandbox.preview_neighborhood(request)
-            for filename, data in [('district.osm', to_osm_xml(self.elements)), ('district.json', FIXTURE.read_bytes())]:
+            osm_xml = to_osm_xml(self.elements)
+            for filename, data in [('district.osm', osm_xml), ('district.xml', osm_xml),
+                                   ('district.json', FIXTURE.read_bytes()), ('district.txt', osm_xml),
+                                   ('overpass.txt', b'\xef\xbb\xbf' + FIXTURE.read_bytes())]:
                 upload = sandbox.upload_neighborhood({'filename': filename, 'data_base64': b64encode(data).decode()})
                 self.assertTrue(upload['overview'])
                 local = sandbox.preview_neighborhood(dict(request, upload_id=upload['upload_id']))
                 self.assertEqual({k: v for k, v in online.items() if k != 'preview_id'},
                                  {k: v for k, v in local.items() if k != 'preview_id'})
+
+    def test_duboce_crop_keeps_complete_blocks(self):
+        with TemporaryDirectory() as temp, patch('sandbox_server.fetch_ways') as fetch:
+            with closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
+                for bounds in (BOUNDS, (-122.4235, 37.7678, -122.4211, 37.7701)):
+                    preview = sandbox.preview_neighborhood({'selection': ','.join(map(str, bounds)), 'preset': 'duboce'})
+                    self.assertIn('离线样例', preview['source'])
+                    self.assertTrue(preview['overview'])
+                    self.assertTrue(any('截断' in issue['reason'] for issue in preview['issues']))
+                    self.assertFalse(any('中心路网断开' in issue['reason'] for issue in preview['issues']))
+                    self.assertEqual(len(preview['roads']), 34 if bounds == BOUNDS else 25)
+                    self.assertTrue({397085179, 1300547235} <= {r['way_id'] for r in preview['roads']})
+                    for road in preview['roads']:
+                        for edge in road['edges']:
+                            if math.dist(edge['points'][0], edge['points'][-1]) <= 10:
+                                self.assertEqual(edge['gates'], edge['points'])
+                    self.assert_connected(preview['roads'])
+                    self.assertTrue(all(not endpoint.startswith('cut:') for r in preview['roads'] for endpoint in r['endpoints']))
+                    self.assertGreaterEqual(sum(j['arms'] >= 3 and j['named_crossing'] for j in preview['junctions']), 2)
+                    compile_neighborhood(preview, temp)
+                    self.assertEqual(load_geometry(Path(temp))['lane_width'], 3.5)
+                fetch.assert_not_called()
+
+    def test_center_and_full_selection_expose_different_junctions(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path('engine.exe'), data_dir=temp)) as sandbox:
+            request = {'selection': ','.join(map(str, BOUNDS)), 'preset':'duboce'}
+            center = sandbox.preview_neighborhood(request)
+            full = sandbox.preview_neighborhood(dict(request, center_only=False))
+            def named(p):
+                return {j['id'] for j in p['junctions'] if j['arms'] >= 3 and j.get('named_crossing')}
+            self.assertEqual(named(center), CROSSINGS - {'65307645','65314345','65314351'})
+            self.assertEqual(named(full), CROSSINGS)
+            self.assertIn('65314345', named(full))
+            self.assertFalse(full['boundaries']['internal'])
+
+    def test_full_crop_preserves_border_when_turns_change(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path('engine.exe'), data_dir=temp)) as sandbox:
+            request = {'selection': ','.join(map(str, BOUNDS)), 'preset': 'duboce', 'center_only': False}
+            full = sandbox.preview_neighborhood(request)
+            self.assertTrue(any(p.startswith('cut:') for r in full['roads'] for p in r['endpoints']))
+            updated = sandbox.preview_neighborhood({'preview_id': full['preview_id'], 'allow_left': True})
+            self.assertFalse(updated['center_only'])
+            self.assertEqual(updated['roads'], full['roads'])
+            with self.assertRaises(ValueError):
+                sandbox.preview_neighborhood(dict(request, center_only='false'))
+            with self.assertRaises(ValueError):
+                sandbox.screenshot_neighborhood({'data_base64': '', 'center_only': 0})
+
+    def assert_connected(self, roads):
+        pending = [set(road['endpoints']) for road in roads]
+        connected = pending.pop()
+        while pending:
+            adjacent = next((pair for pair in pending if pair & connected), None)
+            self.assertIsNotNone(adjacent, pending)
+            connected.update(adjacent)
+            pending.remove(adjacent)
+
+    def test_cropped_screenshot_keeps_connected_center(self):
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (400, 400), '#e9e7df')
+        draw = ImageDraw.Draw(image)
+        lines = [[(0, y), (400, y)] for y in (120, 260)]
+        lines.extend([[(x, 0), (x, 400)] for x in (110, 270)])
+        lines.append([(300, 310), (366, 350)])
+        for line in lines:
+            draw.line([(x, 399-y) for x, y in line], 'white', 9)
+        data = screenshot_preview(png(image), auto_connect=True)
+        roads, junctions, movements, issues = (data[k] for k in ('roads', 'junctions', 'movements', 'issues'))
+        self.assertEqual((len(roads), len(junctions), len(movements)), (4, 4, 8))
+        self.assert_connected(roads)
+        self.assertTrue(any('中心路网断开' in issue['reason'] for issue in issues))
+        for point in [(110, 120), (270, 120), (110, 260), (270, 260)]:
+            self.assertLess(min(math.dist(point, j['point']) for j in junctions), 2)
+
+    def test_boundary_completion_uses_real_nodes_and_refuses_partial_or_missing_sources(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path('engine.exe'), data_dir=temp)) as sandbox:
+            request = {'selection': ','.join(map(str, BOUNDS)), 'preset': 'duboce', 'complete_edges': True}
+            preview = sandbox.preview_neighborhood(request)
+            self.assertTrue(preview['complete_edges'])
+            self.assertFalse(preview['center_only'])
+            restored = [road for road in preview['roads'] if road.get('completed')]
+            self.assertEqual(len(restored), 12)
+            west = next(r for r in restored if r['way_id'] == 341016811)
+            self.assertEqual(west['completed'][0]['node'], 65292403)
+            self.assertFalse(any(n.startswith('cut:') for r in restored for n in r['endpoints']))
+            self.assertLess(west['points'][-1][0], 0)
+            self.assertLess(west['completed'][0]['length_m'], 3)
+            cut, = [r for r in preview['roads'] if r['truncated']]
+            self.assertEqual(cut['name'], 'Julian Avenue')
+            self.assertIn('150 m', cut['cut_reason'])
+            blocked = {edge['id'] for edge in cut['edges']}
+            self.assertTrue(blocked.isdisjoint(e['id'] for e in preview['boundaries']['entries']))
+            updated = sandbox.preview_neighborhood({'preview_id':preview['preview_id'], 'allow_left':True})
+            self.assertTrue(updated['complete_edges'])
+            self.assertEqual(updated['roads'], preview['roads'])
+            for data in (dict(request, center_only=True), dict(request, complete_edges=1)):
+                with self.assertRaises(ValueError):
+                    sandbox.preview_neighborhood(data)
+
+    def test_extension_never_interpolates_missing_nodes_or_joins_roads_outside(self):
+        bounds = (0, 0, .003, .003)
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x,y) in enumerate(
+            [(.001,.001), (.001,.002), (-.0003,.0014), (-.0005,.0015)], 1)]
+        ways = [dict(type='way', id=i, nodes=refs, tags={'highway':'residential'})
+                for i, refs in enumerate(([1,3,4], [2,3]), 100)]
+        network = neighborhood(nodes + ways, bounds, complete_edges=True)
+        self.assertFalse(network['junctions'])
+        self.assertEqual([road['completed'][0]['node'] for road in network['roads']], [3,3])
+        self.assertEqual(len({road['endpoints'][1] for road in network['roads']}), 2)
+        missing = neighborhood(nodes[:-1] + ways[:1], bounds, complete_edges=True)
+        self.assertTrue(missing['roads'][0]['truncated'])
+        self.assertFalse(boundary_options(missing)['entries'])
+        self.assertIn('缺少', missing['roads'][0]['cut_reason'])
+
+    def test_cut_directions_cannot_spawn_but_may_remain_destinations(self):
+        preview = self.preview()
+        cut = {e['id'] for r in preview['roads'] if r['truncated'] for e in r['edges']}
+        self.assertEqual(len(cut), 22)
+        options = boundary_options(preview)
+        self.assertTrue(cut.isdisjoint(e['id'] for e in options['entries']))
+        destinations, _ = select_routes(preview)
+        self.assertTrue(cut.intersection(destinations.values()))
+        for edge in cut:
+            with self.assertRaises(ValueError):
+                select_routes(dict(preview, boundary_assignments=[{'entry':edge, 'exit':edge, 'rate':20}]))
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(preview, temp)
+            data = ET.parse(Path(temp)/'road.xml')
+            links = [link for link in data.findall('Link') if link.findtext('Object_Label') in cut]
+            self.assertEqual(len(links), len(cut))
+            self.assertTrue(all(link.findtext('Is_Origin') == '0' for link in links))
+            self.assertTrue(any(link.findtext('Is_Dest') == '1' for link in links))
+        # Even a sole straight way with no in-frame junction cannot become
+        # an internal source when both ends were cut.
+        only = dict(preview, roads=[r for r in preview['roads'] if r['truncated']], movements=[])
+        self.assertEqual(boundary_options(only)['entries'], [])
+        with self.assertRaisesRegex(ValueError, '截断'):
+            select_routes(only)
+
+    def test_osm_discards_edges_cut_at_either_end_and_preserves_diagonal(self):
+        nodes = [(0, .002), (.002, .002), (.005, .005), (.009, .009), (.012, .009),
+                 (.005, .007), (.009, 0), (.009, .012), (.007, .009)]
+        elements = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(nodes, 1)]
+        for way_id, refs in enumerate(([1, 2, 3, 4, 5], [3, 6], [7, 8], [4, 9]), 100):
+            elements.append(dict(type='way', id=way_id, nodes=refs, tags={'highway': 'residential'}))
+        preview = neighborhood(elements, (.001, .001, .011, .011), center_only=True)
+        self.assertEqual({road['way_id'] for road in preview['roads']}, {100, 101, 103})
+        diagonal = next(road for road in preview['roads'] if road['way_id'] == 100)
+        self.assertEqual(diagonal['endpoints'], ('3', '4'))
+        self.assertEqual(diagonal['points'][0][0], diagonal['points'][0][1])
+        self.assertEqual(diagonal['points'][1][0], diagonal['points'][1][1])
+        self.assertEqual(sum('截断' in issue['reason'] for issue in preview['issues']), 3)
 
     def test_pbf_and_rejected_inputs(self):
         from osmium import SimpleWriter
@@ -100,10 +346,13 @@ class NeighborhoodTests(unittest.TestCase):
             path = Path(temp) / 'city.osm.pbf'
             with SimpleWriter(str(path)) as writer:
                 writer.add_node(mutable.Node(id=1, location=(-122.422, 37.769)))
-                writer.add_node(mutable.Node(id=2, location=(-122.421, 37.769)))
+                writer.add_node(mutable.Node(id=2, location=(-122.4215, 37.769)))
                 writer.add_way(mutable.Way(id=1, nodes=[1, 2], tags={'highway': 'residential', 'oneway': '-1'}))
-            preview = neighborhood(read_extract(path.read_bytes(), path.name), BOUNDS)
+            with closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
+                upload = sandbox.upload_neighborhood({'filename': path.name, 'data_base64': b64encode(path.read_bytes()).decode()})
+                preview = sandbox.preview_neighborhood({'selection': ','.join(map(str, BOUNDS)), 'upload_id': upload['upload_id']})
             self.assertEqual([edge['sign'] for road in preview['roads'] for edge in road['edges']], [-1])
+            compile_neighborhood(preview, temp)
         with self.assertRaisesRegex(ValueError, 'DTD'):
             read_extract(b'<!DOCTYPE osm [<!ENTITY entity "text">]><osm/>', 'a.osm')
         with self.assertRaisesRegex(ValueError, 'OSC'):
@@ -127,6 +376,19 @@ class NeighborhoodTests(unittest.TestCase):
             apply_change(base, change.replace(b'version="3"', b'version="5"'))
         with self.assertRaisesRegex(ValueError, '底图'):
             apply_change(base, change.replace(b'id="1"', b'id="9"'))
+
+    def test_upload_base_with_osc_and_preview(self):
+        base = (b'<osm><node id="1" version="2" lon="-122.422" lat="37.769"/>'
+                b'<node id="2" lon="-122.4215" lat="37.769"/>'
+                b'<way id="2"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/></way></osm>')
+        change = b'<osmChange><modify><node id="1" version="3" lon="-122.4225" lat="37.769"/></modify></osmChange>'
+        with TemporaryDirectory() as temp, closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
+            upload = sandbox.upload_neighborhood({'filename': 'base.osm', 'data_base64': b64encode(base).decode(),
+                                                  'change_base64': b64encode(change).decode()})
+            preview = sandbox.preview_neighborhood({'selection': ','.join(map(str, BOUNDS)), 'upload_id': upload['upload_id']})
+            self.assertEqual(preview['source'], 'OpenStreetMap（底图 + OSC）')
+            self.assertAlmostEqual(math.dist(*preview['roads'][0]['points']), 88, delta=1)
+            compile_neighborhood(preview, temp)
 
     def test_screenshot_grade_separation_and_confirmed_ramp(self):
         from PIL import Image, ImageDraw
@@ -165,6 +427,200 @@ class NeighborhoodTests(unittest.TestCase):
             manifest = json.loads((Path(temp) / 'manifest.json').read_text(encoding='utf-8'))
             self.assertEqual(manifest['destinations']['1'], '3')
 
+    def test_cropped_screenshot_formats_and_rotated_grids(self):
+        for angle, fmt in ((0, 'PNG'), (11, 'PNG'), (23, 'JPEG'), (34, 'WEBP'), (45, 'PNG')):
+            with self.subTest(angle=angle, format=fmt):
+                data = grid_image(angle, fmt)
+                preview = screenshot_preview(data, crop=[70, 70, 490, 490], auto_connect=True)
+                self.assertEqual(preview['image_size'], [420, 420])
+                self.assertEqual(len(preview['roads']), 4)
+                self.assertEqual(len(preview['junctions']), 4)
+                self.assertEqual(len(preview['movements']), 8)
+                cosine, sine = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+                for x in (-68, 68):
+                    for y in (-68, 68):
+                        expected = (210 + cosine*x - sine*y, 209 - sine*x - cosine*y)
+                        self.assertLess(min(math.dist(j['point'], expected) for j in preview['junctions']), 5)
+                self.assertTrue(all(110 <= coordinate <= 310 for r in preview['roads']
+                                    for point in r['points'] for coordinate in point))
+                self.assertEqual(sum('截断' in issue['reason'] for issue in preview['issues']), 8)
+                self.assertTrue(all(len(r['edges']) == 2 for r in preview['roads']))
+                with TemporaryDirectory() as temp:
+                    compile_neighborhood(preview, temp)
+                    manifest = json.loads((Path(temp) / 'manifest.json').read_text(encoding='utf-8'))
+                    self.assertTrue(manifest['trial_internal_od'])
+                    self.assertEqual(len(manifest['destinations']), 1)
+        with self.assertRaisesRegex(ValueError, '选区'):
+            screenshot_preview(data, crop=[-1, 10, 200, 200], auto_connect=True)
+
+    def test_rendered_duboce_centerlines(self):
+        image = render_duboce(self.elements)
+        crops = ([71, 80, 519, 590], [130, 180, 500, 550], [55, 70, 530, 620])
+        for crop in crops:
+            for central in (True, False):
+                with self.subTest(crop=crop, center_only=central):
+                    self.check_rendered_crop(image, crop, central)
+
+    def check_rendered_crop(self, image, crop, central):
+        l, t, r, b = crop
+        bounds = (-122.424 + l*.0032/590, 37.7706 - b*.0033/670,
+                  -122.424 + r*.0032/590, 37.7706 - t*.0033/670)
+        ref = neighborhood(self.elements, bounds, center_only=central)
+        sx = 590/(.0032*111195*math.cos(math.radians((bounds[1]+bounds[3])/2)))
+        sy = 670/(.0033*111195)
+        lines = [[(round(x*sx), round(y*sy)) for x, y in a['points']] for a in ref['roads']]
+        preview = screenshot_preview(image, crop=crop, center_only=central)
+        if central:
+            self.assert_connected(preview['roads'])
+        precision, recall = centerline_scores((r-l, b-t), lines, [a['points'] for a in preview['roads']])
+        self.assertGreater(precision, .94 if central else .98)
+        self.assertGreater(recall, .82 if central else .97)
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(preview, temp)
+
+    def test_curved_streets_and_route_lengths(self):
+        import networkx as nx
+        for bg, ink, labels in (('#e9e7df', 'white', True), ('white', '#303030', False),
+                                ('#243039', '#526577', False)):
+            with self.subTest(style=bg):
+                data, expected = curved_block(bg, ink, labels)
+                preview = screenshot_preview(data, auto_connect=True)
+                paths = [r['points'] for r in preview['roads']]
+                self.assertEqual((len(paths), len(preview['junctions']), len(preview['movements'])), (4, 4, 8))
+                self.assertGreater(min(centerline_scores((540, 480), expected, paths)), .98)
+                # Compare all six shortest paths between the four known control
+                # points. A matching pixel mask alone cannot catch a broken turn.
+                def distances(paths):
+                    graph = nx.Graph()
+                    for path in paths:
+                        graph.add_edge(path[0], path[-1], weight=sum(math.dist(a, b) for a, b in zip(path, path[1:])))
+                    return dict(nx.all_pairs_dijkstra_path_length(graph))
+
+                ref, found = distances(expected), distances(paths)
+                match = {p: min(found, key=lambda q: math.dist(p, q)) for p in ref}
+                self.assertEqual(len(set(match.values())), 4)
+                for a in ref:
+                    for b in ref[a]:
+                        if a < b:
+                            self.assertAlmostEqual(found[match[a]][match[b]] / ref[a][b], 1, delta=.03)
+
+    def test_closed_rings_and_no_roads(self):
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (540, 480), '#e9e7df')
+        self.assertFalse(screenshot_preview(png(image), auto_connect=True)['roads'])
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((80, 40, 440, 400), outline='white', width=13)
+        ring = screenshot_preview(png(image), auto_connect=True)
+        self.assertEqual((len(ring['roads']), len(ring['movements'])), (3, 6))
+        nodes = [(0, .002), (.001, .001), (.003, .001), (.004, .002), (.003, .003), (.001, .003)]
+        elements = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(nodes, 1)]
+        elements.append(dict(type='way', id=20, nodes=[1, 2, 3, 4, 5, 6, 1],
+                             tags={'highway': 'residential', 'junction': 'roundabout'}))
+        vector = neighborhood(elements, (-.001, 0, .005, .004), center_only=True)
+        self.assertEqual(len(vector['roads']), 3)
+        self.assertEqual(sum(m['enabled'] for m in vector['movements']), 3)
+        for d in (ring, vector):
+            with TemporaryDirectory() as temp:
+                compile_neighborhood(d, temp)
+
+    def test_thin_service_street_and_pale_courtyards(self):
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (360, 300), '#d9d0c9')
+        draw = ImageDraw.Draw(image)
+        for x in (20, 140, 290):
+            draw.rectangle([x, 40, x+40, 75], '#f2efe9')
+        draw.line([(0, 100), (359, 100)], '#f7fabf', 13)
+        draw.line([(0, 230), (359, 230)], 'white', 9)
+        for x in (100, 235):
+            draw.line([(x, 0), (x, 299)], 'white', 11)
+        draw.line([(168, 100), (168, 230)], 'white', 1)
+        draw.text((145, 93), 'Duboce Avenue', fill='#252425')
+        preview = screenshot_preview(png(image), auto_connect=True, center_only=False)
+        self.assertEqual(len(preview['roads']), 15)
+        self.assertEqual(len(preview['junctions']), 6)
+        self.assert_connected(preview['roads'])
+        self.assertTrue(any(math.dist(r['points'][0], (168, 199)) < 2 and
+                            math.dist(r['points'][-1], (168, 69)) < 2 for r in preview['roads']))
+
+    def test_outlined_motorway_is_not_a_ground_turn(self):
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (340, 300), '#d9d0c9')
+        draw = ImageDraw.Draw(image)
+        draw.line([(0, 180), (339, 180)], 'white', 11)
+        draw.line([(70, 0), (70, 299)], 'white', 11)
+        for fill, width in [('#24141d', 25), ('#e892a2', 21)]:
+            draw.line([(101, -24), (304, 323)], fill, width)
+        preview = screenshot_preview(png(image), auto_connect=True, center_only=False)
+        self.assertTrue(any(i['kind'] == 'layer' for i in preview['issues']))
+        bridge, = [r for r in preview['roads'] if abs(r['points'][0][1]-r['points'][-1][1]) == 299]
+        bridge_edges = {e['id'] for e in bridge['edges']}
+        self.assertFalse(any({m['source'], m['target']} & bridge_edges for m in preview['movements']))
+        self.assertEqual(sum(j['arms'] >= 3 for j in preview['junctions']), 1)
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_screenshot_quick_run_uses_reviewed_internal_pair_and_rate(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory() as temp, closing(Sandbox(exe, data_dir=temp)) as sandbox:
+            request = dict(data_base64=b64encode(grid_image(34, 'PNG')).decode(),
+                           crop=[70,70,490,490], auto_connect=True)
+            preview = sandbox.screenshot_neighborhood(request)
+            self.assertTrue(preview['boundaries']['internal'])
+            left = [m for m in preview['movements'] if m['turn']=='left']
+            self.assertTrue(left and all(not m['enabled'] for m in left))
+            allowed = sandbox.screenshot_neighborhood(dict(request,allow_left=True))
+            self.assertTrue(any(m['enabled'] and m['turn']=='left' for m in allowed['movements']))
+            entry, = preview['boundaries']['entries']
+            target = entry['reachable'][0]
+            payload = {'preview_id':preview['preview_id'], 'seed':723}
+            with self.assertRaises(ValueError):
+                sandbox.compile_neighborhood(dict(payload, assignments=[]))
+            job = sandbox.compile_neighborhood(dict(payload,assignments=[
+                {'entry':entry['id'], 'exit':target, 'rate':9}]))
+            self.assertTrue(job['provenance']['trial_internal_od'])
+            self.assertEqual(job['provenance']['destinations'], {entry['id']:target})
+            result = sandbox.command(dict(action='run_neighborhood',job_id=job['job_id'],seed=723,
+                                          expected_revision=sandbox.revision,session_id=sandbox.session_id))
+            self.assertEqual(result['mode'],'running')
+            self.assertTrue(result['geometry']['district']['internal'])
+            self.assertEqual(result['state']['editable_origins'][0]['vehicles_per_minute'],9)
+            sandbox.command({'action':'pause'})
+            state = sandbox.command({'action':'step', 'count':100})['state']
+            self.assertGreater(state['exited_vehicles'], 0)
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_cropped_duboce_and_diagonal_screenshot_load_and_run(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory() as temp, closing(Sandbox(exe, data_dir=temp)) as sandbox:
+            def previews():
+                yield 'preset', sandbox.preview_neighborhood({
+                    'selection': ','.join(map(str, BOUNDS)), 'preset': 'duboce'})
+                yield 'diagonal', sandbox.screenshot_neighborhood({
+                    'data_base64': b64encode(grid_image(34, 'PNG')).decode(),
+                    'crop': [70, 70, 490, 490], 'auto_connect': True})
+                yield 'curved', sandbox.screenshot_neighborhood({
+                    'data_base64': b64encode(curved_block('#e9e7df', 'white', True)[0]).decode(), 'auto_connect': True})
+                request = {'data_base64': b64encode(render_duboce(self.elements)).decode(), 'crop': [71, 80, 519, 590]}
+                district = sandbox.screenshot_neighborhood(request)
+                yield 'central', district
+                full = sandbox.screenshot_neighborhood(dict(request, center_only=False))
+                self.assertGreater(len(full['roads']), len(district['roads']))
+                self.assertTrue(any(0 in p for road in full['roads'] for p in road['points']))
+                blocked = {edge['id'] for road in full['roads'] if road['truncated'] for edge in road['edges']}
+                self.assertTrue(blocked)
+                self.assertTrue(blocked.isdisjoint(e['id'] for e in full['boundaries']['entries']))
+                yield 'full', full
+
+            for case, preview in previews():
+                with self.subTest(case=case):
+                    job = sandbox.compile_neighborhood({'preview_id': preview['preview_id']})
+                    loaded = sandbox.command({'action': 'load_job', 'job_id': job['job_id'], 'seed': 723})
+                    self.assertEqual(loaded['state']['step'], 0)
+                    scenario = sandbox.map_jobs.artifact(job['job_id'], 'road.xml').parent
+                    with EngineClient(exe, scenario, seed=723) as engine:
+                        state = engine.step(420)
+                        self.assertGreater(state['generated_vehicles'], 0)
+                        self.assertGreater(state['exited_vehicles'], 0)
+
     def test_exact_compiled_movements_and_gates(self):
         preview = self.preview()
         with TemporaryDirectory() as temp:
@@ -186,7 +642,9 @@ class NeighborhoodTests(unittest.TestCase):
     def test_duboce_native_traversal(self):
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
         self.assertTrue(exe.is_file(), str(exe))
-        preview = self.preview()
+        # The sandbox defaults to completing the OSM arms. Truncated-only
+        # arms must never be enabled just to obtain junction coverage.
+        preview = self.preview(complete_edges=True)
         with TemporaryDirectory() as temp:
             compile_neighborhood(preview, temp)
             manifest = json.loads((Path(temp) / 'manifest.json').read_text(encoding='utf-8'))
