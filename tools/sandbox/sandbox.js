@@ -14,7 +14,6 @@ const replayFrames = replayData?.frames;
 const localRecording=replayData?.recording;
 let replayOffset=0;
 const localIndex=()=>Number(element('timeline').value)-replayOffset;
-if (replayFrames) element('vehicle-drag-hint').hidden = true;
 function loadVehicleArt(name) {
   const source = replayData ? replayData.asset_urls?.[name] : `/assets/${name}.webp`;
   if (!source) return null;
@@ -102,6 +101,28 @@ let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
 let mapFitScale;
+let layeredView = new URLSearchParams(location.search).get('view') === '2.5d';
+let bridgeVehicles = [], bridgeMarkers = [], objectToScreen;
+function switchView(layered) {
+  layeredView = layered;
+  element('view-2d').setAttribute('aria-pressed', String(!layered));
+  element('view-3d').setAttribute('aria-pressed', String(layered));
+  element('scene-hint').hidden = !layered;
+  element('vehicle-drag-hint').hidden = layered || Boolean(replayFrames);
+}
+switchView(layeredView);
+element('view-2d').onclick = () => { switchView(false); drawMap(); };
+element('view-3d').onclick = () => { switchView(true); drawMap(); };
+element('bridge-locate').onclick = () => {
+  if (!bridgeVehicles.length) return;
+  const i = bridgeVehicles.findIndex(v => selection?.kind === 'vehicle' && v.id === selection.id);
+  const vehicle = bridgeVehicles[(i+1) % bridgeVehicles.length];
+  const lanePixels = mapFitScale * (frame.geometry.lane_width ?? 10);
+  if (!lanePixels) return;
+  const focusWidth = Math.max(12, Math.min(22, map.clientHeight / 20));
+  viewport.zoom = Math.max(viewport.zoom, focusWidth/lanePixels);
+  locateObject({kind:'vehicle', id:vehicle.id});
+};
 const networkBounds = new WeakMap();
 
 function roadBounds(geometry) {
@@ -1668,7 +1689,7 @@ function locateObject(target) {
     if (![x,y,endX,endY].every(Number.isFinite)) return;
     drawMap();
     if (!mapToScreen) return;
-    const [px,py] = mapToScreen((x+endX)/2,(y+endY)/2);
+    const [px,py] = objectToScreen(target,(x+endX)/2,(y+endY)/2);
     viewport.x += map.clientWidth / 2 - px;
     viewport.y += map.clientHeight / 2 - py;
     drawMap();
@@ -2403,7 +2424,7 @@ function drawVehicle(vehicle, center, selected, lanePixels, level, preview = fal
   ctx.setLineDash([]);
   ctx.translate(...center);
   if (preview) ctx.globalAlpha = .75;
-  const heading = pose?.heading ?? 0;
+  const heading = vehicle.sceneHeading ?? pose?.heading ?? 0;
   ctx.rotate(heading);
   if (nativeLength) ctx.translate(-length/2,0);
   if (source) {
@@ -2489,9 +2510,9 @@ function drawCoordinateGrid(width,height,scale,ySign) {
   if(note.textContent!==label)note.textContent=label;
 }
 
-function drawWatchBadges(roads,at,width,height,vehicleLevel) {
+function drawWatchBadges(roads,at,width,height,vehicleLevel,fleet) {
   if (!watched.size) return;
-  const vehicles = new Map(frame.state.vehicles.map(v=>[v.id,v]));
+  const vehicles = new Map(fleet.map(v=>[v.id,v]));
   ctx.save();
   ctx.setLineDash([]);
   ctx.font='bold 10px "Segoe UI", sans-serif';
@@ -2620,6 +2641,8 @@ function drawMap() {
   syncCoordinateGrid();
   const {width, height} = prepareCanvas(map, ctx);
   hitTargets = [];
+  bridgeMarkers = [];
+  bridgeVehicles = [];
   mapProjection = undefined;
   mapToScreen = undefined;
   element('map-grid-note').hidden = true;
@@ -2628,17 +2651,28 @@ function drawMap() {
       for (let y = 20; y < height; y += 24) circle(x, y, .8, paintColors.dot);
     }
   }
-  const geometry = frame?.geometry;
+  const ySign = frame?.berlin_trial ? 1 : -1;
+  const scene = layeredView && frame?.geometry?.links.length ? bridgeScene(frame.geometry,ySign) : null;
+  const geometry = scene?.geometry ?? frame?.geometry;
+  const fleet = scene && frame.state ? scene.fleet(frame.state.vehicles) : frame?.state?.vehicles;
+  if (layeredView) {
+    bridgeVehicles = fleet?.filter(v => v.under) ?? [];
+    element('bridge-count').textContent = bridgeVehicles.length;
+    element('bridge-locate').disabled = !bridgeVehicles.length;
+  }
   if (!frame?.state || !geometry?.links.length) return;
   const links = geometry.links.filter(link => link.points.length >= 2);
   if (!links.length) return;
   const laneWidth = geometry.lane_width ?? 10;
   const margin = Math.max(...links.map(link => link.lanes)) * laneWidth;
-  const {minX,maxX,minY,maxY} = roadBounds(geometry);
+  const {minX,maxX,minY,maxY} = roadBounds(frame.geometry);
+  const projected = scene ? roadBounds(geometry) : null;
+  const extraX = projected ? Math.max(0, minX-projected.minX, projected.maxX-maxX) : 0;
+  const extraY = projected ? Math.max(0, minY-projected.minY, projected.maxY-maxY) : 0;
   if (!width || !height) return;
   const padding = Math.min(26, width * .05, height * .05);
-  const fitScale = Math.min((width - 2 * padding) / (maxX - minX + 2 * margin),
-                            (height - 2 * padding) / (maxY - minY + 2 * margin));
+  const fitScale = Math.min((width - 2 * padding) / (maxX - minX + 2 * (margin+extraX)),
+                            (height - 2 * padding) / (maxY - minY + 2 * (margin+extraY)));
   // Pan is stored in screen pixels. Keep the same network point at the center on resize.
   if (mapFitScale && mapFitScale !== fitScale) {
     const ratio = fitScale / mapFitScale;
@@ -2651,10 +2685,9 @@ function drawMap() {
   const zoomIndicator = element('zoom-level');
   zoomIndicator.textContent = `${Math.round(viewport.zoom * 100)}%`;
   zoomIndicator.title = `相对全图视角 · 每车道约 ${lanePixels.toFixed(1)} 屏幕像素`;
-  const ySign = frame.berlin_trial ? 1 : -1;
   const stripeSign = geometry.directed_import ? ySign : -ySign;
   if(followVehicle!==undefined && !drag){
-    const tracked=frame.state.vehicles.find(v=>v.id===followVehicle);
+    const tracked=fleet.find(v=>v.id===followVehicle);
     if(tracked){
       viewport.x=-(tracked.x-(minX+maxX)/2)*scale;
       viewport.y=-ySign*(tracked.y-(minY+maxY)/2)*scale;
@@ -2663,6 +2696,13 @@ function drawMap() {
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
+  objectToScreen = (target,x,y) => {
+    if (!scene) return at(x,y);
+    if (target.kind === 'link') return at(...scene.onRoad(target.id,x,y));
+    if (target.kind === 'junction') return at(...scene.onJunction(target.id,x,y));
+    const car = fleet.find(v=>v.id===target.id);
+    return car ? at(car.x,car.y) : mapToScreen(x,y);
+  };
   if (geometry.district?.complete_edges) drawCropFrame(ctx, ([x,y])=>at(x,y), geometry.district.reference_size);
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
@@ -2705,7 +2745,7 @@ function drawMap() {
   }
   // Inside a junction the engine reports link_id = -1, including on elevated decks.
   const vehicleLevel = v => (v.in_cross ? junctions.get(v.cross_id) : roads.get(v.link_id))?.level ?? 0;
-  for (const v of frame.state.vehicles) layerAt(vehicleLevel(v)).vehicles.push(v);
+  for (const v of fleet) layerAt(vehicleLevel(v)).vehicles.push(v);
   for (const approach of approaches) {
     const road = roads.get(approach.link_id);
     if (road) layerAt(road.level).approaches.push(approach);
@@ -2728,10 +2768,12 @@ function drawMap() {
   const ordered = [...layers.values()].sort((a,b) => a.level - b.level);
   for (const layer of ordered) {
     const {level} = layer;
+    const pavement = scene && level > 0 ? '#47647dc4' : paintColors.road;
+    if (scene && level > 0) drawBridgeSides(layer.roads, scene.rise*scale, lanePixels);
     // Paint the next deck over the whole lower scene, including partially covered vehicles.
     for (const {junction, edges} of layer.junctions) {
       const center = at(junction.x, junction.y);
-      const fill = selected('junction', junction.id) ? paintColors.selected : paintColors.road;
+      const fill = selected('junction', junction.id) ? paintColors.selected : pavement;
       let path;
       if (edges.length >= 3) path = fillPolygon(convexHull([...edges, center]), fill);
       else if (junction.radius > 0) {
@@ -2746,7 +2788,7 @@ function drawMap() {
     for (const {link, line, edge} of layer.roads) {
       const active = selected('link', link.id);
       const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
-      const path = fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : paintColors.road));
+      const path = fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : pavement));
       stroke(line, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
       stroke(edge, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
       if (link.truncated) {
@@ -2795,16 +2837,20 @@ function drawMap() {
       const key = `${approach.link_id}:${approach.lane_id}`;
       if (!road || marked.has(key) || !Number.isFinite(approach.x) || !Number.isFinite(approach.y)) continue;
       marked.add(key);
-      const bar = signalBar(at(approach.x, approach.y), road.line.at(-1), road.line.at(-2), lanePixels);
+      const position = scene ? scene.onRoad(approach.link_id, approach.x, approach.y) : [approach.x, approach.y];
+      const bar = signalBar(at(...position), road.line.at(-1), road.line.at(-2), lanePixels);
       if (!bar) continue;
       const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
       stroke(bar, thickness + 1, '#152731');
       stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
     }
   }
-  drawWatchBadges(roads,at,width,height,vehicleLevel);
+  drawWatchBadges(roads,at,width,height,vehicleLevel,fleet);
   // Fixed-size markers can be wider than the entire deck at overview scale.
   drawVehicleCoordinates(coordinates.filter(({point,level}) => !coveredAt(point, level)).map(({point}) => point));
+  if (scene) {
+    bridgeMarkers = drawBridgeMarkers(bridgeVehicles, at, lanePixels, width, height);
+  }
 }
 
 function segmentDistance(x, y, a, b) {
@@ -2830,7 +2876,15 @@ map.addEventListener('click', event => {
   if (suppressClick) return;
   const x = event.offsetX, y = event.offsetY;
   const surface = surfaceAt([x,y]);
-  const target = vehicleAt([x,y], surface) ?? surface ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
+  let marker, closest = Infinity;
+  for (const m of bridgeMarkers) {
+    const distance = Math.hypot(x-m.center[0],y-m.center[1]);
+    if (distance <= m.radius && distance < closest) {
+      marker = m;
+      closest = distance;
+    }
+  }
+  const target = marker ?? vehicleAt([x,y], surface) ?? surface ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
     target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
   if(!target||target.kind!=='vehicle'||target.id!==followVehicle){followVehicle=undefined;renderWatch();}
@@ -2863,7 +2917,7 @@ function vehicleAt(point, surface = surfaceAt(point)) {
 map.addEventListener('pointerdown', event => {
   if (event.button !== 0 || !event.isPrimary || drag) return;
   suppressClick = false;
-  const vehicle = !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
+  const vehicle = !layeredView && !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
     ? vehicleAt(pointOnMap(event)) : undefined;
   drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
           mapX: viewport.x, mapY: viewport.y, vehicle, scenario: frame?.scenario,

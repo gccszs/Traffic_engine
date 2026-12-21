@@ -13,7 +13,7 @@ const evidence = path.join(root, 'build', 'verification', 'browser');
 // Sample the real canvas on both sides of a deck edge, independent of the theme or car artwork.
 async function checkLayerOcclusion(page) {
   const result = await page.evaluate(() => {
-    const saved = {frame, viewport, mapFitScale, selection, vehiclePoses};
+    const saved = {frame, viewport, mapFitScale, selection, vehiclePoses, layeredView};
     const lower = {id: 101, link_id: 1, speed: 0, x: 0, y: 0};
     const upper = {...lower, id: 102, link_id: 2};
     const pixel = x => {
@@ -23,6 +23,7 @@ async function checkLayerOcclusion(page) {
     };
     const pick = x => vehicleAt(mapToScreen(x, 0))?.id ?? null;
     try {
+      switchView(false);
       const ground = {id: 1, lanes: 1, points: [[-50, 5], [50, 5]]};
       const bridge = {id: 2, layer: '2', lanes: 1, points: [[-5, -50], [-5, 50]]};
       const render = (vehicles, links = [bridge, ground], junctions = []) => {
@@ -44,6 +45,19 @@ async function checkLayerOcclusion(page) {
       const partial = pixel(-4) === inside && pixel(-6) !== outside && pick(-4) === null && pick(-6) === lower.id;
       render([upper, lower]);
       const visible = pixel(0) !== deck && pick(0) === upper.id;
+      // A layered view lifts the deck and its traffic together, preserving the ground vehicle.
+      const snapshot = JSON.stringify(frame);
+      switchView(true);
+      drawMap();
+      const [x,y] = mapToScreen(0,0);
+      const elevated = objectToScreen({kind:'vehicle',id:upper.id}, 0, 0);
+      const layered = bridgeMarkers.length === 1 && bridgeMarkers[0].id === lower.id &&
+        bridgeMarkers[0].center[0] === x && bridgeMarkers[0].center[1] === y &&
+        elevated[1] < y && vehicleAt(elevated)?.id === upper.id &&
+        surfaceAt(elevated)?.id === bridge.id && JSON.stringify(frame) === snapshot;
+      render([{...lower, x: 20}]);
+      const cleared = bridgeMarkers.length === 0 && document.querySelector('#bridge-locate').disabled;
+      switchView(false);
       render([lower], [ground, {...bridge, layer: '-1'}]);
       const tunnel = pick(0) === lower.id && pixel(0) !== deck;
       const split = [ground, {...bridge, points: [[-5,-50], [-5,-6]], end_junction: 7},
@@ -53,13 +67,15 @@ async function checkLayerOcclusion(page) {
       const junction = pixel(0) === deck && pick(0) === null;
       render([{...upper, in_cross: true, link_id: -1, cross_id: 7}, lower], split, junctions);
       const onDeck = pixel(0) !== deck && pick(0) === upper.id;
-      return {hidden, noHiddenHit, partial, visible, tunnel, junction, onDeck};
+      return {hidden, noHiddenHit, partial, visible, layered, cleared, tunnel, junction, onDeck};
     } finally {
+      switchView(saved.layeredView);
       ({frame, viewport, mapFitScale, selection, vehiclePoses} = saved);
       drawMap();
     }
   });
-  assert.deepEqual(result, {hidden:true, noHiddenHit:true, partial:true, visible:true, tunnel:true, junction:true, onDeck:true});
+  assert.deepEqual(result, {hidden:true, noHiddenHit:true, partial:true, visible:true, layered:true, cleared:true,
+    tunnel:true, junction:true, onDeck:true});
 }
 
 async function checkResponsiveMap(page) {

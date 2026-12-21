@@ -526,7 +526,7 @@ class SandboxIntegration(unittest.TestCase):
 
     def test_live_client_stays_paired_with_server_after_checkout_changes(self):
         self.assertEqual(json.loads(self.read('/api/state'))['map_api_version'], 2)
-        paths = ['/', '/sandbox.js', '/neighborhood.js', '/sandbox.css']
+        paths = ['/', '/sandbox.js', '/scene3d.js', '/neighborhood.js', '/sandbox.css']
         original = {path:self.read(path) for path in paths}
         with patch('sandbox_server.ROOT', ROOT / 'missing-checkout'):
             for path in paths:
@@ -810,7 +810,10 @@ class SandboxIntegration(unittest.TestCase):
         self.assertIn(91,[f['state']['step'] for f in page['frames']])
         self.assertEqual(change('delete',copy)[0],200)
         self.assertEqual(self.request('/api/replays/window?id='+copy)[0],400)
-        self.assertNotIn(b'src="/neighborhood.js"',self.read('/api/replay.html'))
+        replay = self.read('/api/replay.html')
+        self.assertNotIn(b'src="/neighborhood.js"', replay)
+        self.assertNotIn(b'src="/scene3d.js"', replay)
+        self.assertIn(b'function bridgeScene(', replay)
         self.command('stop')
         root=self.server.sandbox.replay_root
         reopened=ReplayLibrary(root)
