@@ -73,7 +73,7 @@ std::deque<PendingSignalCommand> g_pending_signals;
 uint64_t g_next_command_id = 1, g_state_version = 0;
 
 // 向外部发送仿真结果
-void SendOpeMsg(std::string msg, std::string addition)
+void SendOpeMsg(const std::string& msg, const std::string& addition)
 {
 	//LOG_DEBUG("[#] " << __FUNCTION__ << "[Msg: " << msg << " Add: " << addition << "]");
 	//重新封装
@@ -89,8 +89,12 @@ void SendOpeMsg(std::string msg, std::string addition)
 		}
 	}
 	*/
-	boost::format data_wrapper = boost::format("{\"type\":\"frontend\", \"ope\":\"%1%\", \"time\":%2%, \"data\":%3%}");
-	std::string data_str = boost::str(data_wrapper % addition % SimUtils::TimestampConvert("-1", "milliseconds") % msg);
+    // The payload is already JSON. Copy it directly into the wire envelope once.
+    const auto timestamp = SimUtils::TimestampConvert("-1", "milliseconds");
+    std::string data_str;
+    data_str.reserve(msg.size() + addition.size() + timestamp.size() + 48);
+    data_str.append("{\"type\":\"frontend\", \"ope\":\"").append(addition)
+            .append("\", \"time\":").append(timestamp).append(", \"data\":").append(msg).push_back('}');
 	if (g_bws != nullptr) {
 		g_bws->send_text(data_str);
 	}
@@ -367,7 +371,9 @@ std::string HandleOpe(std::string msg, std::string addition)
         if (ope_args.if_contains("Offset")) offset = ope_args.at("Offset").as_int64();
         if (ope_args.if_contains("Limit")) limit = ope_args.at("Limit").as_int64();
         if (offset < 0 || limit < 1 || limit > 1000) throw std::invalid_argument("Invalid snapshot page");
-        boost::json::object state;
+        // All snapshot storage is released together after serialization.
+        boost::json::monotonic_resource snapshot;
+        boost::json::object state(18, &snapshot);
         state["result"] = "state";
         state["step"] = simu_time;
         state["version"] = g_state_version;
@@ -387,14 +393,16 @@ std::string HandleOpe(std::string msg, std::string addition)
                 {"meters_per_coordinate", meters_per_coordinate}};
         }
         state["pending_commands"] = g_pending_models.size() + g_pending_signals.size();
-        boost::json::array vehicles;
+        boost::json::array vehicles(&snapshot);
+        vehicles.reserve((std::min)(static_cast<size_t>(limit), g_all_vehs.size()));
         int64_t active = 0;
         for (const auto& info : g_all_vehs) {
             if (!info.is_in_network || !info.p_veh) continue;
             auto index = active++;
             if (index < offset || index - offset >= limit) continue;
             const auto* v = info.p_veh;
-            boost::json::object item;
+            // Reserve for the full road snapshot, including optional coach fields.
+            boost::json::object item(coach_trial.enabled ? 23 : 14, &snapshot);
             item["id"] = info.veh_id;
             if (coach_trial.enabled) {
                 item["vehicle_type"] = v->Veh_Type == 3 ? "coach" : "car";
@@ -450,7 +458,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         state["seed"] = g_random_seed ? boost::json::value(*g_random_seed) : boost::json::value(nullptr);
         state["offset"] = offset;
         state["vehicles"] = std::move(vehicles);
-        boost::json::array origins;
+        boost::json::array origins(&snapshot);
         for (int link_id = 0; link_id < G_Link_Number; ++link_id) {
             auto* link = Link_Array[link_id];
             if (!link || !link->Is_Origin || link->Origin_Number != 1 || !link->Origin_Array[0] ||
