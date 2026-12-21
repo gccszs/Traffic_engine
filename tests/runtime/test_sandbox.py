@@ -858,6 +858,32 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(state['generated_vehicles'],0)
         self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
 
+    def test_multiple_exits_survive_neighborhood_load_and_demand_change(self):
+        sandbox = self.server.sandbox
+        preview = sandbox.preview_neighborhood(dict(selection='-122.4238,37.7675,-122.421,37.7704',
+                                                     preset='duboce', complete_edges=True))
+        entry = next(e for e in preview['boundaries']['entries'] if len(e['reachable']) >= 3)
+        exits = entry['reachable'][::2]
+        payload = dict(preview_id=preview['preview_id'], seed=723,
+                       assignments=[dict(entry=entry['id'], exits=exits, rate=11)])
+        status,body = self.request('/api/roadnet/neighborhood/compile',json.dumps(payload).encode())
+        self.assertEqual(status,200,body[:200])
+        job = json.loads(body)
+        frame = self.command('load_job', job_id=job['job_id'], seed=723)
+        targets = [job['provenance']['edge_ids'][key] for key in exits]
+        self.assertEqual(frame['geometry']['boundary_routes'], {str(entry['link_id']):targets})
+        self.assertEqual(frame['geometry']['district']['truncated_roads'], 0)
+        self.assertTrue(any(end['at_crop'] for link in frame['geometry']['links'] for end in link.get('completed', [])))
+        self.command('demand', link_id=entry['link_id'], vehicles_per_minute=15, expected_step=0)
+        observed = {}
+        for _ in range(30):
+            state = self.command('step', count=1)['state']
+            for vehicle in state['vehicles']:
+                observed[vehicle['id']] = vehicle['destination_link_id']
+        self.assertGreaterEqual(len(observed), len(targets))
+        self.assertEqual([observed[k] for k in sorted(observed)],
+                         [targets[i % len(targets)] for i in range(len(observed))])
+
     def test_place_lookup_validates_limits_and_caches(self):
         import osm_roadnet as osm
         osm._lookup_places.cache_clear()

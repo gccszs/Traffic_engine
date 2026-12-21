@@ -356,7 +356,7 @@
   function explainBorder() {
     const mode = $('border').value;
     $('border-help').textContent = mode === 'complete' ?
-      '沿 OSM 道路寻找 150 m 内的共享节点或原始端点。补不全的路段标紫，禁止发车。' :
+      '沿原路查到共享节点或端点。框外超过 150 米或 128 个折点时，车辆在选框边缘进出。紫色表示无法核实的路段。' :
       mode === 'keep' ? '紫色截断段可驶出，不生成来车。只有完整路段可作为入口。' :
       (screenshot ? '截图没有框外 OSM 节点。' : '') + '移除截断路段，保留靠近中心的连通路网。';
   }
@@ -683,9 +683,10 @@
 
   let routeRows=[];
   function assignments(){
-    return routeRows.filter(r=>r.dest.value).map(r=>({
-      entry:r.entry.id,exit:r.dest.value,rate:r.rate.valueAsNumber
-    }));
+    return routeRows.map(({entry, choices, rate}) => ({
+      entry: entry.id, exits: choices.filter(input => input.checked).map(input => input.value),
+      rate: rate.valueAsNumber
+    })).filter(row => row.exits.length);
   }
   function checkRoutes(){
     const active=assignments();
@@ -693,7 +694,7 @@
     const valid=active.length && active.some(r=>r.rate>0) &&
       active.every(r=>Number.isInteger(r.rate)&&r.rate>=0&&r.rate<=60);
     $('route-status').textContent=valid?'已启用 '+enabled.length+' 个入口 · 合计 '+
-      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分':!routeRows.length && preview?.roads.some(road => road.truncated)
+      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分 · '+new Set(enabled.flatMap(r=>r.exits)).size+' 个出口':!routeRows.length && preview?.roads.some(road => road.truncated)
       ? '没有可发车的完整道路。请扩大选框。' : '至少保留一个有流量的可达入口，每分钟 0–60 辆。';
     $('run').disabled = $('start').disabled = busy || !valid;
     return valid;
@@ -703,11 +704,11 @@
     $('boundary-title').textContent = internal ? '内部起终点 · 试跑推断' :
       entries.length+' 个候选入口 · '+exits.length+' 个候选出口';
     $('route-help').textContent = internal ?
-      '没有可达的边界入口，暂从完整路段内部发车。可改选终点。' :
-      '青色为入口，橙色为出口，暗色未启用。优先跨越街区，每个入口默认 6 辆/分。可停用入口或改选出口。';
+      '没有可达的边界入口，暂从完整路段内部发车。默认使用一个推断终点，可多选轮流前往。' :
+      '青色为入口，橙色为出口。每个入口默认 6 辆/分，车辆轮流前往所有勾选的可达出口。展开可多选，清空即停用该入口。';
     routeRows=entries.map(entry=>{
       const row=document.createElement('div'),label=document.createElement('button');
-      const dest=document.createElement('select'),rate=document.createElement('input');
+      const dest=document.createElement('details'),rate=document.createElement('input');
       label.type='button';
       label.textContent='入 R'+entry.link_id+' · '+entry.name;
       const focus=()=>{
@@ -716,20 +717,46 @@
         paintResult();
       };
       label.onclick=focus;
-      dest.setAttribute('aria-label','入口 R'+entry.link_id+' 的出口');
-      for(const id of entry.reachable){
-        const out=byId.get(id);
-        dest.add(new Option('出 R'+out.link_id+' · '+out.name,id));
+      const summary=document.createElement('summary');
+      dest.append(summary);
+      function checkbox(text, checked) {
+        const option=document.createElement('label'), input=document.createElement('input');
+        input.type='checkbox';
+        input.checked=checked;
+        option.append(input,text);
+        dest.append(option);
+        return input;
       }
-      dest.add(new Option(entry.reachable.length?'停用此入口':'没有可达出口',''));
-      dest.disabled=!entry.reachable.length;
+      const all=entry.reachable.length>1 ? checkbox('全选',false) : null;
+      const choices=entry.reachable.map((id,index)=>{
+        const out=byId.get(id);
+        const input=checkbox('出 R'+out.link_id+' · '+out.name,!internal || index===0);
+        input.value=id;
+        return input;
+      });
       rate.type='number';rate.min=0;rate.max=60;rate.step=1;rate.value=6;
-      rate.disabled=!dest.value;
       rate.setAttribute('aria-label','R'+entry.link_id+' 每分钟车辆');
-      dest.onchange=()=>{rate.disabled=!dest.value;checkRoutes();focus();};
+      function updateExits(){
+        const checked=choices.filter(input=>input.checked);
+        rate.disabled=!checked.length;
+        if(all){
+          all.checked=checked.length===choices.length;
+          all.indeterminate=!!checked.length && !all.checked;
+        }
+        summary.textContent=!checked.length?'已停用':checked.length===1?
+          '出 R'+byId.get(checked[0].value).link_id:'已选 '+checked.length+'/'+choices.length+' 个出口';
+        summary.setAttribute('aria-label','入口 R'+entry.link_id+' 的出口，'+summary.textContent);
+      }
+      dest.onchange=event=>{
+        if(event.target===all) for(const input of choices) input.checked=all.checked;
+        updateExits();checkRoutes();focus();
+      };
+      updateExits();
       rate.oninput=()=>{checkRoutes();paintResult();};
-      row.append(label,dest,rate);
-      return {row,entry,dest,rate};
+      const unavailable=document.createElement('span');
+      unavailable.textContent='没有可达出口';
+      row.append(label,choices.length?dest:unavailable,rate);
+      return {row,entry,choices,rate};
     });
     $('routes').replaceChildren(...routeRows.map(r=>r.row));
     checkRoutes();
@@ -740,6 +767,8 @@
     const inlets=new Map(preview.boundaries.entries.map(e=>[e.id,e]));
     const outlets=new Map(preview.boundaries.exits.map(e=>[e.id,e]));
     const active=assignments().filter(r=>r.rate>0);
+    const enabledEntries=new Set(active.map(r=>r.entry));
+    const enabledExits=new Set(active.flatMap(r=>r.exits));
     ctx.save();
     for(const road of preview.roads)for(const edge of road.edges){
       const line=edge.points.map(at);
@@ -749,7 +778,7 @@
         const [x,y]=start?line[0]:line.at(-1);
         const [a,b]=start?line[1]:line.at(-2);
         const theta=Math.atan2(start?b-y:y-b,start?a-x:x-a);
-        const enabled=active.some(r=>(start?r.entry:r.exit)===edge.id);
+        const enabled=(start?enabledEntries:enabledExits).has(edge.id);
         if (preview.boundaries.internal && !enabled) continue;
         const dx=Math.cos(theta),dy=Math.sin(theta);
         const px=x+(start?1:-1)*dx*12+dy*6, py=y+(start?1:-1)*dy*12-dx*6;

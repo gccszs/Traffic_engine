@@ -233,32 +233,33 @@ def lane_info(tags, sign, directed):
     return 1, '试跑默认值', turns
 
 
-# Only the part of an existing OSM way between the crop and the next
-# known terminal may be added. Do not create intersections outside the box.
+# Limit the geometry added to the scene, independently of how far the
+# original way must be followed to verify an entry or exit.
 MAX_EXTENSION_M = 150
+MAX_EXTENSION_POINTS = 128
 
 
-def extend_way(cut, refs, coords, nodes, references, bounds, project, lon_scale):
-    _, _, offset, side = cut.split(':')
-    step = -1 if side == 'a' else 1
-    index = int(offset) + int(step == 1)
-    # Measure from the actual frame crossing, not the last interior sample.
-    segment = clip(coords[int(offset)], coords[int(offset)+1], bounds)
-    previous = segment[0 if side == 'a' else 1]
+def extend_way(index, step, previous, refs, coords, nodes, references, bounds, project, lon_scale):
+    """Trace from the exact frame crossing out to the first verified terminal."""
     added, distance = [], 0.
+    first = index
     while 0 <= index < len(refs):
         ref, point = refs[index], coords[index]
         if type(ref) is not int or point is None:
             return None, '缺少框外 OSM 节点或坐标'
-        if inside(point, bounds) or (added and clip(previous, point, bounds)):
+        if inside(point, bounds) or (index != first and clip(previous, point, bounds)):
             return None, '道路重新进入选框，无法确定独立端点'
         tags = nodes.get(ref, {}).get('tags', {})
         if tags_forbidden(tags) or tags.get('barrier'):
             return None, '框外存在通行限制'
         distance += math.hypot((point[0]-previous[0])*lon_scale, (point[1]-previous[1])*111195)
-        if distance > MAX_EXTENSION_M or len(added) >= 128:
-            return None, f'原始端点超过 {MAX_EXTENSION_M} m 或折点过多'
-        added.append(project(point))
+        if added is not None:
+            if distance > MAX_EXTENSION_M or len(added) >= MAX_EXTENSION_POINTS:
+                # Discard the entire tail. Vehicles cross at the crop, never
+                # at an arbitrary intermediate bend on the way to the node.
+                added = None
+            else:
+                added.append(project(point))
         if index in (0, len(refs)-1) or references[ref] > 1:
             return dict(points=added, node=ref, length_m=round(distance, 1)), None
         previous = point
@@ -305,6 +306,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 references.update({ref for ref in refs if type(ref) is int})
     touches = Counter()
     seen_ways = set()
+    way_ends = {}
 
     def note(kind, identifier, reason, point=None):
         issues.append(dict(kind=kind, id=str(identifier), reason=reason, point=point))
@@ -348,34 +350,58 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
         type_counts[tags['highway']] += 1
         if tags['highway'] not in selected:
             continue
+        # A bridge or tunnel is often a separately named way. Only its real
+        # endpoints can continue onto a surface way, never a crossing mid-span.
+        for ref in (refs[0], refs[-1]):
+            if type(ref) is int:
+                way_ends[way_id, str(ref)] = tags
         if any(point is None for point in coords):
             note('road', way_id, '部分节点缺少坐标，缺口两侧保持断开。', start_point)
         if any(isinstance(ref, str) for ref in refs):
             note('road', way_id, '仅有线形，缺少共享节点 ID，无法确认与其他道路相连。', start_point)
+
+        def endpoint(index, step, point, cut_key):
+            ref = refs[index]
+            if inside(coords[index], bounds):
+                key = str(ref)
+                adjacent = index + step
+                has_next = 0 <= adjacent < len(coords)
+                on_frame = not (w < coords[index][0] < e and s < coords[index][1] < n)
+                if has_next and coords[adjacent] is None:
+                    truncated.add((way_id, key))
+                    return key
+                if not on_frame:
+                    return key
+                # The clipper omits zero-length contacts. A real node exactly
+                # on the frame can be a terminal or have a further outside leg.
+                node_tags = nodes.get(ref, {}).get('tags', {})
+                if not complete_edges or type(ref) is not int or tags_forbidden(node_tags) or node_tags.get('barrier'):
+                    truncated.add((way_id, key))
+                    return key
+                if not has_next or references[ref] > 1 or inside(coords[adjacent], bounds):
+                    return key
+                index = adjacent
+            truncated.add((way_id, cut_key))
+            if complete_edges:
+                extra, reason = extend_way(index, step, point, refs, coords, nodes, references, bounds, project, lon_scale)
+                if extra:
+                    extensions[cut_key] = extra
+                else:
+                    failures[cut_key] = reason
+            return cut_key
+
         runs = []
         previous = -2
         for i, (a, b) in pairs:
-            u = str(refs[i]) if inside(coords[i], bounds) else f'cut:{way_id}:{i}:a'
-            v = str(refs[i+1]) if inside(coords[i+1], bounds) else f'cut:{way_id}:{i}:b'
+            u = endpoint(i, -1, a, f'cut:{way_id}:{i}:a')
+            v = endpoint(i+1, 1, b, f'cut:{way_id}:{i}:b')
             points[u], points[v] = project(a), project(b)
-            for node, point, index in ((u, a, i-1), (v, b, i+2)):
-                if (not (w < point[0] < e and s < point[1] < n)
-                        or node.startswith('cut:') or (0 <= index < len(coords) and coords[index] is None)):
-                    truncated.add((way_id, node))
             if runs and previous + 1 == i and runs[-1][-1] == u:
                 runs[-1].append(v)
             else:
                 runs.append([u, v])
             previous = i
         for run in runs:
-            if complete_edges:
-                for node in (run[0], run[-1]):
-                    if node.startswith('cut:'):
-                        extra, reason = extend_way(node, refs, coords, nodes, references, bounds, project, lon_scale)
-                        if extra:
-                            extensions[node] = extra
-                        else:
-                            failures[node] = reason
             touches.update(run)
             touches[run[0]] += 1
             touches[run[-1]] += 1
@@ -426,8 +452,10 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                             continue
                         extra = extensions[node]
                         added = extra['points']
-                        shape = shape + added if side else added[::-1] + shape
-                        completed.append({'node':extra['node'], 'length_m':extra['length_m'], 'side':side})
+                        if added is not None:
+                            shape = shape + added if side else added[::-1] + shape
+                        completed.append(dict(node=extra['node'], length_m=extra['length_m'],
+                                              side=side, at_crop=added is None))
                     shape = [pt for j, pt in enumerate(shape) if not j or pt != shape[j-1]]
                     ends = tuple(f"outer:{extensions[node]['node']}:{node[4:]}" if node in extensions else node
                                  for node in ends)
@@ -548,12 +576,28 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                                           tagged=signals, policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if signals else '单车依次通过',
                                           reason='现场配时未知，使用试跑配时。' if signals else None), stop=tags.get('highway') == 'stop'))
 
+    def structure(tags):
+        return any(tags.get(tag) not in {None, 'no'} for tag in ('bridge', 'tunnel'))
+
+    def layer_continuation(junction, start, end, angle):
+        if abs(angle) > 35:
+            return False
+        key = junction['id']
+        a, b = way_ends.get((start['way_id'], key)), way_ends.get((end['way_id'], key))
+        if not a or not b:
+            return False
+        if a.get('name') and a['name'] == b.get('name'):
+            return True
+        if junction['arms'] != 2 or a['highway'] != b['highway']:
+            return False
+        return ((structure(a) and end['layer'] == '0' and not structure(b)) or
+                (structure(b) and start['layer'] == '0' and not structure(a)))
+
     movements = []
     for junction in junctions:
         key = junction['id']
         for start in incoming[key]:
             a, b = start['points'][-2:]
-            options = defaultdict(list)
             for end in outgoing[key]:
                 if end['target'] == start['source']:
                     continue
@@ -580,7 +624,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 elif start['id'] in blocked or tags_forbidden(near_node(key)):
                     reason = '入口限制需要人工确认。'
                 elif (start['layer'] != end['layer'] and not (start['ramp'] or end['ramp'])
-                      and not (start['road_name'] and start['road_name'] == end['road_name'])):
+                      and not layer_continuation(junction, start, end, angle)):
                     reason = '道路层级不同，缺少可确认的匝道或道路延续，保持断开。'
                 elif not eligible:
                     reason = '原始车道转向标签未开放此转向。'
@@ -591,13 +635,6 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                                 '试跑默认值' if turn == 'left' else '推断',
                                 enabled=reason is None, reason=reason)
                 movements.append(movement)
-                if not reason:
-                    options[turn].append((abs(angle), movement))
-            for turn, candidates in options.items():
-                # The native route representation has one target per turn class.
-                candidates.sort(key=lambda item: (abs(item[0] - (0 if turn == 'through' else 90)), item[1]['target']))
-                for _, movement in candidates[1:]:
-                    movement.update(enabled=False, reason='同一入口有多个同类方向，试跑只能接入其中一个。')
 
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
                 road_types=sorted(selected), road_type_counts=dict(type_counts),

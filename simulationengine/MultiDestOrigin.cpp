@@ -43,10 +43,20 @@ void CMultiDestOrigin::Set_Trial_Destinations(int straight, int left, int left_p
     std::map<int, float> next{{straight, 1.0f - share}};
     if (left_percent) next.emplace(left, share);
     End_Links.swap(next);
+    rotation.clear();
+}
+
+void CMultiDestOrigin::Set_Round_Robin(const std::vector<distributionParm>& destinations)
+{
+    rotation.clear();
+    rotation.reserve(destinations.size());
+    for (const auto& entry : destinations) rotation.push_back(entry.dest);
 }
 
 int CMultiDestOrigin::Get_End_Link()
 {
+    // A blocked departure must not consume the next exit's share.
+    if (!rotation.empty()) return rotation[generated_count % rotation.size()];
 	uniform_real_distribution<float> distribution(0.0, 1.0);
 
 	float number = distribution(destination_generator());

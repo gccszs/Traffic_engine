@@ -131,7 +131,7 @@ def compile_neighborhood(preview, output):
     options = boundary_options(preview)
     destinations, rates = select_routes(preview, options=options)
     trial_internal = options['internal']
-    trial_exits = set(destinations.values())
+    trial_exits = {target for targets in destinations.values() for target in targets}
 
     road, od = ET.Element('Data'), ET.Element('Data')
     for key, index in boundaries.items():
@@ -190,12 +190,18 @@ def compile_neighborhood(preview, output):
     matrix = ET.SubElement(od, 'OD')
     for key, index in edge_ids.items():
         origin = row(matrix, 'orgin', orginID=index)
-        dest = destinations.get(key, key)
-        row(origin, 'dist', dest=edge_ids[dest], percent=1)
+        targets = destinations.get(key, [key])
+        if len(targets) > 1:
+            origin.set('allocation', 'round_robin')
+        for target in targets:
+            row(origin, 'dist', dest=edge_ids[target], percent=1 / len(targets))
 
     manifest = {'profile': 'osm-neighborhood-v1', 'runtime_requirements': RUNTIME,
                 'junction_ids': junction_ids, 'edge_ids': edge_ids,
-                'junction_repair': repair, 'destinations': destinations,
+                'junction_repair': repair,
+                # Preserve the original manifest format for single-exit routes.
+                'destinations': {key: targets[0] if len(targets) == 1 else targets
+                                 for key, targets in destinations.items()},
                 'trial_internal_od': bool(trial_internal),
                 'provenance': preview}
     return write_compiled(output, road, od, manifest)

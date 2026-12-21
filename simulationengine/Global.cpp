@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Global.h"
 #include <limits>
+#include <algorithm>
 #include <queue>
 #include <unordered_map>
 #include <list>
@@ -282,8 +283,8 @@ Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_I
             if (explicit_routes) {
                 const auto* road = Link_Array[from];
                 if (road->Explicit_Approach)
-                    for (int id : {road->Next_Left_Link, road->Next_Straight_Link, road->Next_Right_Link})
-                        relax(id);
+                    for (const auto& movement : road->Explicit_Movements)
+                        relax(movement.first);
             } else {
                 for (int id : routing.outgoing.at(from)) relax(id);
             }
@@ -336,10 +337,10 @@ char Explicit_Signal_Color(int link_id, int step)
 bool Allows_Explicit_Turn(int link_id, int lane_id, int next)
 {
     const auto* link = Link_Array[link_id];
-    const auto* lane = Lane_Array[link_id][lane_id];
-    return (lane->Left_Turn && link->Next_Left_Link == next) ||
-        (lane->Straight_Turn && link->Next_Straight_Link == next) ||
-        (lane->Right_Turn && link->Next_Right_Link == next);
+    const auto movement = link->Explicit_Movements.find(next);
+    if (movement == link->Explicit_Movements.end()) return false;
+    const auto& lanes = movement->second.lanes;
+    return std::binary_search(lanes.begin(), lanes.end(), lane_id);
 }
 
 bool Have_Space_In_Target_Lane(int Link_ID, int Lane_ID, int Cell_ID)

@@ -227,6 +227,7 @@ struct webParm
 };
 // Keep the exported webParm layout intact for legacy DLL callers.
 struct NetworkOD {
+    bool roundRobin = false;
     int orgin = -1;
     std::string inputPath;
     std::vector<distributionParm> dist;

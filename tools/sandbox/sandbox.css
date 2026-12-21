@@ -526,7 +526,12 @@ body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 #district-routes > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) 82px; align-items:center; gap:7px; margin:6px 0; }
 #district-routes > div > * { width:100%; min-width:0; font-size:13px; }
 #district-routes button { color:var(--accent); text-align:left; overflow-wrap:anywhere; }
-#district-routes select { color:var(--warning); }
+#district-routes > div:has(details[open]) { align-items:start; }
+#district-routes summary { cursor:pointer; color:var(--warning); line-height:1.5; padding:6px 3px; }
+#district-routes details[open] { padding-bottom:4px; border-bottom:1px solid var(--control-line); }
+#district-routes label { display:flex; align-items:center; gap:6px; cursor:pointer; overflow-wrap:anywhere; padding:5px 2px; }
+#district-routes input[type=checkbox] { flex:none; width:16px; height:16px; min-height:0; margin:0; accent-color:var(--accent); }
+#district-routes span { color:var(--muted); }
 #district-route-status { display:block; margin-top:9px; color:var(--info); }
 @media(max-width:620px){#district-routes > div{grid-template-columns:minmax(0,1fr) 72px;}#district-routes button{grid-column:1/-1;}}
 
@@ -536,7 +541,7 @@ body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 @container (max-width:400px) {
   #district-routes > div { grid-template-columns:minmax(0,1fr) 64px; gap:5px; border-bottom:1px solid var(--control-line); padding-bottom:6px; }
   #district-routes button { grid-column:1/-1; }
-  #district-routes select, #district-routes input { padding:4px; }
+  #district-routes input[type=number] { padding:4px; }
   .boundary-routes { padding:7px; }
   #district-result-map { height:250px; }
 }

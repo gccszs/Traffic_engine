@@ -1171,8 +1171,10 @@ class Sandbox:
                         'screenshot':bool(provenance.get('image_size')),
                         'automatic':provenance.get('automatic', False),
                     }
-                geometry['boundary_routes'] = {compiled['edge_ids'][origin]:compiled['edge_ids'][dest]
-                                               for origin,dest in compiled['destinations'].items()}
+                ids = compiled['edge_ids']
+                geometry['boundary_routes'] = {
+                    ids[origin]: [ids[key] for key in dest] if isinstance(dest, list) else ids[dest]
+                    for origin, dest in compiled['destinations'].items()}
                 roads_by_link = {compiled['edge_ids'][edge['id']]: (i, road)
                                  for i, road in enumerate(provenance['roads']) for edge in road['edges']}
                 for link in geometry['links']:

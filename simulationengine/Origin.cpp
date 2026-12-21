@@ -171,6 +171,7 @@ void COrigin::Produce_Veh()
         Lane_Array[Located_Link_ID][Load_Lane_ID]->Lane_Cell[Located_Cell_ID]->PutVehInCell(p);
 		std::unique_lock<std::mutex> lck(in_vehicle_number);
 		Total_Veh_Number++;
+        ++generated_count;
         if (trial) {
             ++trial_departures;
             p->trial_origin_ordinal = ordinal;

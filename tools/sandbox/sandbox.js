@@ -520,7 +520,7 @@ function renderDemand() {
   element('demand-form').hidden = !origins.length;
   element('demand-hint').textContent = !origins.length ? '请载入含可编辑入口的场景。' :
     '暂停后可修改到达率，下一仿真步采用新值。';
-  const key = JSON.stringify([frame.scenario, origins]);
+  const key = JSON.stringify([frame.run_id, frame.scenario, origins]);
   if (key === originKey) return;
   originKey = key;
   element('flow-template').href='data:text/csv;charset=utf-8,'+encodeURIComponent(
@@ -530,7 +530,8 @@ function renderDemand() {
   picker.replaceChildren(...origins.map(origin => {
     const label = frame.geometry.links.find(link => link.id === origin.link_id)?.label;
     const exit=frame.geometry.boundary_routes?.[origin.link_id];
-    return new Option('R'+origin.link_id+(exit!=null?' → R'+exit:'')+(label?' · '+label:''), origin.link_id);
+    const targets=Array.isArray(exit)?exit.join('、R'):exit;
+    return new Option('R'+origin.link_id+(targets!=null?' → R'+targets:'')+(label?' · '+label:''), origin.link_id);
   }));
   if (origins.some(origin => String(origin.link_id) === selected)) picker.value = selected;
   setOriginRate();
@@ -2555,7 +2556,8 @@ function cropFill(road) {
 function cropDescription(road) {
   if (road.truncated) return '截断路段 · 禁止发车，允许驶出。' + (road.cut_reason ? road.cut_reason + '。' : '');
   return (road.completed ?? []).map(end =>
-    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node + '。').join('');
+    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node +
+    (end.at_crop ? '，车辆在选框边缘进出，框外路段不计入行程。' : '。')).join('');
 }
 
 function showCropKey(prefix, completed, truncated) {
@@ -2566,7 +2568,7 @@ function showCropKey(prefix, completed, truncated) {
   const action = prefix === 'map' ? '点击逐段定位。' : '';
   if (completed) {
     complete.textContent = '原路补全 ' + completed;
-    complete.title = action + '按物理路段计数。虚线为原选框，绿色沿 OSM 道路补至框外节点。';
+    complete.title = action + '按物理路段计数。虚线为原选框，绿色表示已沿原路补全，较远的端点在框边收发车。';
   }
   if (truncated) {
     cut.textContent = '截断禁发 ' + truncated;

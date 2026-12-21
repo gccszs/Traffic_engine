@@ -1532,6 +1532,8 @@ void CSimuFun::Get_XML_SimConfig() {
 		if (found == flows.end()) throw std::invalid_argument("Missing flow roadID " + std::to_string(id));
 		// Keep the complete generation policy aligned with its OD row, even for sparse road IDs.
 		webParmInfo.od[i].orgin = id;
+        std::unique_ptr<xmlChar, decltype(xmlFree)> allocation(xmlGetProp(row, BAD_CAST "allocation"), xmlFree);
+        webParmInfo.od[i].roundRobin = allocation && xmlStrEqual(allocation.get(), BAD_CAST "round_robin");
 		webParmInfo.flow[i] = found->second;
 		cur = row->children;
         int count = 0;
@@ -2211,8 +2213,11 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 				throw std::runtime_error("Invalid explicit movement");
 			auto* link = Link_Array[source];
 			int& next = turn == 'L' ? link->Next_Left_Link : turn == 'S' ? link->Next_Straight_Link : link->Next_Right_Link;
-			if (next >= 0) throw std::runtime_error("Duplicate explicit movement class");
-			next = target;
+            // Keep the legacy single-turn fields for the Berlin trial API.
+            // Explicit routing and connectors use every distinct target.
+            if (next < 0) next = target;
+            if (link->Explicit_Movements.count(target))
+                throw std::runtime_error("Duplicate explicit movement target");
             std::vector<int> selected;
             if (listed) {
                 std::unique_ptr<xmlChar, decltype(xmlFree)> ids(xmlGetProp(move, BAD_CAST "lane_ids"), xmlFree);
@@ -2240,6 +2245,9 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 				if (turn == 'S') entry->Straight_Turn = true;
 				if (turn == 'R') entry->Right_Turn = true;
 			}
+            ChargeNetwork(1, sizeof(CLink::Movement) + 64);
+            ChargeNetwork(selected.capacity(), sizeof(int));
+            link->Explicit_Movements.emplace(target, CLink::Movement{turn, std::move(selected)});
 		}
 	}
 	// Commit only after validating every intersection, including gaps between slots.
@@ -2865,22 +2873,12 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 			{
 				auto* link = Link_Array[source];
 				if (link->End_Object != Cross_Array[cross_i]) continue;
-				for (int lane = 0; lane < link->Lane_Number; ++lane)
-				{
-					const auto* entry = Lane_Array[source][lane];
-					const int targets[] = {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link};
-					const bool allowed[] = {entry->Left_Turn, entry->Straight_Turn, entry->Right_Turn};
-					const char turns[] = {'L', 'S', 'R'};
-					for (int turn = 0; turn < 3; ++turn)
-					{
-						if (!allowed[turn] || targets[turn] < 0) continue;
-						const int count = Link_Array[targets[turn]]->Lane_Number;
-						for (int exit = 0; exit < count; ++exit)
-						{
-							Add_Cross_Lane(cross_i, cross_lane_id++, source, lane, targets[turn], exit, turns[turn]);
-						}
-					}
-				}
+                for (const auto& [target, move] : link->Explicit_Movements) {
+                    for (int lane : move.lanes) {
+                        for (int exit = 0; exit < Link_Array[target]->Lane_Number; ++exit)
+                            Add_Cross_Lane(cross_i, cross_lane_id++, source, lane, target, exit, move.turn);
+                    }
+                }
 			}
 		}
 		else if (0 == Cross_Array[cross_i]->Cross_type) {
@@ -3427,6 +3425,10 @@ void CSimuFun::Set_OD_On_Link()
         const int index = rows.at(Link_ID);
 		trafficFlowParm& param = webParmInfo.flow[index];
 		CMultiDestOrigin* origin = Own<CMultiDestOrigin>(Link_ID, 0, Demand, false, OD_Maps);
+        if (webParmInfo.od[index].roundRobin) {
+            ChargeNetwork(webParmInfo.od[index].dist.size(), sizeof(int));
+            origin->Set_Round_Robin(webParmInfo.od[index].dist);
+        }
 		origin->Set_Vihecle_Gen_Model(std::move(VehicleGenModel::from(param.policy, param.demand, param.extra)));
 		//online input 
 		if (Is_Online) {

@@ -93,19 +93,25 @@ def select_routes(preview, *, options=None):
     allowed = {e['id']:e['reachable'] for e in options['entries']}
     selected = preview.get('boundary_assignments')
     if selected is None:
-        selected = [{'entry':key,'exit':targets[0],'rate':6}
+        # A closed network has one inferred trial pair, not real exits.
+        selected = [{'entry':key, 'exits':targets[:1] if options['internal'] else targets, 'rate':6}
                     for key,targets in allowed.items() if targets]
     if not isinstance(selected,list) or len(selected)>len(allowed):
         raise ValueError('入口配置无效。')
     destinations, rates = {}, {}
     for row in selected:
-        if (not isinstance(row,dict) or set(row)!={'entry','exit','rate'}
-                or not isinstance(row['entry'],str) or row['entry'] in destinations
-                or row['exit'] not in allowed.get(row['entry'],())):
+        if (not isinstance(row, dict) or set(row) not in ({'entry','exit','rate'}, {'entry','exits','rate'})
+                or not isinstance(row['entry'], str) or row['entry'] in destinations):
             raise ValueError('入口重复或出口不可达，请检查道路方向和转向规则。')
+        targets = row['exits'] if 'exits' in row else [row['exit']]
+        reachable = allowed.get(row['entry'], ())
+        if (not isinstance(targets, list) or not 0 < len(targets) <= len(reachable)
+                or not all(isinstance(key, str) for key in targets)
+                or len(set(targets)) != len(targets) or not set(targets).issubset(reachable)):
+            raise ValueError('出口重复或不可达，请检查道路方向和转向规则。')
         if type(row['rate']) is not int or not 0 <= row['rate'] <= 60:
             raise ValueError('入口流量须为 0–60 辆/分的整数。')
-        destinations[row['entry']] = row['exit']
+        destinations[row['entry']] = targets
         rates[row['entry']] = row['rate']
     if not any(rates.values()):
         raise ValueError('选区内没有可从入口抵达出口的合法路径，或所有入口流量均为零。')
