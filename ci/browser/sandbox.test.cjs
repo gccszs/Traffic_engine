@@ -57,6 +57,53 @@ async function checkLayerOcclusion(page) {
         surfaceAt(elevated)?.id === bridge.id && JSON.stringify(frame) === snapshot;
       render([{...lower, x: 20}]);
       const cleared = bridgeMarkers.length === 0 && document.querySelector('#bridge-locate').disabled;
+      // A long elevated span crosses a wide road. The lifted deck covers a
+      // different lane from the plan view. Neither a sprite nor its selection
+      // outline may bleed through it, even when only the nose is covered.
+      const crossing = [{...bridge, points:[[-5,-250],[-5,250]]},
+        {...ground, lanes:8, points:[[-250,45],[250,45]]}];
+      const underLift = {...lower, x:-15};
+      render([], crossing);
+      viewport.zoom = 3/mapFitScale;
+      drawMap();
+      const solid = pixel(-15), inner = pixel(-19), outer = pixel(-21), fascia = pixel(-9.5);
+      const scene = bridgeScene(frame.geometry,-1);
+      const localLift = scene.onRoad(2,0,0)[1] > 0 && scene.onRoad(2,0,240)[1] === 240;
+      const redraw = vehicles => {
+        frame.state = {vehicles};
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      redraw([underLift]);
+      const opaque = pixel(-15) === solid && pick(-15) === null &&
+        surfaceAt(mapToScreen(-15,0))?.id === bridge.id && bridgeMarkers[0]?.id === lower.id;
+      redraw([{...lower,x:-20}]);
+      const edge = pixel(-19) === inner && pixel(-21) !== outer && pick(-19) === null && pick(-21) === lower.id;
+      redraw([{...lower,x:-9.5}]);
+      const side = pixel(-9.5) === fascia && pick(-9.5) === null;
+      redraw([{...upper,y:-30},underLift]);
+      const stacked = pixel(-15) !== solid && pick(-15) === upper.id && bridgeMarkers[0]?.id === lower.id;
+      const parallel = {...bridge, points:[[-100,3],[100,3]]};
+      render([lower], [ground,parallel]);
+      const parallelLift = bridgeScene(frame.geometry,-1).onRoad(2,0,0)[1] > 0;
+      render([lower], [ground,{...bridge,points:[[70,-50],[70,50]]}]);
+      const isolated = !bridgeScene(frame.geometry,-1).geometry.links[1].heights;
+      // Cars on the outer lane of a rising curve must share its original
+      // cross-sections, even when the projection changes the road direction.
+      const ramp = {...bridge,lanes:3,points:[[-15,-240],[-15,20],[75,185]]};
+      const traffic = [-130,-95,-60,-30,0].map((y,i) => ({...upper,id:201+i,x:13,y,lane_id:2}));
+      render(traffic,[ramp,ground]);
+      const lifted = bridgeScene(frame.geometry,-1);
+      const deckRoad = lifted.geometry.links[0];
+      const lane = new Path2D();
+      for (const [i,[x,y]] of deckRoad.points.entries()) {
+        const [a,b] = deckRoad.deckEdge[i];
+        lane.lineTo(x+(a-x)*2/3,y+(b-y)*2/3);
+      }
+      for (const p of deckRoad.deckEdge.slice().reverse()) lane.lineTo(...p);
+      lane.closePath();
+      const test = document.createElement('canvas').getContext('2d');
+      const onLane = lifted.fleet(traffic).every(v => test.isPointInPath(lane,v.x,v.y));
       switchView(false);
       render([lower], [ground, {...bridge, layer: '-1'}]);
       const tunnel = pick(0) === lower.id && pixel(0) !== deck;
@@ -67,7 +114,8 @@ async function checkLayerOcclusion(page) {
       const junction = pixel(0) === deck && pick(0) === null;
       render([{...upper, in_cross: true, link_id: -1, cross_id: 7}, lower], split, junctions);
       const onDeck = pixel(0) !== deck && pick(0) === upper.id;
-      return {hidden, noHiddenHit, partial, visible, layered, cleared, tunnel, junction, onDeck};
+      return {hidden, noHiddenHit, partial, visible, layered, cleared, localLift, opaque, edge, side,
+        stacked, parallelLift, isolated, onLane, tunnel, junction, onDeck};
     } finally {
       switchView(saved.layeredView);
       ({frame, viewport, mapFitScale, selection, vehiclePoses} = saved);
@@ -75,6 +123,7 @@ async function checkLayerOcclusion(page) {
     }
   });
   assert.deepEqual(result, {hidden:true, noHiddenHit:true, partial:true, visible:true, layered:true, cleared:true,
+    localLift:true, opaque:true, edge:true, side:true, stacked:true, parallelLift:true, isolated:true, onLane:true,
     tunnel:true, junction:true, onDeck:true});
 }
 

@@ -2725,9 +2725,14 @@ function drawMap() {
         Math.hypot(stop[0] - points[0][0], stop[1] - points[0][1]) <
         Math.hypot(stop[0] - points.at(-1)[0], stop[1] - points.at(-1)[1])) points.reverse();
     const line = points.map(point => at(...point));
-    const edge = roadStripe(line, stripeSign * link.lanes * lanePixels);
+    const edge = link.deckEdge ? link.deckEdge.map(p => at(...p)) : roadStripe(line, stripeSign * link.lanes * lanePixels);
+    const stripe = lane => {
+      if (!link.deckEdge) return roadStripe(line, stripeSign * lane * lanePixels);
+      const f = lane / link.lanes;
+      return line.map(([x,y],i) => [x+(edge[i][0]-x)*f,y+(edge[i][1]-y)*f]);
+    };
     const level = Number(link.layer) || 0;
-    const road = {link, line, edge, level};
+    const road = {link, line, edge, level, stripe};
     roads.set(link.id, road);
     layerAt(level).roads.push(road);
     for (const [id, i] of [[link.start_junction, 0], [link.end_junction, line.length - 1]]) {
@@ -2768,12 +2773,12 @@ function drawMap() {
   const ordered = [...layers.values()].sort((a,b) => a.level - b.level);
   for (const layer of ordered) {
     const {level} = layer;
-    const pavement = scene && level > 0 ? '#47647dc4' : paintColors.road;
-    if (scene && level > 0) drawBridgeSides(layer.roads, scene.rise*scale, lanePixels);
+    const pavement = '#425f78';
+    if (scene && level > 0) drawBridgeSides(layer.roads, lanePixels);
     // Paint the next deck over the whole lower scene, including partially covered vehicles.
     for (const {junction, edges} of layer.junctions) {
       const center = at(junction.x, junction.y);
-      const fill = selected('junction', junction.id) ? paintColors.selected : pavement;
+      const fill = selected('junction', junction.id) ? paintColors.selected : junction.z > 0 ? pavement : paintColors.road;
       let path;
       if (edges.length >= 3) path = fillPolygon(convexHull([...edges, center]), fill);
       else if (junction.radius > 0) {
@@ -2785,10 +2790,11 @@ function drawMap() {
       hitTargets.push({kind:'junction', id:junction.id, level, path, center,
         radius: Math.max(5, ...edges.map(p => Math.hypot(p[0] - center[0], p[1] - center[1])))});
     }
-    for (const {link, line, edge} of layer.roads) {
+    for (const {link, line, edge, stripe} of layer.roads) {
       const active = selected('link', link.id);
       const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
-      const path = fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : pavement));
+      const roadFill = link.heights && level > 0 ? pavement : paintColors.road;
+      const path = fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : roadFill));
       stroke(line, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
       stroke(edge, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
       if (link.truncated) {
@@ -2798,18 +2804,18 @@ function drawMap() {
       }
       if (lanePixels >= 2.5) {
         for (let lane = 1; lane < link.lanes; lane++) {
-          stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, paintColors.lane, [lanePixels * 1.6, lanePixels * 1.3]);
+          stroke(stripe(lane), .55, paintColors.lane, [lanePixels * 1.6, lanePixels * 1.3]);
         }
       }
       if (geometry.directed_import && link.end_junction != null) stroke([line.at(-1), edge.at(-1)], 1, '#d9e8ed');
-      hitTargets.push({kind: 'link', id: link.id, level, path, line: roadStripe(line, stripeSign * link.lanes * lanePixels / 2),
+      hitTargets.push({kind: 'link', id: link.id, level, path, line: stripe(link.lanes / 2),
         radius: link.lanes * lanePixels / 2});
     }
 
     if (gridVisible && layer === ordered.at(-1)) drawCoordinateGrid(width,height,scale,ySign);
     for (const {road, lane, fill, color} of layer.highlights) {
-      const near = roadStripe(road.line, stripeSign * lane * lanePixels);
-      const far = roadStripe(road.line, stripeSign * (lane + 1) * lanePixels);
+      const near = road.stripe(lane);
+      const far = road.stripe(lane + 1);
       fillPolygon([...near, ...far.slice().reverse()], fill);
       stroke(near, 2, color);
       stroke(far, 2, color);
@@ -2878,7 +2884,7 @@ map.addEventListener('click', event => {
   const surface = surfaceAt([x,y]);
   let marker, closest = Infinity;
   for (const m of bridgeMarkers) {
-    const distance = Math.hypot(x-m.center[0],y-m.center[1]);
+    const distance = Math.hypot(x-m.pin[0],y-m.pin[1]);
     if (distance <= m.radius && distance < closest) {
       marker = m;
       closest = distance;
