@@ -37,11 +37,8 @@ public:
 	//普通懒汉模式是有内存泄露的, 但是反正仿真跑完就关闭进程了, 无所谓了
 	inline static CSimuFun* GetCSimuFunInstance()
 	{
-		if (m_instance == nullptr)
-		{
-			m_instance = new CSimuFun();
-		}
-		return m_instance;
+		static CSimuFun instance;
+		return &instance;
 	}
 
 public:
@@ -80,7 +77,6 @@ public:
 	*/
 	void Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID, int Enter_Lane_ID, int Next_Link_ID, int Next_Lane_ID, char Cross_Lane_Type);
 	void Set_Cross_Lane_Cell_and_Enter_Link();
-	void Set_All_Distance_Shortest_Path();
 	/*
 		建立phase和lane的关系
 	*/
@@ -94,6 +90,7 @@ public:
 	bool Cross_Lane_Conflict_or_Not(char Type, int Cross_ID, int Determine_Route_ID, int Current_Straight_Route_ID);
 	void Add_Conflict(int Cross_ID, CCell* Main_Cell, CCell* Conflict_Cell);
 	void Set_Conflict_Area();
+    void IndexConflicts(char type);
 	void Set_Straight_Conflict();
 	void Set_OD_On_Link();
 	void Set_G2Detector();
@@ -130,5 +127,4 @@ private:
 	//unsigned int m_threadID[SIM_THREAD_NUMBER];
 	//HANDLE m_hHandle[SIM_THREAD_NUMBER];
 
-	static CSimuFun* m_instance;
 };

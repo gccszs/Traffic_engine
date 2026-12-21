@@ -55,12 +55,12 @@ public:
 	int Current_On_Link_Time;          // real on-link time for guidance information
 	Cpoint Leftest_Line_Start;
 	Cpoint Leftest_Line_End;
-	Cpoint Lane_Start_Point[5];                //coordinate of start point of every lane line
-	Cpoint Lane_End_Point[5];
+	std::vector<Cpoint> Lane_Start_Point;                //coordinate of start point of every lane line
+	std::vector<Cpoint> Lane_End_Point;
 	Cpoint Rightest_Line_Start;                //coordinate of start point of far right line of this link
 	Cpoint Rightest_Line_End;
-	Cpoint Lane_Middle_Start_Point[5];   //coordinate of start points of every middle line of lane
-	Cpoint Lane_Middle_End_Point[5];
+	std::vector<Cpoint> Lane_Middle_Start_Point;   //coordinate of start points of every middle line of lane
+	std::vector<Cpoint> Lane_Middle_End_Point;
 private:
 	void Enlarge_Element_Link(Cpoint*, Cpoint*);// add by Luo
 public:

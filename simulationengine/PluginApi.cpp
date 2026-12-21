@@ -64,8 +64,8 @@ void spLog(std::string log_text, int level)
 
 bool spHaveSpaceInTargetLane(int link_id, int lane_id, int cell_id)
 {
-	if (link_id < 0 || link_id >= G_Link_Number || link_id >= MAX_LINK_NUMBER || !Link_Array[link_id] ||
-		lane_id < 0 || lane_id >= MAX_LANE_NUMBER || lane_id >= Link_Array[link_id]->Lane_Number) return false;
+	if (link_id < 0 || link_id >= G_Link_Number || !Link_Array[link_id] ||
+		lane_id < 0 || lane_id >= Link_Array[link_id]->Lane_Number) return false;
 	auto lane = Lane_Array[link_id][lane_id];
 	if (!lane || cell_id < 0 || cell_id >= lane->Cell_Number || !lane->Lane_Cell[cell_id]) return false;
 	return Have_Space_In_Target_Lane(link_id, lane_id, cell_id);
@@ -74,7 +74,7 @@ bool spHaveSpaceInTargetLane(int link_id, int lane_id, int cell_id)
 int spGetRandomLaneID(int link_id, int origin_id)
 {
 	int lane_id = -1;
-	if (link_id < 0 || link_id >= G_Link_Number || link_id >= MAX_LINK_NUMBER) return lane_id;
+	if (link_id < 0 || link_id >= G_Link_Number) return lane_id;
 	if (origin_id >= 0)
 	{
 		CLink* link = Link_Array[link_id];
@@ -91,14 +91,14 @@ int spGetRandomLaneID(int link_id, int origin_id)
 std::vector<int> spGetShortestPath(int start_id, int end_id, int origin_id, bool end_od)
 {
 	std::vector<int> ret_spi;
-	Struct_Shortest_Path* spi = NULL;
+	std::shared_ptr<Struct_Shortest_Path> spi;
 	if (end_od)
 	{
 		if (origin_id != -1)
 		{
 			if (origin_id >= 0 && origin_id < MAX_ORIGIN_NUMBER)
 			{
-				if (start_id >= 0 && start_id < MAX_LINK_NUMBER && start_id < G_Link_Number)
+				if (start_id >= 0 && start_id < G_Link_Number)
 				{
 					CLink* link = Link_Array[start_id];
 					if ((link != NULL) && (origin_id < link->Origin_Number && origin_id < MAX_ORIGIN_NUMBER))
@@ -112,7 +112,7 @@ std::vector<int> spGetShortestPath(int start_id, int end_id, int origin_id, bool
 	}
 	else
 	{
-		if (end_id >= 0 && end_id < MAX_LINK_NUMBER && end_id < G_Link_Number && start_id >= 0 && start_id < G_Link_Number && start_id < MAX_LINK_NUMBER && Link_Array[start_id] && Link_Array[end_id])
+		if (end_id >= 0 && end_id < G_Link_Number && start_id >= 0 && start_id < G_Link_Number && Link_Array[start_id] && Link_Array[end_id])
 		{
 			spi = Get_Shortest_Path(start_id, end_id);//产生的路径路由不能超过MAX_ROUTE_LENGTH个
 		}
@@ -135,7 +135,7 @@ std::vector<int> spGetShortestPath(int start_id, int end_id, int origin_id, bool
 
 bool spDeterVehGenInterval(int link_id, int origin_id, int cell_id)
 {
-	if (link_id < 0 || link_id >= G_Link_Number || link_id >= MAX_LINK_NUMBER) return false;
+	if (link_id < 0 || link_id >= G_Link_Number) return false;
 	if (origin_id >= 0)
 	{
 		CLink* link = Link_Array[link_id];

@@ -108,7 +108,7 @@ void COrigin::Produce_Veh()
     int Load_Lane_ID = trial ? -1 : Get_Load_Lane_ID();
     if (trial) {
         Load_Lane_ID = -1;
-        for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+        for (int i=0; i<Cross_Array[coach_trial.cross]->Cross_Lane_Number; ++i) {
             auto* lane = Cross_Lane_Array[coach_trial.cross][i];
             if (lane && lane->Start_Link_ID==Located_Link_ID && lane->End_Link_ID==coach_trial.outlet &&
                 lane->End_Lane_ID==coach_trial.outlane) {
@@ -127,7 +127,7 @@ void COrigin::Produce_Veh()
 		extern std::mutex in_vehicle_number;
 		
 		
-		Struct_Shortest_Path* spi = Get_Veh_SPI();
+		auto spi = Get_Veh_SPI();
 		if (!spi)
 			return;
 		if (Link_Array[Located_Link_ID]->Explicit_Approach && spi->Shortest_Path[1] >= 0)
@@ -157,22 +157,18 @@ void COrigin::Produce_Veh()
             }
         }
 		
-		CVeh* p = new CVeh(Total_Veh_Number, Veh_Type, Located_Cell_ID, Located_Link_ID, End_Link_ID, spi);
+		auto owner = std::make_unique<CVeh>(Total_Veh_Number, Veh_Type, Located_Cell_ID, Located_Link_ID, End_Link_ID, spi.get());
+        auto* p = owner.get();
 		//add 2022 Get_Veh_Link_Time();
 		if (Dynamic_Route_Flag == 1) {
 			std::unique_ptr<int[]> times(Get_Veh_Link_Time());
 			if (times) p->Set_Time_Array(times.get());
 		}
 			
-		Lane_Array[Located_Link_ID][Load_Lane_ID]->Lane_Cell[Located_Cell_ID]->PutVehInCell(p);
-		p->Lane_Loc = Load_Lane_ID;
-		
-		VEHINFO v_info;
-		v_info.is_in_network = true;
-		v_info.veh_id = p->Veh_ID;
-		v_info.p_veh = p;
-		g_all_vehs.push_back(v_info);//加入全局链表
-
+        p->Lane_Loc = Load_Lane_ID;
+        g_all_vehs.push_back({std::move(owner), p->Veh_ID, true, p});
+        p->registration = &g_all_vehs.back();
+        Lane_Array[Located_Link_ID][Load_Lane_ID]->Lane_Cell[Located_Cell_ID]->PutVehInCell(p);
 		std::unique_lock<std::mutex> lck(in_vehicle_number);
 		Total_Veh_Number++;
         if (trial) {
@@ -304,7 +300,7 @@ int COrigin::Get_Current_Demand()
 }
 
 
-Struct_Shortest_Path* COrigin::Get_Veh_SPI()
+std::shared_ptr<Struct_Shortest_Path> COrigin::Get_Veh_SPI()
 {
 	return NULL;
 }

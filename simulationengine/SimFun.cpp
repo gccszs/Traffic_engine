@@ -7,6 +7,10 @@
 #include <set>
 #include <sstream>
 #include <memory>
+#include <charconv>
+#include <limits>
+#include <unordered_map>
+#include <algorithm>
 #include <boost/json.hpp>
 #include "EngineOut.h"
 
@@ -14,7 +18,91 @@
 #include "Plugin.h"
 #include "PluginTakeOver.h"
 
-CSimuFun* CSimuFun::m_instance = nullptr;
+namespace {
+int RequiredId(xmlNodePtr row, const char* field, int limit);
+size_t remainingBytes = 0;
+// Read only leaf values. Parent nodes can contain the entire OD document.
+char* LeafText(xmlNodePtr node) {
+    static char empty[] = "";
+    auto* text = node->children;
+    if (!text || (text->type != XML_TEXT_NODE && text->type != XML_CDATA_SECTION_NODE) || !text->content)
+        return empty;
+    return reinterpret_cast<char*>(text->content);
+}
+std::vector<std::shared_ptr<void>> objects;
+std::vector<std::unique_ptr<CCell[]>> blocks;
+constexpr size_t blockSize = 1024;
+size_t used = blockSize;
+
+template<class T, class... Args>
+T* Own(Args&&... args) {
+    ChargeNetwork(1, sizeof(T) + 64);
+    auto owner = std::make_shared<T>(std::forward<Args>(args)...);
+    auto* value = owner.get();
+    objects.push_back(std::move(owner));
+    return value;
+}
+}
+
+void ChargeNetwork(size_t count, size_t bytes) {
+    if (bytes && count > remainingBytes / bytes)
+        throw std::invalid_argument("Network memory budget exceeded. Reduce the area or lane count.");
+    remainingBytes -= count * bytes;
+}
+
+int CellCount(double count) {
+    if (!std::isfinite(count) || count < 0 || count >= INT_MAX)
+        throw std::invalid_argument("Invalid lane length");
+    return (std::max)(1, int(count));
+}
+
+// Fixed-size blocks keep cell addresses stable during growth and avoid two
+// heap allocations per metre. Destroying a scene releases even partial lanes.
+CCell* NewCell(double x, double y, int id) {
+    if (used == blockSize) {
+        ChargeNetwork(blockSize, sizeof(CCell) + 16);
+        blocks.push_back(std::make_unique<CCell[]>(blockSize));
+        used = 0;
+    }
+    auto* cell = &blocks.back()[used++];
+    cell->Cell_ID = id;
+    cell->center.x = x;
+    cell->center.y = y;
+    return cell;
+}
+
+void ClearNetwork() {
+    ResetRouting();
+    g_all_vehs.clear();
+    Fixed_OD_Map.clear();
+    decltype(objects){}.swap(objects);
+    decltype(blocks){}.swap(blocks);
+    used = blockSize;
+    decltype(BaseLine_Array){}.swap(BaseLine_Array);
+    decltype(Lane_Array){}.swap(Lane_Array);
+    decltype(IncomingLinks){}.swap(IncomingLinks);
+    decltype(Cross_Lane_Array){}.swap(Cross_Lane_Array);
+    decltype(Conflict_Area_Array){}.swap(Conflict_Area_Array);
+    decltype(Link_Array){}.swap(Link_Array);
+    decltype(Cross_Array){}.swap(Cross_Array);
+    decltype(MarginalPoint_Array){}.swap(MarginalPoint_Array);
+    G_Cross_Number = G_Link_Number = G_Lane_Number = G_MarginalPoint_Number = G_BaseLine_Number = 0;
+}
+
+void BeginNetwork() {
+    ClearNetwork();
+    MEMORYSTATUSEX status{sizeof(status)};
+    if (!GlobalMemoryStatusEx(&status)) throw std::runtime_error("Cannot determine available memory");
+    remainingBytes = (std::min)(status.ullAvailPhys, status.ullAvailPageFile) / 10 * 7;
+    if (const auto* text = std::getenv("SIMENGPI_NETWORK_MIB")) {
+        size_t mib = 0;
+        const auto parsed = std::from_chars(text, text + std::strlen(text), mib);
+        if (parsed.ec != std::errc{} || *parsed.ptr || !mib || mib > SIZE_MAX / (1ULL << 20))
+            throw std::invalid_argument("Invalid SIMENGPI_NETWORK_MIB");
+        remainingBytes = (std::min)(remainingBytes, mib << 20);
+    }
+}
+
 
 using namespace std;
 CSimuFun::CSimuFun()
@@ -69,25 +157,6 @@ CSimuFun::CSimuFun()
 	this->Information_Ready = false;//SimuFun.h中CSimuFun类中声明，可能指的是地图和参数信息是否已准备完成。
 	int i, j;
 	//MAX_MARGINALPOINT_NUMBER在Setting.h中声明，marginalpoint数目的最大值。默认50
-	for (i = 0; i < MAX_MARGINALPOINT_NUMBER; i++)
-		MarginalPoint_Array[i] = NULL;//MarginalPoint_Array[]声明于Global.cpp,如下四：作用为初始化
-	for (i = 0; i < MAX_CROSS_NUMBER; i++)
-		Cross_Array[i] = NULL;
-	for (i = 0; i < MAX_LINK_NUMBER; i++)
-		Link_Array[i] = NULL;
-	for (i = 0; i < MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER; i++)
-		for (j = 0; j < MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER; j++)
-			Node_Relation[i][j] = NULL;
-	for (i = 0; i < MAX_LINK_NUMBER; i++)
-		for (j = 0; j < MAX_LANE_NUMBER; j++)
-			Lane_Array[i][j] = new CLane();
-	for (i = 0; i < MAX_CROSS_NUMBER; i++)
-	{
-		for (j = 0; j < MAX_CROSS_LANE_NUMBER; j++)
-			Cross_Lane_Array[i][j] = NULL;
-		for (j = 0; j < MAX_CONFLICT_AREA_NUMBER; j++)
-			Conflict_Area_Array[i][j] = NULL;
-	}
 	this->isSuspend = true;
 	this->m_hHandle = NULL;
 	this->m_threadID = NULL;//取消了多线程
@@ -174,15 +243,14 @@ int CSimuFun::Get_XML_MarginalPoint(xmlDocPtr doc)
 	//	y
 	/////////////////////////////////////
 
-	CMarginalPoint** pMPA;
-	pMPA = &MarginalPoint_Array[0];
+	auto& pMPA = MarginalPoint_Array;
 	CMarginalPoint* p;
 	int Length = 0; //Length of MarginalPoint
 	char* content;
 
 	//使用Xpath获取所有的MarginalPoint
 	xmlChar* xpath = BAD_CAST "/Data/MarginalPoint";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_MarginalPoint() is NULL\n");
@@ -192,22 +260,18 @@ int CSimuFun::Get_XML_MarginalPoint(xmlDocPtr doc)
 	xmlNodePtr cur;
 
 	Length = nodeSet->nodeNr;
-	if (Length > MAX_MARGINALPOINT_NUMBER)
-	{
-		printf("Fault, too many marginal points\n");
-		return 0;
-	}
-
+    ChargeNetwork(Length, sizeof(void*));
+    pMPA.resize(Length);
 	for (int i = 0; i < Length; i++)
 	{
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
-		p = new CMarginalPoint();
+		p = Own<CMarginalPoint>();
 		while (cur)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				//printf("<%s> %s </%s>\n", cur->name, content, cur->name);
 				if (!xmlStrcmp(cur->name, BAD_CAST "x"))
 					p->Object_Coodinate.x = atof(content);
@@ -225,10 +289,11 @@ int CSimuFun::Get_XML_MarginalPoint(xmlDocPtr doc)
 					p->Object_Label = (char*)content;
 
 				p->Object_Type = 'M';
-			}
-			cur = cur->next;
-		}
-		pMPA[i] = p;
+            }
+            cur = cur->next;
+        }
+        if (RequiredId(nodeSet->nodeTab[i], "Object_ID", Length) != i) throw std::invalid_argument("Non-contiguous boundary ID");
+        pMPA[i] = p;
 	}
 	return Length; //return  MarginalPoint_Number
 }
@@ -371,7 +436,7 @@ std::vector<std::string> split(std::string str, std::string pattern)
 int CSimuFun::Get_XML_BaseLine(xmlDocPtr doc)
 { //added by wayne
 	xmlChar* xpath = BAD_CAST "/Data/Baseline";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_BaseLine() is NULL\n");
@@ -383,15 +448,11 @@ int CSimuFun::Get_XML_BaseLine(xmlDocPtr doc)
 	int baseline_length = nodeSet->nodeNr;
 	char* content;
 
-	if (MAX_LINK_NUMBER / 2 < baseline_length)
-	{
-		printf("Fault, too many baselines\n");
-		return 0;
-	}
-
+    ChargeNetwork(baseline_length, sizeof(Struct_BaseLine));
+    BaseLine_Array.resize(baseline_length);
 	for (int i = 0; i < baseline_length; i++)
 	{
-		Struct_BaseLine sb;
+		Struct_BaseLine sb{};
 		vector<string> ptsVec;
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
@@ -399,7 +460,7 @@ int CSimuFun::Get_XML_BaseLine(xmlDocPtr doc)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				//printf("<%s> %s </%s>\n", cur->name, content, cur->name);
 				if (!xmlStrcmp(cur->name, BAD_CAST "Path_ID"))
 					sb.m_baseLineID = atoi(content);
@@ -414,13 +475,18 @@ int CSimuFun::Get_XML_BaseLine(xmlDocPtr doc)
 			}
 			cur = cur->next;
 		}
-		sb.m_anchors = new int[2 * sb.m_anchorCount];
+		if (!ptsVec.empty() && ptsVec.back().empty()) ptsVec.pop_back();
+        if (sb.m_anchorCount < 2 || sb.m_anchorCount > INT_MAX/2 || ptsVec.size() != sb.m_anchorCount)
+            throw std::invalid_argument("Invalid baseline point count");
+        ChargeNetwork(sb.m_anchorCount, sizeof(int) * 2);
+        sb.m_anchors.resize(2 * sb.m_anchorCount);
 
 		for (int j = 0; j < ptsVec.size(); j++)
 		{
 			if (ptsVec[j] != "")
 			{
 				vector<string> pt = split(ptsVec[j], " ");
+                if (pt.size() < 2) throw std::invalid_argument("Invalid baseline point");
 				sb.m_anchors[j * 2 + 0] = atoi(pt[0].c_str());
 				sb.m_anchors[j * 2 + 1] = atoi(pt[1].c_str());
 			}
@@ -433,11 +499,14 @@ int CSimuFun::Get_XML_BaseLine(xmlDocPtr doc)
 		{
 			double x = sb.m_anchors[j * 2 + 0];
 			double y = sb.m_anchors[j * 2 + 1];
-			sb.m_length += (int)sqrt((x - x0) * (x - x0) + (y - y0) * (y - y0));
+			const double segment = std::hypot(x - x0, y - y0);
+            if (segment > INT_MAX - sb.m_length)
+                throw std::invalid_argument("Baseline length exceeds coordinate range");
+            sb.m_length += int(segment);
 			x0 = x;
 			y0 = y;
 		}
-		BaseLine_Array[i] = sb;
+		BaseLine_Array[i] = std::move(sb);
 	}
 	return baseline_length;
 }
@@ -552,8 +621,7 @@ string strJoint(string a, int b, string c)
 
 int CSimuFun::Get_XML_Cross(xmlDocPtr doc)
 {
-	ACross** pCA;		   //pointer which points to the address of a pointer array   //* is pointer which points to structure .
-	pCA = &Cross_Array[0]; //give the address of pointer array to MPA
+	auto& pCA = Cross_Array;
 	ACross* p;
 	int cross_type = 0;
 	/////////////////////////////////////
@@ -566,7 +634,7 @@ int CSimuFun::Get_XML_Cross(xmlDocPtr doc)
 	/////////////////////////////////////
 
 	xmlChar* xpath1 = BAD_CAST "/Data/Cross";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath1);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath1), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_Cross() is NULL\n");
@@ -578,47 +646,34 @@ int CSimuFun::Get_XML_Cross(xmlDocPtr doc)
 	int Length = nodeSet->nodeNr;
 	char* content;
 
-	if (MAX_CROSS_NUMBER < Length)
-	{
-		printf("Fault, too many intersections\n");
-		return 0;
-	}
-
-	for (int i = 1; i <= Length; i++)
-	{
-		// generate xpath sentence
-		string xpathStr = strJoint("/Data/Cross[", i, "]/Cross_Type");
-		xmlChar* xpath = (xmlChar*)xpathStr.c_str();
-		result = getNodeset(doc, xpath);
-		if (result == NULL)
-		{
-			printf("Fault, Cross_Type result in Get_XML_Cross() is NULL\n");
-			return 0;
-		}
-		nodeSet = result->nodesetval;
-		xmlNodePtr cur = nodeSet->nodeTab[0];
-		content = (char*)xmlNodeGetContent(cur);
-
-		// Cross_Type -> Type of p
-		cross_type = atoi(content);
+    ChargeNetwork(Length, 128);
+    pCA.resize(Length);
+    Cross_Lane_Array.resize(Length);
+    IncomingLinks.resize(Length);
+    Conflict_Area_Array.resize(Length);
+    for (int i = 1; i <= Length; ++i) {
+        cur = nodeSet->nodeTab[i - 1];
+        if (RequiredId(cur, "Object_ID", Length) != i - 1)
+            throw std::invalid_argument("Non-contiguous Cross ID");
+        cross_type = RequiredId(cur, "Cross_Type", EXPLICIT_MOVEMENT_CROSS + 1);
 		if (cross_type == 0 || cross_type == EXPLICIT_MOVEMENT_CROSS)
-			p = new CCross;
+			p = Own<CCross>();
 		else if (cross_type == 1)
-			p = new CTCross;
+			p = Own<CTCross>();
 		else
-			p = new CRCross;
+			p = Own<CRCross>();
 		p->Cross_type = cross_type;
+        p->Connected_Segment_Number = 0;
 		//printf("Cross_Type = %d\n", cross_type);
 
 		// Parent of Cross_Type is Cross
 		// Jump to Cross
-		cur = cur->parent;
 		cur = cur->xmlChildrenNode;
 		while (cur)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				//printf("<%s> %s </%s>\n", cur->name, content, cur->name);
 				if (!xmlStrcmp(cur->name, BAD_CAST "Object_ID"))
 				{
@@ -641,7 +696,7 @@ int CSimuFun::Get_XML_Cross(xmlDocPtr doc)
 			cur = cur->next;
 		}
 		p->Object_Type = 'C';
-		pCA[i - 1] = p;
+        pCA[i - 1] = p;
 	}
 	return Length;
 }
@@ -883,13 +938,10 @@ int Guidance_Number = 0;
 
 int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 {
-	CLink** pRA;
-	pRA = &Link_Array[0];
+	auto& pRA = Link_Array;
 	CLink* p;
-	CMarginalPoint** pMPA;
-	pMPA = &MarginalPoint_Array[0];
-	ACross** pCA;
-	pCA = &Cross_Array[0];
+	auto& pMPA = MarginalPoint_Array;
+	auto& pCA = Cross_Array;
 	/////////////////////////////////////
 	//	Object_ID
 	//	Object_Type R
@@ -923,7 +975,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 
 	//使用Xpath获取所有的Link
 	xmlChar* xpath = BAD_CAST "/Data/Link";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_Link() is NULL\n");
@@ -935,15 +987,21 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 	int Length = nodeSet->nodeNr;
 	char* content;
 
-	if (MAX_LINK_NUMBER < Length)
-	{
-		printf("Fault, too many links\n");
-		return 0;
-	}
+	ChargeNetwork(Length, 128);
+    pRA.resize(Length);
+    Lane_Array.resize(Length);
 
 	for (int i = 0; i < Length; i++)
 	{
-		bool explicit_layout = false;
+        Link_Start_ID = Link_End_ID = Path_Id = Object_Id = -1;
+        Guidance_or_Not = Time_Distribution_Type = 0;
+        Time_Distribution_P1 = Time_Distribution_P2 = 0;
+        std::fill_n(Detector_Location, MAX_DETECTOR_NUMBER, -1);
+        Link_Start_Type = Link_End_Type = 0;
+        Lane_Number = Limited_Speed = Road_Id = 0;
+        Is_Origin = Is_Dest = Is_Curve = false;
+        bool explicit_layout = false;
+        const int declaredLanes = RequiredId(nodeSet->nodeTab[i], "Lane_Number", INT_MAX);
 		double lane_width = LANE_WIDTH;
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
@@ -951,7 +1009,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 
 				// 叶子节点
 				if (!xmlStrcmp(cur->name, BAD_CAST "Object_ID"))
@@ -994,7 +1052,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					{
 						if (child->type == XML_ELEMENT_NODE)
 						{
-							content = (char*)xmlNodeGetContent(child);
+							content = LeafText(child);
 							// Link_End/Object_ID
 							if (!xmlStrcmp(child->name, BAD_CAST "Object_ID"))
 							{
@@ -1018,7 +1076,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					{
 						if (child->type == XML_ELEMENT_NODE)
 						{
-							content = (char*)xmlNodeGetContent(child);
+							content = LeafText(child);
 
 							// Link_Start/Object_ID
 							if (!xmlStrcmp(child->name, BAD_CAST "Object_ID"))
@@ -1043,7 +1101,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					{
 						if (child->type == XML_ELEMENT_NODE)
 						{
-							content = (char*)xmlNodeGetContent(child);
+							content = LeafText(child);
 
 							// Detector_Location/One
 							if (!xmlStrcmp(child->name, BAD_CAST "One"))
@@ -1069,7 +1127,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 					{
 						if (child->type == XML_ELEMENT_NODE)
 						{
-							content = (char*)xmlNodeGetContent(child);
+							content = LeafText(child);
 
 							// Time_Distribution/Type
 							if (!xmlStrcmp(child->name, BAD_CAST "Type")) {
@@ -1096,23 +1154,31 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 			}
 			cur = cur->next;
 		}
-		//printf("SimFun.cpp 623 Get Link reading finished\n");	
+        auto valid = [](char type, int id) {
+            return id >= 0 && ((type == 'M' && id < G_MarginalPoint_Number) ||
+                               (type == 'C' && id < G_Cross_Number));
+        };
+        if (Object_Id != i || Path_Id < 0 || Path_Id >= G_BaseLine_Number ||
+            !valid(Link_Start_Type, Link_Start_ID) || !valid(Link_End_Type, Link_End_ID) ||
+            Lane_Number <= 0 || Lane_Number != declaredLanes)
+            throw std::invalid_argument("Invalid road ID, endpoint, path or lane count");
+        ChargeNetwork(Lane_Number, 4 * sizeof(Cpoint) + sizeof(void*));
 		// Link_Start_Type 和 Link_End_Type 共同决定了p的类型
 		if (Link_Start_Type == 'M')
 		{
 			if (Link_End_Type == 'M') // MM
-				p = new CLink(pMPA[Link_Start_ID], pMPA[Link_End_ID]);
+				p = Own<CLink>(pMPA[Link_Start_ID], pMPA[Link_End_ID]);
 			else // MC
-				p = new CLink(pMPA[Link_Start_ID], pCA[Link_End_ID]);
+				p = Own<CLink>(pMPA[Link_Start_ID], pCA[Link_End_ID]);
 		}
 		else
 		{
 			if (Link_End_Type == 'C') // CC
-				p = new CLink(pCA[Link_Start_ID], pCA[Link_End_ID]);
+				p = Own<CLink>(pCA[Link_Start_ID], pCA[Link_End_ID]);
 			else// CM
-				p = new CLink(pCA[Link_Start_ID], pMPA[Link_End_ID]);
+				p = Own<CLink>(pCA[Link_Start_ID], pMPA[Link_End_ID]);
 		}
-		//p = new CLink(pMPA[Link_Start_ID], pMPA[Link_End_ID]);
+		//p = Own<CLink>(pMPA[Link_Start_ID], pMPA[Link_End_ID]);
 
 
 		p->Explicit_Layout = p->Explicit_Layout || explicit_layout;
@@ -1125,12 +1191,16 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 		//printf("p->Object_Label = %d\n", p->Object_Label);
 		p->Road_Id = Road_Id;
 		//printf("p->Road_Id = %d\n", p->Road_Id);
-		p->Lane_Number = Lane_Number;
+        p->Lane_Number = Lane_Number;
+        p->Lane_Start_Point.resize(Lane_Number);
+        p->Lane_End_Point.resize(Lane_Number);
+        p->Lane_Middle_Start_Point.resize(Lane_Number);
+        p->Lane_Middle_End_Point.resize(Lane_Number);
 		//p->Lane_Number = webParmInfo.laneNum;
 		//printf("SimFun.cpp 651\n");
 		if (Guidance_or_Not == 1)
 		{
-			p->guidance = new CGuidance(Guidance_Number, p->Object_ID);
+			p->guidance = Own<CGuidance>(Guidance_Number, p->Object_ID);
 			Guidance_Number++;
 		}
 		else
@@ -1160,7 +1230,7 @@ int CSimuFun::Get_XML_Link(xmlDocPtr doc)
 			for (int j = 0; j < 3; j++)
 			{
 				if (Detector_Location[j] >= 0 || Detector_Location[j] == DETECTOR_IN_BEGINNING)
-					p->Detector_Array[j] = new CDetector(p->Object_ID, j, Detector_Location[j]);
+					p->Detector_Array[j] = Own<CDetector>(p->Object_ID, j, Detector_Location[j]);
 			}
 		}
 
@@ -1177,7 +1247,10 @@ int CSimuFun::Get_XML_Lane(int linkNum)
 	for (int linkID = 0; linkID < linkNum; ++linkID)
 	{
 		laneNumPerLink = Link_Array[linkID]->Lane_Number;
-		totalLaneNum += laneNumPerLink;
+        if (laneNumPerLink > INT_MAX - totalLaneNum) throw std::overflow_error("Lane index overflow");
+        Lane_Array[linkID].reserve(laneNumPerLink);
+        for (int lane = 0; lane < laneNumPerLink; ++lane) Lane_Array[linkID].push_back(Own<CLane>());
+        totalLaneNum += laneNumPerLink;
 		Lane_Array[linkID][0]->Lane_ID = 0;
 		Lane_Array[linkID][0]->Left_Turn = true;
 		Lane_Array[linkID][0]->Straight_Turn = false;
@@ -1213,13 +1286,15 @@ void CSimuFun::Get_XML_FixedODMap()
 			fo.online = 1;
 			fo.input = webParmInfo.od[i].inputPath;
 		}		
-		for (int j = 0; j < webParmInfo.roadNum; ++j)
-		{
-			int Dest = webParmInfo.od[i].dist[j].dest;
-			float Prob = webParmInfo.od[i].dist[j].percent;
-
-			Fixed_OD_Map.emplace(fo, FixedODMapDest{ Dest, Prob });
-		}
+        for (const auto& weight : webParmInfo.od[i].dist) {
+            if (weight.dest < 0 || weight.dest >= G_Link_Number)
+                throw std::invalid_argument("Unknown destination road");
+            Fixed_OD_Map.emplace(fo, FixedODMapDest{weight.dest, weight.percent});
+        }
+        if (webParmInfo.od[i].dist.empty()) {
+            if (Demand > 0) throw std::invalid_argument("No positive destination for active origin");
+            Fixed_OD_Map.emplace(fo, FixedODMapDest{Origin, 0});
+        }
 	}
 }
 
@@ -1346,7 +1421,7 @@ int RequiredId(xmlNodePtr row, const char* field, int limit)
 }
 
 void CSimuFun::Get_XML_SimConfig() {
-	//打开配置文件
+    webParmInfo = {};
 
 	extern string Config_File_PathName;
 
@@ -1354,6 +1429,7 @@ void CSimuFun::Get_XML_SimConfig() {
 	xmlDocPtr doc = NULL;
 	xmlNodePtr pRoot = NULL;
 	doc = getDoc(Config_File_PathName);
+    std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> docOwner(doc, xmlFreeDoc);
 	std::cout << "Config Path(WebParam): " << Config_File_PathName << std::endl;
 	if (doc == NULL)
 	{
@@ -1365,7 +1441,7 @@ void CSimuFun::Get_XML_SimConfig() {
 
 	// /Data
 	xmlChar* xpath = BAD_CAST"/Data";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL) {
 		std::cout << __LINE__ << __FUNCTION__ << ": Fault, result is NULL\n";
 		throw std::runtime_error("Invalid simulation config: missing required Data, flow, OD or signal nodes");
@@ -1377,7 +1453,7 @@ void CSimuFun::Get_XML_SimConfig() {
 	cur = nodeSet->nodeTab[0]->xmlChildrenNode;
 	while (cur) {
 		if (cur->type == XML_ELEMENT_NODE) {
-			content = (char*)xmlNodeGetContent(cur);
+			content = LeafText(cur);
 			if (!xmlStrcmp(cur->name, BAD_CAST"roadNum")) {
 				webParmInfo.roadNum = atoi(content);
 				//printf("roadNum = %d\n", webParmInfo.roadNum);
@@ -1403,11 +1479,10 @@ void CSimuFun::Get_XML_SimConfig() {
 	}
 
 	// /Data/flow
-	if (webParmInfo.roadNum < 0 || webParmInfo.roadNum > MAX_ROAD_NUMBER ||
-		webParmInfo.controllerNum < 0 || webParmInfo.controllerNum > MAX_SIGNAL_NUMBER)
-		throw std::runtime_error("Simulation config counts exceed supported bounds");
+	if (webParmInfo.roadNum < 0 || webParmInfo.controllerNum < 0)
+        throw std::runtime_error("Invalid simulation config counts");
 	xpath = (xmlChar*)BAD_CAST"/Data/flow";
-	result = getNodeset(doc, xpath);
+	result.reset(getNodeset(doc, xpath));
 	if (result == NULL) {
 		std::cout << __LINE__ << __FUNCTION__ << ": Fault, flow result is NULL\n";
 		throw std::runtime_error("Invalid simulation config: missing required Data, flow, OD or signal nodes");
@@ -1419,23 +1494,23 @@ void CSimuFun::Get_XML_SimConfig() {
 	std::map<int, trafficFlowParm> flows;
 	for (int i = 0; i < Length; i++) {
 		auto* row = nodeSet->nodeTab[i];
-		const int id = RequiredId(row, "roadID", MAX_LINK_NUMBER);
+		const int id = RequiredId(row, "roadID", INT_MAX);
 		auto [entry, inserted] = flows.try_emplace(id);
 		if (!inserted) throw std::invalid_argument("Duplicate flow roadID " + std::to_string(id));
 		auto& flow = entry->second;
 		flow.roadID = id;
 		for (cur = row->children; cur; cur = cur->next) {
 			if (cur->type != XML_ELEMENT_NODE) continue;
-			content = (char*)xmlNodeGetContent(cur);
+			content = LeafText(cur);
 			if (!xmlStrcmp(cur->name, BAD_CAST"policy")) flow.policy = atoi(content);
 			else if (!xmlStrcmp(cur->name, BAD_CAST"demand")) flow.demand = atof(content);
 			else if (!xmlStrcmp(cur->name, BAD_CAST"extra")) flow.extra = atof(content);
-			xmlFree(content);
+
 		}
 	}
 
 	xpath = (xmlChar*)BAD_CAST"/Data/OD/orgin";
-	result = getNodeset(doc, xpath);
+	result.reset(getNodeset(doc, xpath));
 	if (result == NULL) {
 		std::cout << __LINE__ << __FUNCTION__ << ": Fault, result is NULL\n";
 		throw std::runtime_error("Invalid simulation config: missing required Data, flow, OD or signal nodes");
@@ -1444,10 +1519,13 @@ void CSimuFun::Get_XML_SimConfig() {
 
 	Length = nodeSet->nodeNr;
 	if (Length != webParmInfo.roadNum) throw std::invalid_argument("OD orginID count must match roadNum");
-	std::set<int> origins;
+	ChargeNetwork(Length, sizeof(NetworkOD) + sizeof(trafficFlowParm) + 192);
+    webParmInfo.flow.resize(Length);
+    webParmInfo.od.resize(Length);
+    std::set<int> origins;
 	for (int i = 0; i < Length; i++) {
 		auto* row = nodeSet->nodeTab[i];
-		const int id = RequiredId(row, "orginID", MAX_LINK_NUMBER);
+		const int id = RequiredId(row, "orginID", INT_MAX);
 		if (!origins.insert(id).second)
 			throw std::invalid_argument("Duplicate OD orginID " + std::to_string(id));
 		const auto found = flows.find(id);
@@ -1456,38 +1534,29 @@ void CSimuFun::Get_XML_SimConfig() {
 		webParmInfo.od[i].orgin = id;
 		webParmInfo.flow[i] = found->second;
 		cur = row->children;
-		int j = 0;
-		while (cur) {
-			if (cur->type == XML_ELEMENT_NODE) {
-				if (!xmlStrcmp(cur->name, BAD_CAST"dist")) {
-					//printf(" dist %d:\n", j);
-					if (j >= webParmInfo.roadNum) throw std::runtime_error("Too many OD destination entries");
-					child = cur->xmlChildrenNode;
-					while (child) {
-						if (child->type == XML_ELEMENT_NODE) {
-							content = (char*)xmlNodeGetContent(child);
-							if (!xmlStrcmp(child->name, BAD_CAST "dest")) {
-								webParmInfo.od[i].dist[j].dest = atoi(content);
-								//printf("  dest = %d\n", webParmInfo.od[i].dist[j].dest);
-							}
-							else if (!xmlStrcmp(child->name, BAD_CAST "percent")) {
-								webParmInfo.od[i].dist[j].percent = atof(content);
-								//printf("  percent = %lf\n", webParmInfo.od[i].dist[j].percent);
-							}
-						}
-						child = child->next;
-					}
-					j++;
-				}
-			}
-			cur = cur->next;
-		}
-	}
+        int count = 0;
+        for (; cur; cur = cur->next) {
+            if (cur->type != XML_ELEMENT_NODE || xmlStrcmp(cur->name, BAD_CAST "dist")) continue;
+            if (++count > webParmInfo.roadNum) throw std::runtime_error("Too many OD destination entries");
+            const int dest = RequiredId(cur, "dest", INT_MAX);
+            float probability = 0;
+            for (child = cur->children; child; child = child->next)
+                if (child->type == XML_ELEMENT_NODE && !xmlStrcmp(child->name, BAD_CAST "percent"))
+                    probability = float(atof(LeafText(child)));
+            if (!std::isfinite(probability) || probability < 0)
+                throw std::invalid_argument("Invalid destination probability");
+            // A zero-weight destination can still be a terminal for a plugin route.
+            if (probability > 0) {
+                ChargeNetwork(1, 192);
+                webParmInfo.od[i].dist.push_back({dest, probability});
+            }
+        }
+    }
 
 	// /Data/SG
 	if (webParmInfo.controllerNum == 0) return; // No SG entries are needed without controllers.
 	xpath = (xmlChar*)BAD_CAST"/Data/SG/signal";
-	result = getNodeset(doc, xpath);
+	result.reset(getNodeset(doc, xpath));
 	if (result == NULL) {
 		std::cout << __LINE__ << __FUNCTION__ << ": Fault, result is NULL\n";
 		throw std::runtime_error("Invalid simulation config: missing required Data, flow, OD or signal nodes");
@@ -1496,13 +1565,15 @@ void CSimuFun::Get_XML_SimConfig() {
 
 	Length = nodeSet->nodeNr;
 	if (Length != webParmInfo.controllerNum) throw std::runtime_error("signal count must match controllerNum");
+    ChargeNetwork(Length, sizeof(signalParm));
+    webParmInfo.signal.resize(Length);
 	for (int i = 0; i < Length; i++) {
 		//rintf("Signal %d: \n", i);
 		cur = nodeSet->nodeTab[i];
 		cur = cur->xmlChildrenNode;
 		while (cur) {
 			if (cur->type == XML_ELEMENT_NODE) {
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				if (!xmlStrcmp(cur->name, BAD_CAST"crossID")) {
 					webParmInfo.signal[i].crossID = atoi(content);
 					//printf(" crossID = %d\n", webParmInfo.signal[i].crossID);
@@ -1565,7 +1636,7 @@ int CSimuFun::Get_XML_Demand(xmlDocPtr doc)
 {
 	//使用Xpath获取所有的Demand
 	xmlChar* xpath = BAD_CAST "/Data/Demand";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_Demand() is NULL\n");
@@ -1575,6 +1646,7 @@ int CSimuFun::Get_XML_Demand(xmlDocPtr doc)
 	xmlNodePtr cur;
 
 	int Length = nodeSet->nodeNr;
+    if (Length > MAX_DEMAND_NUMBER) throw std::invalid_argument("Too many historical Demand entries");
 	char* content;
 
 	for (int i = 0; i < Length; i++)
@@ -1585,7 +1657,7 @@ int CSimuFun::Get_XML_Demand(xmlDocPtr doc)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				if (!xmlStrcmp(cur->name, BAD_CAST "Time"))
 					Demand_Array[i][0] = atof(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Value"))
@@ -1640,7 +1712,7 @@ int CSimuFun::Get_XML_OD(xmlDocPtr doc)
 {
 	//使用Xpath获取所有的FixedOD
 	xmlChar* xpath = BAD_CAST "/Data/FixedOD";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		//printf("Fault, result in Get_XML_OD() is NULL\n");
@@ -1650,6 +1722,7 @@ int CSimuFun::Get_XML_OD(xmlDocPtr doc)
 	xmlNodePtr cur;
 
 	int Length = nodeSet->nodeNr;
+    if (Length > MAX_FixedOD_NUMBER) throw std::invalid_argument("Too many historical OD entries");
 	char* content;
 
 	for (int i = 0; i < Length; i++)
@@ -1660,7 +1733,7 @@ int CSimuFun::Get_XML_OD(xmlDocPtr doc)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				if (!xmlStrcmp(cur->name, BAD_CAST "Origin"))
 					FixedOD_Array[i].Origin = atoi(content);
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Destination"))
@@ -1676,20 +1749,10 @@ int CSimuFun::Get_XML_OD(xmlDocPtr doc)
 }
 void CSimuFun::Set_Linking_Object()
 {
-	///put CLink into table
-	for (int i = 0; i < G_Link_Number; i++)
-		if (Link_Array[i]->Explicit_Layout)
-			continue;
-		else if (Link_Array[i]->Start_Object->Object_Type == 'M')
-			if (Link_Array[i]->End_Object->Object_Type == 'M')  //M,M
-				Node_Relation[100 + Link_Array[i]->Start_Object->Object_ID][100 + Link_Array[i]->End_Object->Object_ID] = Link_Array[i];
-			else   //M,C
-				Node_Relation[100 + Link_Array[i]->Start_Object->Object_ID][Link_Array[i]->End_Object->Object_ID] = Link_Array[i];
-		else
-			if (Link_Array[i]->End_Object->Object_Type == 'M')  //C, M
-				Node_Relation[Link_Array[i]->Start_Object->Object_ID][100 + Link_Array[i]->End_Object->Object_ID] = Link_Array[i];
-			else  //C, C
-				Node_Relation[Link_Array[i]->Start_Object->Object_ID][Link_Array[i]->End_Object->Object_ID] = Link_Array[i];
+    for (int id = 0; id < G_Link_Number; ++id) {
+        auto* end = Link_Array[id]->End_Object;
+        if (end->Object_Type == 'C') IncomingLinks.at(end->Object_ID).push_back(id);
+    }
 }
 //int CSimuFun::Get_XML_Controller(MSXML2::IXMLDOMDocumentPtr  pDOMDoc)
 //{
@@ -1906,7 +1969,7 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 
 	//使用Xpath获取所有的Controller
 	xmlChar* xpath = BAD_CAST "/Data/Controller";
-	xmlXPathObjectPtr result = getNodeset(doc, xpath);
+	std::unique_ptr<xmlXPathObject, decltype(&xmlXPathFreeObject)> result(getNodeset(doc, xpath), xmlXPathFreeObject);
 	if (result == NULL)
 	{
 		printf("Fault, result in Get_XML_Controller() is NULL\n");
@@ -1918,11 +1981,8 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 	int Length = nodeSet->nodeNr;
 	char* content;
 
-	if (G_Cross_Number < Length)
-	{
-		printf("Fault, too many controller\n");
-		return 0;
-	}
+	if (G_Cross_Number < Length || webParmInfo.controllerNum > Length)
+        throw std::invalid_argument("Invalid controller count");
 	//printf("in Get_XML_Controller start reading!\n");
 	//printf("webParmInfo.controllerNum = %d\n", webParmInfo.controllerNum);
 
@@ -1932,7 +1992,10 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 		j = 0;
 		// 对每一个Controller的处理
 		// Cross_ID
-		Cross_ID = webParmInfo.signal[i].crossID;
+        Phase_Number = 0;
+        Cross_ID = webParmInfo.signal[i].crossID;
+        if (Cross_ID < 0 || Cross_ID >= G_Cross_Number || Cross_Array[Cross_ID]->Controller)
+            throw std::invalid_argument("Invalid or duplicate controller junction");
 		// Cycle_Time
 		Cycle_Time = webParmInfo.signal[i].cycleTime;
 
@@ -1949,7 +2012,7 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 		{
 			if (cur->type == XML_ELEMENT_NODE)
 			{
-				content = (char*)xmlNodeGetContent(cur);
+				content = LeafText(cur);
 				// 叶子节点 Phase_Number
 				if (!xmlStrcmp(cur->name, BAD_CAST "Phase_Number"))
 					Phase_Number = atoi(content);
@@ -1958,14 +2021,16 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 				else if (!xmlStrcmp(cur->name, BAD_CAST "Phase"))
 				{
 					// 对每一个Phase的处理
-					Phase_Child = cur->xmlChildrenNode;
+					if (j >= MAX_PHASE_NUMBER) throw std::invalid_argument("Invalid phase count");
+                    Connect_Link_ID_1 = Connect_Link_ID_2 = -1;
+                    Phase_Child = cur->xmlChildrenNode;
 					while (Phase_Child)
 					{
 
 						if (Phase_Child->type == XML_ELEMENT_NODE)
 						{
 							// 对每一个Phase的子节点的处理
-							content = (char*)xmlNodeGetContent(Phase_Child);
+							content = LeafText(Phase_Child);
 
 							// 直接赋值得到的值 Green_Percent Green_Start_Time_Percent
 							Green_Percent = newPhaseInfo[j].greenPercent;
@@ -1988,7 +2053,7 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 								{
 									if (Connect_Child->type == XML_ELEMENT_NODE)
 									{
-										content = (char*)xmlNodeGetContent(Connect_Child);
+										content = LeafText(Connect_Child);
 										if (!xmlStrcmp(Connect_Child->name, BAD_CAST "A"))
 										{
 											Connect_Link_ID_1 = atoi(content);
@@ -2018,21 +2083,11 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 					Link_ID_Array[0] = Connect_Link_ID_1;
 					Link_ID_Array[1] = Connect_Link_ID_2;
 					//Gen a phase based on XML data, but there is still no Green_Percent information
-					try
-					{
-						CPhase* Phase = new CPhase(Phase_ID, ALL_GREEN, Direction, INIT_CONTROL_CYCLE, START_TIME_ALL_GREEN, Link_ID_Array); //Leaking Memory--3
-						Phase->Set_Fixed_Window(Cycle_Time, newPhaseInfo[j].greenStartStep, newPhaseInfo[j].greenDurationSteps);
-						Phase_Array[j] = Phase;
-					}
-					catch (std::bad_alloc& a)
-					{
-						string str = a.what();
-						string errorMsg = str;
-						str += "\n";
-						str += "Error---CSimuFun::Get_XML_Link( )~~~4";
-						return -1;
-					}
-					Control_Info.Phase_Info_Array[j].Green_Percent = Green_Percent;
+
+                    CPhase* Phase = Own<CPhase>(Phase_ID, ALL_GREEN, Direction, INIT_CONTROL_CYCLE, START_TIME_ALL_GREEN, Link_ID_Array);
+                    Phase->Set_Fixed_Window(Cycle_Time, newPhaseInfo[j].greenStartStep, newPhaseInfo[j].greenDurationSteps);
+                    Phase_Array[j] = Phase;
+                    Control_Info.Phase_Info_Array[j].Green_Percent = Green_Percent;
 					Control_Info.Phase_Info_Array[j].Green_Start_Time_Percent = Green_Start_Time_Percent;
 					Control_Info.Phase_Info_Array[j].Phase_ID = Phase_ID;
 					Control_Info.Phase_Info_Array[j].Green_Duration_Steps = newPhaseInfo[j].greenDurationSteps;
@@ -2044,6 +2099,7 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 		}
 		/////////////////////////////////////////////////////////
 		//save it to intersection
+        if (Phase_Number != j) throw std::invalid_argument("Inconsistent phase count");
 		CController* Controller = new CController(Cross_ID, Phase_Number);
 		Controller->Init_Control_Info = Control_Info;
 		for (int k = 0; k < Phase_Number; k++)
@@ -2077,7 +2133,7 @@ int MovementAttribute(xmlNodePtr node, const char* name, const std::string& cont
 	if (!value) throw std::invalid_argument(context + "missing attribute " + name);
 	char* end = nullptr;
 	const long number = std::strtol(reinterpret_cast<const char*>(value), &end, 10);
-	const bool valid = end != reinterpret_cast<char*>(value) && *end == '\0' && number >= 0 && number < 1000;
+	const bool valid = end != reinterpret_cast<char*>(value) && *end == '\0' && number >= 0 && number < INT_MAX;
 	xmlFree(value);
 	if (!valid) throw std::invalid_argument(context + "invalid attribute " + name);
 	return static_cast<int>(number);
@@ -2122,7 +2178,7 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 					Link_Array[source]->End_Object != cross || !assigned.insert(source).second)
 					throw std::invalid_argument(label + "invalid or duplicate source " + std::to_string(source));
 				auto& config = signals[id];
-				if (slot >= MAX_LINK_NUMBER)
+				if (slot >= G_Link_Number)
 					throw std::invalid_argument(label + "invalid slot " + std::to_string(slot));
 				if (!config.sources.emplace(slot, source).second)
 					throw std::invalid_argument(label + "duplicate slot " + std::to_string(slot));
@@ -2139,22 +2195,44 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 			if (xmlStrcmp(move->name, BAD_CAST "Movement")) continue;
 			const int source = MovementAttribute(move, "source");
 			const int target = MovementAttribute(move, "target");
-			const int lanes = MovementAttribute(move, "lanes");
+			const bool listed = xmlHasProp(move, BAD_CAST "lane_ids") != nullptr;
+            const unsigned mask = listed ? 0 : MovementAttribute(move, "lanes");
 			auto* value = xmlGetProp(move, BAD_CAST "turn");
 			const char turn = value && xmlStrlen(value) == 1 ? value[0] : 0;
 			xmlFree(value);
 			if (source >= G_Link_Number || target >= G_Link_Number || !Link_Array[source]->Explicit_Approach ||
 				Link_Array[source]->End_Object != Link_Array[target]->Start_Object ||
-				lanes < 1 || lanes >= (1 << Link_Array[source]->Lane_Number) ||
+				Link_Array[source]->End_Object != cross ||
+                (!listed && (!mask || (Link_Array[source]->Lane_Number < 31 &&
+                                      (mask >> Link_Array[source]->Lane_Number)))) ||
 				(turn != 'L' && turn != 'S' && turn != 'R'))
 				throw std::runtime_error("Invalid explicit movement");
 			auto* link = Link_Array[source];
 			int& next = turn == 'L' ? link->Next_Left_Link : turn == 'S' ? link->Next_Straight_Link : link->Next_Right_Link;
 			if (next >= 0) throw std::runtime_error("Duplicate explicit movement class");
 			next = target;
-			for (int lane = 0; lane < link->Lane_Number; ++lane)
-			{
-				if (!(lanes & (1 << lane))) continue;
+            std::vector<int> selected;
+            if (listed) {
+                std::unique_ptr<xmlChar, decltype(xmlFree)> ids(xmlGetProp(move, BAD_CAST "lane_ids"), xmlFree);
+                if (!ids || xmlHasProp(move, BAD_CAST "lanes")) throw std::invalid_argument("Invalid lane list");
+                const char* p = reinterpret_cast<const char*>(ids.get());
+                const char* end = p + std::strlen(p);
+                for (;;) {
+                    int lane;
+                    const auto parsed = std::from_chars(p, end, lane);
+                    if (parsed.ec != std::errc{} || lane < 0 || lane >= link->Lane_Number ||
+                        (!selected.empty() && lane <= selected.back()))
+                        throw std::invalid_argument("Invalid lane ID");
+                    selected.push_back(lane);
+                    if (parsed.ptr == end) break;
+                    if (*parsed.ptr != ',') throw std::invalid_argument("Invalid lane separator");
+                    p = parsed.ptr + 1;
+                }
+            } else {
+                for (unsigned bits = mask, lane = 0; bits; bits >>= 1, ++lane)
+                    if (bits & 1) selected.push_back(lane);
+            }
+            for (int lane : selected) {
 				auto* entry = Lane_Array[source][lane];
 				if (turn == 'L') entry->Left_Turn = true;
 				if (turn == 'S') entry->Straight_Turn = true;
@@ -2210,10 +2288,11 @@ void CSimuFun::OnInitObject()
 	xmlDocPtr pDOM = NULL;
 	xmlNodePtr pRoot = NULL;
 	pDOM = getDoc((char*)Open_File_PathName.c_str());
+    std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> docOwner(pDOM, xmlFreeDoc);
 	if (pDOM == NULL)
 	{
 		std::cout << __LINE__ << __FUNCTION__ << ": libxml2 #Failed when loading traffic network\n";
-		exit(1);
+		throw std::runtime_error("Invalid road document");
 	}
 
 	G_MarginalPoint_Number = Get_XML_MarginalPoint(pDOM);
@@ -2251,38 +2330,33 @@ void CSimuFun::Enlarge_Link()
 }
 //1. Linking_Cross_or_Marginal[]; 
 //2. Connected_Link[]; 
-//3. Node_Relation[][]
 void CSimuFun::Set_Object_Relation()
 {
-	int i, j, w;
-	CLink* p;
-	for (i = 0; i < G_Cross_Number; i++)	//单交叉口G_Cross_Number=1
-	{
-		if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
-		w = 0;
-		// process column
-		for (j = 0; j < MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER; j++)
-		{
-			if (Node_Relation[j][i] != NULL)  //the i th intersection is an end point
-			{
-				if (j > 99)     //means marginal point
-				{
-					Cross_Array[i]->Linking_Cross_or_Marginal[w] = (CMarginalPoint*)MarginalPoint_Array[j - 100];
-					Cross_Array[i]->Connected_Link[w * 2] = Node_Relation[j][i]->Object_ID;
-				}
-				else  //intersection
-				{
-					Cross_Array[i]->Linking_Cross_or_Marginal[w] = (CCross*)Cross_Array[j];   //OK
-					Cross_Array[i]->Connected_Link[w * 2] = Node_Relation[j][i]->Object_ID;
-				}
-				if (Node_Relation[i][j] != NULL)  //two way link
-				{
-					Cross_Array[i]->Connected_Link[w * 2 + 1] = Node_Relation[i][j]->Object_ID;
-				}
-				w++;
-			}
-		}
-	}
+    // Legacy templates expect paired arms. Never mix boundary and junction IDs.
+    std::map<std::pair<CMyObject*, CMyObject*>, int> roads;
+    for (const auto* link : Link_Array)
+        if (!link->Explicit_Layout) roads[{link->Start_Object, link->End_Object}] = link->Object_ID;
+
+    for (int i = 0; i < G_Cross_Number; ++i) {
+        auto* cross = Cross_Array[i];
+        if (cross->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
+        int arm = 0;
+        for (int id : IncomingLinks[i]) {
+            const auto* link = Link_Array[id];
+            if (link->Explicit_Layout) continue;
+            if (arm >= 5) throw std::invalid_argument("Unsupported legacy junction geometry");
+            auto* from = link->Start_Object;
+            cross->Linking_Cross_or_Marginal[arm] = from;
+            cross->Connected_Link[arm * 2] = id;
+            const auto back = roads.find({cross, from});
+            if (back == roads.end()) throw std::invalid_argument("Missing reverse road on legacy junction");
+            cross->Connected_Link[arm * 2 + 1] = back->second;
+            ++arm;
+        }
+        if ((cross->Connected_Segment_Number && arm != cross->Connected_Segment_Number) ||
+            arm != (cross->Cross_type == 1 ? 3 : cross->Cross_type == 3 ? 5 : 4))
+            throw std::invalid_argument("Invalid legacy junction arm count");
+    }
 }
 void CSimuFun::CCwise_Sort_Link()
 {
@@ -2593,7 +2667,8 @@ void CSimuFun::Set_Connected_Point()
 					Cross_Array[i]->CrossPoint[k].LinkId = Link_ID;
 					Cross_Array[i]->CrossPoint[k].PathId = Link_Array[Link_ID]->Path_Id;
 
-					for (ii = 0; ii < G_BaseLine_Number; ++ii) {
+					{
+                        ii = Cross_Array[i]->CrossPoint[k].PathId;
 						if (BaseLine_Array[ii].m_baseLineID == Cross_Array[i]->CrossPoint[k].PathId) {
 							int startx = BaseLine_Array[ii].m_anchors[0];
 							int starty = BaseLine_Array[ii].m_anchors[1];
@@ -2610,7 +2685,6 @@ void CSimuFun::Set_Connected_Point()
 								Cross_Array[i]->CrossPoint[k].FarPoint.x = startx;
 								Cross_Array[i]->CrossPoint[k].FarPoint.y = starty;
 							}
-							break;
 						}
 					}
 					//如果不是环形路口，则将近点设为路口坐标
@@ -2672,7 +2746,13 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 {
 	Cpoint Start_Point;
 	Cpoint End_Point;
-	Cross_Lane_Array[Cross_ID][Cross_Lane_ID] = new CCross_Lane;
+    if (Next_Link_ID < 0 || Next_Link_ID >= G_Link_Number || Next_Lane_ID < 0 ||
+        Next_Lane_ID >= Link_Array[Next_Link_ID]->Lane_Number)
+        throw std::invalid_argument("Invalid connector target");
+    if (Cross_Lane_ID != Cross_Lane_Array[Cross_ID].size() || Cross_Lane_ID == INT_MAX)
+        throw std::overflow_error("Invalid connector index");
+    Cross_Lane_Array[Cross_ID].push_back(Own<CCross_Lane>());
+    Lane_Array[Enter_Link_ID][Enter_Lane_ID]->connectors.push_back(Cross_Lane_ID);
 	Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Cross_Lane_ID = Cross_Lane_ID;
 	Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->Cross_ID = Cross_ID;
 	Cross_Lane_Array[Cross_ID][Cross_Lane_ID]->End_Lane_ID = Next_Lane_ID;
@@ -2686,15 +2766,15 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 	{
 		auto* connector = Cross_Lane_Array[Cross_ID][Cross_Lane_ID];
 		const double dx = End_Point.x - Start_Point.x, dy = End_Point.y - Start_Point.y;
-		connector->Cell_Number = (std::max)(1, static_cast<int>(std::hypot(dx, dy) / Pixel_Per_Cell));
-		if (connector->Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
-			throw std::runtime_error("Explicit movement connector exceeds cell capacity");
+        connector->Cell_Number = CellCount(std::hypot(dx, dy) / Pixel_Per_Cell);
+        ChargeNetwork(connector->Cell_Number, sizeof(CCell*));
+        connector->Cross_Lane_Cell.resize(connector->Cell_Number);
 		connector->Cell_Length_Coordinate = std::hypot(dx, dy) / connector->Cell_Number;
 		connector->Turn_Direction = Cross_Lane_Type == 'L' ? 0 : Cross_Lane_Type == 'S' ? 1 : 2;
 		for (int cell = 0; cell < connector->Cell_Number; ++cell)
 		{
 			const double t = (cell + .5) / connector->Cell_Number;
-			auto* entry = new CCell(Start_Point.x + t * dx, Start_Point.y + t * dy, cell);
+			auto* entry = NewCell(Start_Point.x + t * dx, Start_Point.y + t * dy, cell);
 			entry->Cross_Lane_ID = Cross_Lane_ID;
 			connector->Cross_Lane_Cell[cell] = entry;
 		}
@@ -2747,13 +2827,13 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 			const double rx = (Start_Point.x - End_Point.x) * .5, ry = (Start_Point.y - End_Point.y) * .5;
 			const double sign = rx * (Start_Point.y - origin.y) - ry * (Start_Point.x - origin.x) >= 0 ? 1 : -1;
 			const double pi = std::acos(-1.0);
-			lane->Cell_Number = (std::max)(1, int(std::ceil(pi * std::hypot(rx, ry) / CELL_LENGTH_IN_CROSS)));
-			if (lane->Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
-				throw std::runtime_error("U-turn connector exceeds cell capacity");
+            lane->Cell_Number = CellCount(std::ceil(pi * std::hypot(rx, ry) / CELL_LENGTH_IN_CROSS));
+            ChargeNetwork(lane->Cell_Number, sizeof(CCell*));
+            lane->Cross_Lane_Cell.resize(lane->Cell_Number);
 			for (int i = 0; i < lane->Cell_Number; ++i)
 			{
 				const double angle = sign * pi * (i + .5) / lane->Cell_Number;
-				auto* cell = new CCell(Start_Point.x + rx * (std::cos(angle) - 1) - ry * std::sin(angle),
+				auto* cell = NewCell(Start_Point.x + rx * (std::cos(angle) - 1) - ry * std::sin(angle),
 					Start_Point.y + ry * (std::cos(angle) - 1) + rx * std::sin(angle), i);
 				cell->Cross_Lane_ID = Cross_Lane_ID;
 				lane->Cross_Lane_Cell[i] = cell;
@@ -2775,7 +2855,7 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 	{
 		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
 		{
-			for (int source = 0; source < G_Link_Number; ++source)
+			for (int source : IncomingLinks[cross_i])
 			{
 				auto* link = Link_Array[source];
 				if (link->End_Object != Cross_Array[cross_i]) continue;
@@ -2791,8 +2871,6 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 						const int count = Link_Array[targets[turn]]->Lane_Number;
 						for (int exit = 0; exit < count; ++exit)
 						{
-							if (cross_lane_id >= MAX_CROSS_LANE_NUMBER)
-								throw std::runtime_error("Too many explicit movement connectors");
 							Add_Cross_Lane(cross_i, cross_lane_id++, source, lane, targets[turn], exit, turns[turn]);
 						}
 					}
@@ -3043,16 +3121,6 @@ void CSimuFun::Set_Cross_Lane_Cell_and_Enter_Link()
 		cross_lane_id = 0;
 	}
 }
-void CSimuFun::Set_All_Distance_Shortest_Path()
-{
-	for (int i = 0; i < G_Link_Number; i++)
-		for (int j = 0; j < G_Link_Number; j++)
-		{
-			if (i == j)
-				Shortest_Path_Array[i][j] = NULL;
-			Shortest_Path_Array[i][j] = Shortest_Path('D', i, j, nullptr);
-		}
-}
 CPhase* CSimuFun::Get_Phase_in_Lane(int Link_ID, int Cross_ID, int Lane_ID)
 {
 	int phase_i;
@@ -3095,7 +3163,7 @@ int CSimuFun::Connect_Phase_And_Lane()
 	int lane_i;
 	int Link_ID;
 	CPhase* Phase = NULL;
-	for (cross_i = 0; cross_i < MAX_CROSS_NUMBER; cross_i++)
+	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)
 	{
 		if (Cross_Array[cross_i] != NULL && Cross_Array[cross_i]->Controller != NULL)
 		{
@@ -3108,7 +3176,7 @@ int CSimuFun::Connect_Phase_And_Lane()
 					if ('C' == Link_Array[Link_ID]->End_Object->Object_Type &&
 						Link_Array[Link_ID]->End_Object->Object_ID == Cross_Array[cross_i]->Object_ID)  //means entering link 进入交叉口
 					{
-						for (lane_i = 0; lane_i < MAX_LANE_NUMBER; lane_i++)   //iterate lane
+						for (lane_i = 0; lane_i < Link_Array[Link_ID]->Lane_Number; lane_i++)   //iterate lane
 						{
 							Phase = Get_Phase_in_Lane(Link_ID, cross_i, lane_i);
 							if (Phase != NULL)
@@ -3129,7 +3197,7 @@ int CSimuFun::Connect_Phase_And_Lane()
 					if ('C' == Link_Array[Link_ID]->End_Object->Object_Type &&
 						Link_Array[Link_ID]->End_Object->Object_ID == Cross_Array[cross_i]->Object_ID)  //means entering link
 					{
-						for (lane_i = 0; lane_i < MAX_LANE_NUMBER; lane_i++)   //iterate lane
+						for (lane_i = 0; lane_i < Link_Array[Link_ID]->Lane_Number; lane_i++)   //iterate lane
 						{
 							Phase = Get_Phase_in_Lane(Link_ID, cross_i, lane_i);
 							if (Phase != NULL)
@@ -3144,9 +3212,9 @@ int CSimuFun::Connect_Phase_And_Lane()
 		}
 	}
 	//check if success or not
-	for (link_i = 0; link_i < MAX_LINK_NUMBER; link_i++)
+	for (link_i = 0; link_i < G_Link_Number; link_i++)
 	{
-		for (lane_i = 0; lane_i < MAX_LANE_NUMBER; lane_i++)
+		for (lane_i = 0; lane_i < Link_Array[link_i]->Lane_Number; lane_i++)
 		{
 			if (Lane_Array[link_i][lane_i]->Phase != NULL)
 			{
@@ -3232,202 +3300,91 @@ bool CSimuFun::Cross_Lane_Conflict_or_Not(char Type, int Cross_ID, int Determine
 	}
 	return false;
 }
-void CSimuFun::Add_Conflict(int Cross_ID, CCell* Main_Cell, CCell* Conflict_Cell)
+void CSimuFun::Add_Conflict(int Cross_ID, CCell* main, CCell* other)
 {
-	int i;
-	int Insert_Conflict_Cell_Flag;          //the place inserting new Conflict_Cell
-	int Insert_Conflict_Area_ID_Flag;       //the place inserting Conflict_Area_ID into Conflict_Cell
-	//if there is the conflict taking Main_Cell as its center
-	for (i = 0; i < Cross_Array[Cross_ID]->Conflict_Area_Number; i++)  //iterate in all conflict area of this intersection
-	{
-		if (Conflict_Area_Array[Cross_ID][i]->Main_Cell == Main_Cell)
-		{
-			Insert_Conflict_Area_ID_Flag = Conflict_Cell->Conflict_Area_ID_Amount;
-			Conflict_Cell->Conflict_Area_ID_Array[Insert_Conflict_Area_ID_Flag] = Conflict_Area_Array[Cross_ID][i]->Conflict_ID;
-			Conflict_Cell->Conflict_Area_ID_Amount++;
+    auto& conflicts = Conflict_Area_Array[Cross_ID];
+    if (main->main_conflict < 0) {
+        auto* area = Own<CConflict_Area>();
+        area->Cross_ID = Cross_ID;
+        area->Conflict_ID = int(conflicts.size());
+        main->main_conflict = area->Conflict_ID;
+        area->Main_Cell = main;
+        conflicts.push_back(area);
+        ++Cross_Array[Cross_ID]->Conflict_Area_Number;
+    }
+    ChargeNetwork(1, 32);
+    auto* area = conflicts[main->main_conflict];
+    area->Conflict_Cell_Array.push_back(other);
+    ++area->Conflict_Cell_Number;
+    other->Conflict_Area_ID_Array.push_back(area->Conflict_ID);
+    ++other->Conflict_Area_ID_Amount;
+}
+void CSimuFun::Set_Conflict_Area() { IndexConflicts('L'); }
+void CSimuFun::Set_Straight_Conflict() { IndexConflicts('S'); }
 
-			Insert_Conflict_Cell_Flag = Conflict_Area_Array[Cross_ID][i]->Conflict_Cell_Number;
-			Conflict_Area_Array[Cross_ID][i]->Conflict_Cell_Array[Insert_Conflict_Cell_Flag] = Conflict_Cell;
-			Conflict_Area_Array[Cross_ID][i]->Conflict_Cell_Number++;
-			return;
-		}
-	}
-	if (Cross_Array[Cross_ID]->Conflict_Area_Number > MAX_CONFLICT_AREA_NUMBER)
-	{
-		std::cout << __LINE__ << __FUNCTION__ << ": generate too many conflicts\n";
-	}
-	//if no, then create; the place is Current_General_Position
-	CConflict_Area* CA = new CConflict_Area;
-	CA->Cross_ID = Cross_ID;
-	CA->Conflict_ID = Cross_Array[Cross_ID]->Conflict_Area_Number;
-	CA->Main_Cell = Main_Cell;
-	CA->Conflict_Cell_Array[0] = Conflict_Cell;
-	CA->Conflict_Cell_Number = 1;
-	Conflict_Area_Array[Cross_ID][CA->Conflict_ID] = CA;   //save to conflict array
-	Cross_Array[Cross_ID]->Conflict_Area_Number++;
-	Insert_Conflict_Area_ID_Flag = Conflict_Cell->Conflict_Area_ID_Amount;
-	Conflict_Cell->Conflict_Area_ID_Array[Insert_Conflict_Area_ID_Flag] = Conflict_Area_Array[Cross_ID][i]->Conflict_ID;
-	Conflict_Cell->Conflict_Area_ID_Amount++;
-}
-void CSimuFun::Set_Conflict_Area()
+void CSimuFun::IndexConflicts(char type)
 {
-	/*
-	use the cell of straight lane where conflict happens distinguish conflict point.
-	iteration: every through traffic lane (Straight turn), from front to back
-	iteration: every cell on throught traffic lane, from front to back
-	iteration: every left turning lane
-	iteration: every cell on the left turning lane, from back to front
-	calculate distance between two cells
-	if it is smaller than the conflicting distance
-	then there is a conflict
-	*/
-	int Straight_Start_Link_ID;
-	int Straight_End_Link_ID;
-	CCell* Main_Cell = NULL;
-	CCell* Conflict_Cell = NULL;
-	double Distance = 0;
-	int cross_i;
-	int cell_i;
-	int cell_j;
-	int cross_lane_i;
-	int cross_lane_j;
-	int connect_link_i;
-	int conflict_i = 0;
-	int max_enter_link;
-	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)   //iterate intersection
-	{
-		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
-		if (0 == Cross_Array[cross_i]->Cross_type || 2 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 4;
-		}
-		else if (1 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 3;
-		}
-		else if (3 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 5;
-		}
-		for (connect_link_i = 0; connect_link_i < 2 * max_enter_link; connect_link_i++)   //iterate entering link
-		{                                                                                                             //2a
-			Straight_Start_Link_ID = Cross_Array[cross_i]->Connected_Link[connect_link_i];   //find out the go-straight link
-			if (Enter_Link_or_Not(Straight_Start_Link_ID, cross_i))
-			{
-				if (2 > Cross_Array[cross_i]->Cross_type)                                              //11a
-				{
-					Straight_End_Link_ID = Link_Array[Straight_Start_Link_ID]->Next_Straight_Link;
-				}
-				else {
-					Straight_End_Link_ID = Link_Array[Straight_Start_Link_ID]->Next_RTwo_Link;
-				}
-				for (cross_lane_i = 0; cross_lane_i < Cross_Array[cross_i]->Cross_Lane_Number; cross_lane_i++)
-				{                                                                                                         //4a
-					//*************************************
-					if (Straight_Route_or_Not(cross_i, cross_lane_i, Straight_Start_Link_ID, Straight_End_Link_ID))
-					{                                                                                                 //6a
-						//**************************************
-						for (cross_lane_j = 0; cross_lane_j < Cross_Array[cross_i]->Cross_Lane_Number; cross_lane_j++)
-						{                                                                                         //8a
-							if (Cross_Lane_Conflict_or_Not('L', cross_i, cross_lane_j, cross_lane_i))
-							{
-								for (cell_i = Cross_Lane_Array[cross_i][cross_lane_i]->Cell_Number - 1; cell_i >= 0; cell_i--)
-								{                                                                                             //7a
-									for (cell_j = 0; cell_j < Cross_Lane_Array[cross_i][cross_lane_j]->Cell_Number; cell_j++)
-									{                                                                             //10a
-										//*************************************
-										Main_Cell = Cross_Lane_Array[cross_i][cross_lane_i]->Cross_Lane_Cell[cell_i];
-										Conflict_Cell = Cross_Lane_Array[cross_i][cross_lane_j]->Cross_Lane_Cell[cell_j];
-										Distance = Point_Distance(Main_Cell->Cell_Center->x,
-											Main_Cell->Cell_Center->y,
-											Conflict_Cell->Cell_Center->x,
-											Conflict_Cell->Cell_Center->y);
-										//*************************************
-										if (Distance <= LEFT_CONFLICT_SCOPE)
-										{
-											Add_Conflict(cross_i, Main_Cell, Conflict_Cell);
-										}
-									}//10b
-								}//9b
-							}//8b
-						}//7b
-					}//6b
-				}//4b			
-			}//11b
-		}//2b
-	}//1b
-}
-void CSimuFun::Set_Straight_Conflict()
-{
-	int cross_i;
-	int connect_link_i;
-	int cross_lane_i;
-	int cross_lane_j;
-	int cell_i;
-	int cell_j;
-	int Straight_Start_Link_ID;
-	int Straight_End_Link_ID;
-	int max_enter_link = -1;
-	CCell* Cell_A = NULL;
-	CCell* Cell_B = NULL;
-	double Distance = 0;
-	for (cross_i = 0; cross_i < G_Cross_Number; cross_i++)
-	{
-		if (Cross_Array[cross_i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
-		if (0 == Cross_Array[cross_i]->Cross_type || 2 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 4;
-		}
-		else if (1 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 3;
-		}
-		else if (3 == Cross_Array[cross_i]->Cross_type) {
-			max_enter_link = 5;
-		}
-		for (connect_link_i = 0; connect_link_i < 2 * max_enter_link; connect_link_i++)   //iterate entering link
-		{                                                                                                             //2a
-			Straight_Start_Link_ID = Cross_Array[cross_i]->Connected_Link[connect_link_i];   //straight link or not, focus on Enter_Link_ID
-			if (Enter_Link_or_Not(Straight_Start_Link_ID, cross_i))
-			{                                                                                                           //11a
-				Straight_End_Link_ID = Link_Array[Straight_Start_Link_ID]->Next_Straight_Link;  //find out the go-straight link
-				if (-1 == Straight_End_Link_ID) {
-					Straight_End_Link_ID = Link_Array[Straight_Start_Link_ID]->Next_RTwo_Link;
-				}
-				for (cross_lane_i = 0; cross_lane_i < Cross_Array[cross_i]->Cross_Lane_Number; cross_lane_i++)
-				{                                                                                                         //4a
-					//*************************************
-					//judge: if it is the straight lane in straight link
-					if (Straight_Route_or_Not(cross_i, cross_lane_i, Straight_Start_Link_ID, Straight_End_Link_ID))
-					{                                                                                                 //6a
-						//**************************************
-						//iterate every lane
-						for (cross_lane_j = 0; cross_lane_j < Cross_Array[cross_i]->Cross_Lane_Number; cross_lane_j++)
-						{                                                                                         //8a
-							if (Cross_Lane_Conflict_or_Not('S', cross_i, cross_lane_j, cross_lane_i))
-							{
-								for (cell_i = Cross_Lane_Array[cross_i][cross_lane_i]->Cell_Number - 1; cell_i >= 0; cell_i--)
-								{                                                                                             //7a
-									for (cell_j = 0; cell_j < Cross_Lane_Array[cross_i][cross_lane_j]->Cell_Number; cell_j++)
-									{                                                                             //10a
-										//*************************************
-										Cell_A = Cross_Lane_Array[cross_i][cross_lane_i]->Cross_Lane_Cell[cell_i];
-										Cell_B = Cross_Lane_Array[cross_i][cross_lane_j]->Cross_Lane_Cell[cell_j];
-										Distance = Point_Distance(Cell_A->Cell_Center->x,
-											Cell_A->Cell_Center->y,
-											Cell_B->Cell_Center->x,
-											Cell_B->Cell_Center->y);
-										//*************************************
-										if (Distance <= TROUGH_CONFLICT_SCOPE)
-										{
-											Cell_A->Straight_Conflict_Cell = Cell_B;
-											Cell_B->Straight_Conflict_Cell = Cell_A;
-											break;
-										}
-									}//10b
-								}//9b
-							}//8b
-						}//7b
-					}//6b
-				}//4b			
-			}//11b
-		}//2b
-	}//1b
+    // A conflict lies in the same or an adjacent grid square. Keep the legacy
+    // lane/cell order for ties so the chosen straight crossing stays identical.
+    const bool left = type == 'L';
+    const int radius = left ? LEFT_CONFLICT_SCOPE : TROUGH_CONFLICT_SCOPE;
+    using Tile = std::pair<long long, long long>;
+    const auto tile = [radius](const CCell* cell) -> Tile {
+        return {static_cast<long long>(std::floor(cell->center.x / radius)),
+                static_cast<long long>(std::floor(cell->center.y / radius))};
+    };
+    for (int id = 0; id < G_Cross_Number; ++id) {
+        const auto* cross = Cross_Array[id];
+        if (cross->Cross_type == EXPLICIT_MOVEMENT_CROSS) continue;
+        std::map<Tile, std::vector<CCell*>> nearby;
+        std::map<int, std::vector<CCross_Lane*>> incoming;
+        for (auto* lane : Cross_Lane_Array[id]) {
+            incoming[lane->Start_Link_ID].push_back(lane);
+            if (lane->Turn_Direction == (left ? 0 : 1))
+                for (auto* cell : lane->Cross_Lane_Cell) nearby[tile(cell)].push_back(cell);
+        }
+        const int arms = cross->Cross_type == 1 ? 3 : cross->Cross_type == 3 ? 5 : 4;
+        for (int arm = 0; arm < arms * 2; ++arm) {
+            const int start = cross->Connected_Link[arm];
+            if (!Enter_Link_or_Not(start, id)) continue;
+            const auto* road = Link_Array[start];
+            int end = road->Next_Straight_Link;
+            if (left ? cross->Cross_type >= 2 : end == -1) end = road->Next_RTwo_Link;
+            for (auto* lane : incoming[start]) {
+                if (lane->End_Link_ID != end) continue;
+                using Match = std::tuple<int, int, int>;
+                std::vector<Match> matches;
+                for (const auto* main : lane->Cross_Lane_Cell) {
+                    auto [x, y] = tile(main);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const auto it = nearby.find({x + dx, y + dy});
+                            if (it == nearby.end()) continue;
+                            for (const auto* other : it->second) {
+                                if (!Cross_Lane_Conflict_or_Not(type, id, other->Cross_Lane_ID, lane->Cross_Lane_ID)) continue;
+                                if (Point_Distance(main->center.x, main->center.y, other->center.x, other->center.y) <= radius)
+                                    matches.emplace_back(other->Cross_Lane_ID, -main->Cell_ID, other->Cell_ID);
+                            }
+                        }
+                    }
+                }
+                std::sort(matches.begin(), matches.end());
+                int previous = -1, previousCell = 1;
+                for (auto [otherLane, cell, offset] : matches) {
+                    if (!left && previous == otherLane && previousCell == cell) continue;
+                    previous = otherLane;
+                    previousCell = cell;
+                    auto* main = lane->Cross_Lane_Cell[-cell];
+                    auto* other = Cross_Lane_Array[id][otherLane]->Cross_Lane_Cell[offset];
+                    if (left) Add_Conflict(id, main, other);
+                    else {
+                        main->Straight_Conflict_Cell = other;
+                        other->Straight_Conflict_Cell = main;
+                    }
+                }
+            }
+        }
+    }
 }
 void CSimuFun::Set_OD_On_Link()
 {
@@ -3435,10 +3392,11 @@ void CSimuFun::Set_OD_On_Link()
 		auto Link = Link_Array[i];
 		if (Link != nullptr) {
 			if (Link->End_Object->Object_Type == 'M')
-				Link->Dest = new CDest(Link->Object_ID, Lane_Array[i][0]->Cell_Number - 1);
+				Link->Dest = Own<CDest>(Link->Object_ID, Lane_Array[i][0]->Cell_Number - 1);
 		}
 	}
-	// OD Map
+    std::unordered_map<int, int> rows;
+    for (int i = 0; i < webParmInfo.roadNum; ++i) rows.emplace(webParmInfo.od[i].orgin, i);
 	for (auto it = Fixed_OD_Map.begin(); it != Fixed_OD_Map.end();) {
 		std::map<int, float> OD_Maps;
 		int Link_ID = it->first.Origin;
@@ -3459,7 +3417,7 @@ void CSimuFun::Set_OD_On_Link()
 					int Number_Of_Cell = Lane_Array[D_Link_ID][Rightest_Lane_ID]->Cell_Number;
 					Cell = int(Number_Of_Cell / 2);
 				}
-				CDest* An_Dest = new CDest(D_Link_ID, Cell);
+				CDest* An_Dest = Own<CDest>(D_Link_ID, Cell);
 				Link_Array[D_Link_ID]->Dest = An_Dest;
 			}
 			++it;
@@ -3467,15 +3425,9 @@ void CSimuFun::Set_OD_On_Link()
 		// add origin
 		int Right_Lane_ID = Link_Array[Link_ID]->Lane_Number - 1;
 		int Cells_Num = Lane_Array[Link_ID][Right_Lane_ID]->Cell_Number;
-		int index = 0;
-		for (; index < webParmInfo.roadNum; index++) {
-			if (webParmInfo.od[index].orgin == Link_ID)
-				break;
-		}
-		assert(index != webParmInfo.roadNum);
-		
+        const int index = rows.at(Link_ID);
 		trafficFlowParm& param = webParmInfo.flow[index];
-		CMultiDestOrigin* origin = new CMultiDestOrigin(Link_ID, 0, Demand, false, OD_Maps);
+		CMultiDestOrigin* origin = Own<CMultiDestOrigin>(Link_ID, 0, Demand, false, OD_Maps);
 		origin->Set_Vihecle_Gen_Model(std::move(VehicleGenModel::from(param.policy, param.demand, param.extra)));
 		//online input 
 		if (Is_Online) {
@@ -3488,17 +3440,11 @@ void CSimuFun::Set_OD_On_Link()
 
 void CSimuFun::Set_G2Detector()
 {
-	for (int link_i = 0; link_i < G_Link_Number; link_i++)    //iterate every link
-		for (int lane_i = 0; lane_i < Link_Array[link_i]->Lane_Number; lane_i++)                      //iterate lane
-			for (int cell_i = Lane_Array[link_i][lane_i]->Cell_Number - 1; cell_i >= 0; cell_i--)           //iterate cell  forward
-			{
-				if ((link_i == 47 && lane_i == 2 && cell_i == 95)
-					|| (link_i == 47 && lane_i == 2 && cell_i == 45))
-				{
-					CG2Detector* pG2Detector = new CG2Detector(link_i, lane_i, cell_i);
-					Lane_Array[link_i][lane_i]->Lane_Cell[cell_i]->pG2Detector = pG2Detector;
-				}
-			}
+    if (G_Link_Number <= 47 || Link_Array[47]->Lane_Number <= 2) return;
+    auto* lane = Lane_Array[47][2];
+    for (int index : {95, 45})
+        if (index < lane->Cell_Number)
+            lane->Lane_Cell[index]->pG2Detector = Own<CG2Detector>(47, 2, index);
 }
 
 void CSimuFun::Set_Controller_State(char Current_Control_Type, int Start_Time)
@@ -3582,8 +3528,7 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 						*/
 						boost::format result_fmt("{\"pos\":\"produce_veh\", \"step_num\": %1%, \"result\":[%2%]}");
 						std::string produce_veh_result;
-						auto it = g_all_vehs.begin();
-						std::advance(it, old_veh_num);  // 将迭代器移到初始大小的位置
+						auto it = std::prev(g_all_vehs.end(), added_num);
 						std::string added_vehs_info;
 						for (; it != g_all_vehs.end(); ++it) {
 							CVeh* veh = (*it).p_veh;

@@ -120,6 +120,7 @@ void  CVeh::Set_Veh_Color()
 
 void CVeh::Set_Dest_Lane(int Link_ID)
 {
+    Dest_Lane.assign(Link_Array[Link_ID]->Lane_Number, -1);
 	// On the destination road every lane can reach the terminal destination.
 	if (Link_ID == End_Link_ID) {
 		Clear_Dest_Lane_Array();
@@ -189,7 +190,7 @@ void CVeh::Set_Dest_Lane(int Link_ID)
 
 
 	int flag = 0;
-	for (i = 0; i < Link_Array[Next_Link]->Lane_Number; i++)
+	for (i = 0; i < int(Dest_Lane.size()); i++)
 	{
 		if (Dest_Lane[i] != -1)
 		{
@@ -259,7 +260,7 @@ bool CVeh::RoadFootprintRoom(int link, int lane_id, int cell, double clearance) 
 // Reserve the conflict area even on the tick a leader leaves its connector.
 bool CVeh::MergeConnectorOccupied() const
 {
-    for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+    for (int i=0; i<Cross_Array[coach_trial.cross]->Cross_Lane_Number; ++i) {
         const auto* path = Cross_Lane_Array[coach_trial.cross][i];
         if (!path || path->End_Link_ID != coach_trial.outlet || path->End_Lane_ID != coach_trial.outlane) continue;
         for (int k=0; k<path->Cell_Number; ++k) {
@@ -334,7 +335,7 @@ void CVeh::Set_On_Link_Max_Speed(int Link_ID)
 
 void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 {
-	if (Link_ID < 0 || Link_ID >= G_Link_Number || Link_ID >= MAX_LINK_NUMBER || !Link_Array[Link_ID] ||
+	if (Link_ID < 0 || Link_ID >= G_Link_Number || !Link_Array[Link_ID] ||
         Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 1)
 	{
 		printf("Error---CVeh::Veh_On_Link()");
@@ -367,9 +368,9 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 bool CVeh::Dest_Lane_or_Not(int Lane_ID, int Lane_Number)
 {
 	bool On_Dest_Lane = false;
-	for (int i = 0;i < Lane_Number;i++)
+	for (int lane : Dest_Lane)
 	{
-		if (Lane_ID == Dest_Lane[i])
+		if (Lane_ID == lane)
 			On_Dest_Lane = true;
 	}
 	return On_Dest_Lane;
@@ -625,7 +626,7 @@ static bool InstallRouteSuffix(CVeh& car, int offset, int first, const Struct_Sh
     const int capacity = MAX_ROUTE_LENGTH - offset;
     for (int i = 0; i < capacity - 1; ++i) { // leave one slot for -1
         const int id = links[i];
-        if (id < 0 || id >= G_Link_Number || id >= MAX_LINK_NUMBER ||
+        if (id < 0 || id >= G_Link_Number || id >= G_Link_Number ||
             !Link_Array[id] || !Link_Array[id]->End_Object) return false;
         if (i && Link_Array[links[i - 1]]->End_Object != Link_Array[id]->Start_Object)
             return false;
@@ -644,8 +645,8 @@ void CVeh::Dynamic_Route(int Link_ID, int Lane_ID, int Cell_ID)
 {
     if (Re_Route_Flag || Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2 ||
         Current_Route_Array[Current_Link_Index] != Link_ID || Link_ID < 0 || Link_ID >= G_Link_Number ||
-        Link_ID >= MAX_LINK_NUMBER || !Link_Array[Link_ID] || Meter_Per_Cell <= 0 ||
-        Lane_ID < 0 || Lane_ID >= MAX_LANE_NUMBER || Lane_ID >= Link_Array[Link_ID]->Lane_Number ||
+        !Link_Array[Link_ID] || Meter_Per_Cell <= 0 ||
+        Lane_ID < 0 || Lane_ID >= Link_Array[Link_ID]->Lane_Number ||
         !Lane_Array[Link_ID][Lane_ID]) return;
     const int cells = Lane_Array[Link_ID][Lane_ID]->Cell_Number;
     if (Cell_ID < 0 || Cell_ID >= cells ||
@@ -653,21 +654,21 @@ void CVeh::Dynamic_Route(int Link_ID, int Lane_ID, int Cell_ID)
 
     const auto* link = Link_Array[Link_ID];
     const auto* node = link->End_Object;
-    if (!node || node->Object_Type != 'C' || node->Object_ID < 0 || node->Object_ID >= MAX_CROSS_NUMBER)
+    if (!node || node->Object_Type != 'C' || node->Object_ID < 0 || node->Object_ID >= G_Cross_Number)
         return;
     const auto* cross = Cross_Array[node->Object_ID];
     if (!cross || (cross->Cross_type != 0 && cross->Cross_type != 1)) return;
     Re_Route_Flag = true; // at most one attempt per approach
 
     // Apply live turn times to a temporary copy, skipping absent turns on T junctions.
-    int times[MAX_LINK_NUMBER];
-    std::copy_n(Link_Travel_Time_Array, MAX_LINK_NUMBER, times);
+    auto times = Link_Travel_Time_Array;
+    times.resize(G_Link_Number);
     for (int next : {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link}) {
-        if (next < 0 || next >= G_Link_Number || next >= MAX_LINK_NUMBER || !Link_Array[next]) continue;
+        if (next < 0 || next >= G_Link_Number || !Link_Array[next]) continue;
         const double time = Get_Link_Travel_Time(next);
         if (time > 0 && time <= (std::numeric_limits<int>::max)()) times[next] = static_cast<int>(time);
     }
-    std::unique_ptr<Struct_Shortest_Path> path(Shortest_Path('R', Link_ID, End_Link_ID, times));
+    std::unique_ptr<Struct_Shortest_Path> path(Shortest_Path('R', Link_ID, End_Link_ID, times.data()));
     if (!path || Current_Route_Dist <= 0 || path->Shortest_Path_Dist <= 0 ||
         (Cur_Spd > 0 && Current_Route_Dist / Cur_Spd <= path->Shortest_Path_Dist)) return;
     const int expected_speed = (std::max)(1, Max_Speed / 2);
@@ -683,6 +684,7 @@ void CVeh::Dynamic_Route(int Link_ID, int Lane_ID, int Cell_ID)
 
 void CVeh::Set_Time_Array(int* Time_Array)
 {
+    Link_Travel_Time_Array.resize(G_Link_Number);
 	for (int i = 0; i < G_Link_Number; i++) {
 		Link_Travel_Time_Array[i] = Time_Array[i];
 	}
@@ -778,23 +780,12 @@ bool CVeh::Leave_Net_Or_Not(int Link_ID, int Lane_ID, int Start_Cell_ID, int End
     if (exit_cell < 0) return false;
     if (Start_Cell_ID <= exit_cell && exit_cell <= End_Cell_ID)
 	{
-		CVeh* p;
-
-		extern int Out_Veh_Number;
-        if (Lane_Array[Link_ID][Lane_ID]->Lane_Cell[Start_Cell_ID]->GetVehFromCell() != this) return false;
-		p = Delete_Current_Link_Cell_Veh(Link_ID, Lane_ID, Start_Cell_ID);	//pay attention to recording
-		//离开路网 删除全局中的车辆信息 并删除自身
-		int id = p->Veh_ID;
-		for (auto& veh : g_all_vehs)
-		{
-			if (veh.veh_id == id) {
-				veh.is_in_network = false;
-				veh.p_veh = NULL;
-				break;
-			}
-		}
-
-		p = NULL;
+        if (!registration || registration->p_veh != this ||
+            Lane_Array[Link_ID][Lane_ID]->Lane_Cell[Start_Cell_ID]->GetVehFromCell() != this) return false;
+        Delete_Current_Link_Cell_Veh(Link_ID, Lane_ID, Start_Cell_ID);
+        // Retain the object until the completed step has emitted its departure.
+        registration->is_in_network = false;
+        registration->p_veh = nullptr;
 
 		extern std::mutex out_vehicle_number;
 		std::unique_lock<std::mutex> lck(out_vehicle_number);
@@ -826,7 +817,6 @@ bool CVeh::Leave_Net_Or_Not(int Link_ID, int Lane_ID, int Start_Cell_ID, int End
 			//ADO::getInstance()->vehicleOutFun(vehDt);	//add 18.11.05
 		}
 #endif
-		delete this;//删除自身 防止内存泄露
 		return true;
 	}
 	else
@@ -845,9 +835,10 @@ bool CVeh::Able_To_Enter_Cross(int Link_ID, int Lane_ID, int Cell_ID, int Suppos
 
 int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_ID)
 {
+    const auto& candidates = Lane_Array[Current_Link_ID][Current_Lane_ID]->connectors;
     if (coach_trial.enabled && Cross_ID==coach_trial.cross &&
         (Current_Link_ID==coach_trial.main || Current_Link_ID==coach_trial.ramp)) {
-        for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+        for (int i : candidates) {
             const auto* line=Cross_Lane_Array[Cross_ID][i];
             if (line && line->Start_Link_ID==Current_Link_ID && line->Start_Lane_ID==Current_Lane_ID &&
                 line->End_Link_ID==coach_trial.outlet && line->End_Lane_ID==coach_trial.outlane) return i;
@@ -859,7 +850,6 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	//right turning, left turning
 		//start lane id
 		//end lane id
-	int i;
 	int Turn_Direction = -1;
 	int Cross_Line_End_ID;
 	int Cross_Lane_ID = -1;
@@ -871,8 +861,8 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	if (Link_Array[Current_Link_ID]->Explicit_Approach)
 	{
 		const int after = Current_Route_Array[Current_Link_Index + 2];
-		int best = -1, distance = MAX_LANE_NUMBER;
-		for (int i = 0; i < Cross_Array[Cross_ID]->Cross_Lane_Number; ++i)
+		int best = -1, distance = INT_MAX;
+		for (int i : candidates)
 		{
 			const auto* lane = Cross_Lane_Array[Cross_ID][i];
 			if (lane->Start_Link_ID != Current_Link_ID || lane->Start_Lane_ID != Current_Lane_ID ||
@@ -892,7 +882,7 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 
 	if (Turn_Direction == 1 || Link_Array[Current_Link_ID]->Next_UTurn_Link == Next_Link_ID)
 	{
-		for (i = 0; i < MAX_CROSS_LANE_NUMBER; i++)
+		for (int i : candidates)
 			if (Cross_Lane_Array[Cross_ID][i] != NULL)
 				if (Cross_Lane_Array[Cross_ID][i]->Start_Link_ID == Current_Link_ID && Cross_Lane_Array[Cross_ID][i]->Start_Lane_ID == Current_Lane_ID)  //this lane is connected with the lane in crossing
 					if (Cross_Lane_Array[Cross_ID][i]->End_Link_ID == Next_Link_ID)
@@ -913,7 +903,7 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 			Cross_Line_End_ID = Get_Random_Number(0, Link_Array[Next_Link_ID]->Lane_Number - 1);
 		}
 
-		for (i = 0; i < MAX_CROSS_LANE_NUMBER; i++)
+		for (int i : candidates)
 			if (Cross_Lane_Array[Cross_ID][i] != NULL)
 				if (Cross_Lane_Array[Cross_ID][i]->Start_Link_ID == Current_Link_ID && Cross_Lane_Array[Cross_ID][i]->Start_Lane_ID == Current_Lane_ID)
 					if (Cross_Lane_Array[Cross_ID][i]->End_Link_ID == Next_Link_ID && Cross_Lane_Array[Cross_ID][i]->End_Lane_ID == Cross_Line_End_ID)
@@ -1184,7 +1174,7 @@ int CVeh::Get_Veh_Number_In_Checking_Region(int Link_ID, int Lane_ID, int Region
 void CVeh::Clear_Dest_Lane_Array()
 {
 	int i;
-	for (i = 0;i < MAX_DEST_LANE_NUMBER;i++)
+	for (i = 0;i < int(Dest_Lane.size());i++)
 		Dest_Lane[i] = -1;
 }
 
@@ -1192,13 +1182,10 @@ bool CVeh::Change_Route(int Current_Link_ID, int Next_Link)
 {
     if (Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2 ||
         Current_Route_Array[Current_Link_Index] != Current_Link_ID || Current_Link_ID < 0 ||
-        Current_Link_ID >= G_Link_Number || Current_Link_ID >= MAX_LINK_NUMBER || !Link_Array[Current_Link_ID])
+        Current_Link_ID >= G_Link_Number || !Link_Array[Current_Link_ID])
         return false;
-    auto* path = Get_Shortest_Path(Next_Link, End_Link_ID);
+    auto path = Get_Shortest_Path(Next_Link, End_Link_ID);
     if (!path) return false;
-    // Get_Shortest_Path borrows the static cache or returns a fresh timed route.
-    std::unique_ptr<Struct_Shortest_Path> owned(
-        path == Shortest_Path_Array[Next_Link][End_Link_ID] ? nullptr : path);
     if (!Link_Array[Current_Link_ID]->End_Object ||
         Link_Array[Current_Link_ID]->End_Object != Link_Array[Next_Link]->Start_Object ||
         !InstallRouteSuffix(*this, Current_Link_Index + 1, Next_Link, *path)) return false;
@@ -1462,7 +1449,7 @@ CVeh* CVeh::Delete_Current_Cross_Cell_Veh(int Cross_id, int Cross_Lane_ID, int C
 int CVeh::Get_Nearest_Dest_Lane_ID(int Current_Lane_ID)
 {
 	int Nearest_Dest_Lane_ID = Dest_Lane[0];
-	for (int i = 1; i < MAX_LANE_NUMBER;i++)
+	for (int i = 1; i < int(Dest_Lane.size());i++)
 	{
 		if (Dest_Lane[i] != -1)
 			if (abs(Dest_Lane[i] - Current_Lane_ID) <= abs(Nearest_Dest_Lane_ID - Current_Lane_ID))
@@ -1498,16 +1485,14 @@ void CVeh::Set_Dest_Lane()
 		return;
 	}
 
+	Dest_Lane.assign(Link_Array[Next_Link]->Lane_Number, -1);
 	if (Next_Next_Link < 0)  //there is no next-next link, then all lane is destination lane
 	{
 		if (Link_Array[Next_Link]->End_Object->Object_Type == 'M')   //drive out of network
 		{
 			for (i = 0;i < Link_Array[Next_Link]->Lane_Number;i++)
 			{
-				if (i >= MAX_LANE_NUMBER)
-				printf("Dest_Lane  out of boundary");
-				else
-					Dest_Lane[i] = i;
+				Dest_Lane[i] = i;
 			}
 		}
 		else  //destination inside network
@@ -1903,11 +1888,7 @@ bool CVeh::Enter_Conflict_Area_or_Not(int Cross_Lane_Type, int Cross_ID, CCell* 
 		break;
 
 	case 1:
-		for (int i = 0; i < MAX_CONFLICT_AREA_NUMBER;i++)
-			if (Conflict_Area_Array[Cross_ID][i] != NULL)
-				if (Conflict_Area_Array[Cross_ID][i]->Main_Cell == Next_Cell)
-					return true;
-		break;
+		return Next_Cell->main_conflict >= 0;
 
 	case 2:
 		printf("Fault, there is a right turning vehicle in conflict area");
@@ -1930,13 +1911,7 @@ int CVeh::Get_Entering_Conflict_Area_ID(int Cross_Lane_Type, int Conflict_Area_F
 	case 1:
 		Entering_Conflict_Area_ID = -1;
 		if (Conflict_Area_Flag == 0)
-			for (int i = 0; i < MAX_CONFLICT_AREA_NUMBER;i++)
-				if (Conflict_Area_Array[Cross_ID][i] != NULL)
-					if (Conflict_Area_Array[Cross_ID][i]->Main_Cell == Next_Cell)
-					{
-						Entering_Conflict_Area_ID = Conflict_Area_Array[Cross_ID][i]->Conflict_ID;
-						break;
-					}
+			Entering_Conflict_Area_ID = Next_Cell->main_conflict;
 		break;
 
 	case 2:
@@ -1973,7 +1948,7 @@ bool CVeh::Conflict_Occupied_or_Not(int Cross_Lane_Type, int Cross_ID, int Confl
 namespace {
 CCell* cross_cell_offset(int cross_id, const CCell* cell, int offset)
 {
-    if (!cell || cell->Cross_Lane_ID < 0 || cell->Cross_Lane_ID >= MAX_CROSS_LANE_NUMBER) return nullptr;
+    if (!cell || cell->Cross_Lane_ID < 0 || cell->Cross_Lane_ID >= Cross_Array[cross_id]->Cross_Lane_Number) return nullptr;
     const auto* lane = Cross_Lane_Array[cross_id][cell->Cross_Lane_ID];
     const int index = cell->Cell_ID + offset;
     return lane && index >= 0 && index < lane->Cell_Number ? lane->Cross_Lane_Cell[index] : nullptr;

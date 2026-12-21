@@ -7,8 +7,8 @@ static CLink links[MAX_LINK_NUMBER];
 static CLane lanes[MAX_LINK_NUMBER];
 static int custom[MAX_LINK_NUMBER];
 CMyObject* node(char kind,int id) { int index=kind=='C'?id:MAX_CROSS_NUMBER+id; objects[index].Object_Type=kind; objects[index].Object_ID=id; return &objects[index]; }
-void reset() { G_Link_Number=0; for(int i=0;i<MAX_LINK_NUMBER;++i) { Link_Array[i]=nullptr; Lane_Array[i][0]=nullptr; custom[i]=1; for(int j=0;j<MAX_LINK_NUMBER;++j) Shortest_Path_Array[i][j]=nullptr; } }
-void road(int id,CMyObject* from,CMyObject* to,int cells,int time=1) { links[id]={}; links[id].Object_ID=id; links[id].Start_Object=from;links[id].End_Object=to;links[id].Current_On_Link_Time=time; lanes[id].Cell_Number=cells; Link_Array[id]=&links[id]; Lane_Array[id][0]=&lanes[id]; if(id>=G_Link_Number) G_Link_Number=id+1; }
+void reset() { G_Link_Number=0; for(int i=0;i<MAX_LINK_NUMBER;++i) { Link_Array[i]=nullptr; Lane_Array[i][0]=nullptr; custom[i]=1;  } }
+void road(int id,CMyObject* from,CMyObject* to,int cells,int time=1) { links[id]={}; links[id].Object_ID=id; links[id].Start_Object=from;links[id].End_Object=to;links[id].Current_On_Link_Time=time; lanes[id].Cell_Number=cells; Link_Array[id]=&links[id]; Lane_Array[id][0]=&lanes[id]; if(id>=G_Link_Number) G_Link_Number=id+1; BuildRoutingIndex(); }
 void expect(Struct_Shortest_Path* raw,std::initializer_list<int> ids,int cost,int type=0) { std::unique_ptr<Struct_Shortest_Path> p(raw); CHECK(p);int k=0;for(int id:ids) CHECK(p->Shortest_Path[k++]==id); CHECK(p->Shortest_Path[k]==-1);CHECK(p->Shortest_Path_Dist==cost);CHECK(p->Shortest_Path_Type==type);CHECK(p->End_Link_ID==*(ids.end()-1)); }
 int main() {
  reset();
@@ -65,5 +65,16 @@ int main() {
  road(5,node('M',1),node('M',2),20);
  links[5].Explicit_Layout = true;
  CHECK(!Shortest_Path('D',4,5,nullptr));
+ BuildRoutingIndex();
+ CHECK(routing.lookup.empty());
+ auto retained = Get_Shortest_Path(0,4);
+ CHECK(retained && retained == Get_Shortest_Path(0,4));
+ CHECK(!Get_Shortest_Path(4,5));
+ CHECK(routing.lookup.size() == 2);
+ for (int i=0; i<RoutingIndex::capacity; ++i) routing.remember({7,i}, nullptr);
+ CHECK(routing.lookup.size()==RoutingIndex::capacity && routing.lookup.count({0,4})==0);
+ CHECK(retained->Shortest_Path[1]==2);
+ ResetRouting();
+ CHECK(routing.lookup.empty() && routing.recent.empty() && routing.outgoing.empty());
  std::cout << "Shortest-path regression passed: sparse/high IDs, typed nodes, parallel roads, modes, unreachable, capacity, overflow\n";
 }

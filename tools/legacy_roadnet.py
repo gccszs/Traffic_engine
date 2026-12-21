@@ -42,7 +42,7 @@ def integer_field(element, name, where, *bounds):
     return integer(field(element, name, where), f"{where}/{name}", *bounds)
 
 
-def family(root, tag, id_field, limit):
+def family(root, tag, id_field, limit=2**31 - 1):
     rows = root.findall(tag)
     require(len(rows) <= limit, f"{tag}: at most {limit} records")
     for index, row in enumerate(rows):
@@ -126,8 +126,8 @@ def inspect_legacy_roadnet(data):
     require(root.tag == "Data", "Legacy map root must be <Data>")
 
     nodes = {}
-    for kind, tag, limit in (("M", "MarginalPoint", 50), ("C", "Cross", 200)):
-        for object_id, element in enumerate(family(root, tag, "Object_ID", limit)):
+    for kind, tag in (("M", "MarginalPoint"), ("C", "Cross")):
+        for object_id, element in enumerate(family(root, tag, "Object_ID")):
             where = f"{tag}[{object_id}]"
             nodes[kind, object_id] = {
                 "kind": kind, "id": object_id,
@@ -135,9 +135,9 @@ def inspect_legacy_roadnet(data):
                 "x": integer_field(element, "x", where), "y": integer_field(element, "y", where),
             }
     baselines = [{"id": path_id, "points": baseline_points(element, f"Baseline[{path_id}]")}
-                 for path_id, element in enumerate(family(root, "Baseline", "Path_ID", 200))]
+                 for path_id, element in enumerate(family(root, "Baseline", "Path_ID"))]
     links = []
-    for link_id, element in enumerate(family(root, "Link", "Object_ID", 400)):
+    for link_id, element in enumerate(family(root, "Link", "Object_ID")):
         where = f"Link[{link_id}]"
         links.append({
             "id": link_id,
@@ -146,7 +146,7 @@ def inspect_legacy_roadnet(data):
             "path_id": integer_field(element, "Path_ID", where, 0, len(baselines) - 1),
             "start": endpoint(element, "Link_Start", where, nodes),
             "end": endpoint(element, "Link_End", where, nodes),
-            "lane_count": integer_field(element, "Lane_Number", where, 1, 5),
+            "lane_count": integer_field(element, "Lane_Number", where, 1, 2**31 - 1),
             "is_curve": bool(integer_field(element, "Is_Curve", where, 0, 1)),
             "limited_speed": integer_field(element, "Limited_Speed", where, 1, 2**31 - 1),
         })

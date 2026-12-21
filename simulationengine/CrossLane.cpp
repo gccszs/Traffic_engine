@@ -115,17 +115,12 @@ Cpoint CCross_Lane::Circle_Intersect_Line(Cpoint Point_on_Line, double Line_Slop
 int CCross_Lane::Get_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpoint Start_Point, int Cross_Lane_ID) {
 
 	int Point_Number_on_Chord = 0;
-	Cpoint Cell_Coordinate_Array[MAX_CROSS_LANE_CELL_NUMBER];
+	std::vector<Cpoint> Cell_Coordinate_Array;
 	Cpoint tempP;
 	Cpoint temp_Point;
 	Struct_CrossPoint* CrossPoint;
 
-	for (int i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
 
-		Cell_Coordinate_Array[i].x = -1;
-		Cell_Coordinate_Array[i].y = -1;
-	}
 
 	int Count = -1;
 	int tempStartIndex = -1;
@@ -194,7 +189,7 @@ int CCross_Lane::Get_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpoint Start
 		tempP.y = temp_Point.y;
 	}
 
-	Cell_Coordinate_Array[Point_Number_on_Chord] = End_Point;
+	Cell_Coordinate_Array.push_back(End_Point);
 
 	Point_Number_on_Chord += 1;
 
@@ -206,41 +201,21 @@ int CCross_Lane::Get_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpoint Start
 	//	Cell_Coordinate_Array[Point_Number_on_Chord-ii-1]=a;
 	//}
 
-	if (Point_Number_on_Chord > MAX_CROSS_LANE_CELL_NUMBER)
-		printf("need enlarge MAX_CROSS_LANE_CELL_NUMBER~~~1");
-
-
-
-	for (int i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		if (i < Point_Number_on_Chord) {
-			CCell* pCell = new CCell;
-			pCell->Cell_Center->x = Cell_Coordinate_Array[i].x;
-			pCell->Cell_Center->y = Cell_Coordinate_Array[i].y;
-			pCell->Cell_ID = i;
-			for (int ii = 0; ii < MAX_CONFLICT_AREA_ID_NUMBER; ii++)
-			{
-				pCell->Conflict_Area_ID_Array[ii] = -1;
-			}
-			pCell->PutVehInCell(NULL);
-			this->Cross_Lane_Cell[i] = pCell;
-			pCell->Cross_Lane_ID = Cross_Lane_ID;
-			pCell = NULL;
-		}
-		else {
-			this->Cross_Lane_Cell[i] = nullptr;
-		}
-		
-	}
-
-	return Point_Number_on_Chord;
+	Cross_Lane_Cell.reserve(Point_Number_on_Chord);
+    for (int cell = 0; cell < Point_Number_on_Chord; ++cell) {
+        const auto& point = Cell_Coordinate_Array.at(cell);
+        auto* entry = NewCell(point.x, point.y, cell);
+        entry->Cross_Lane_ID = Cross_Lane_ID;
+        Cross_Lane_Cell.push_back(entry);
+    }
+    return Point_Number_on_Chord;
 }
 
 int CCross_Lane::Get_Cell_Coordinate_in_Arc(Cpoint End_Point, Cpoint Start_Point, int Cross_Lane_ID)
 {
 	Cpoint Circle_Center_of_Arc;
 	double Radius_of_Arc;
-	int Point_Number_on_Chord;
+	int Point_Number_on_Chord = 0;
 	double sink;
 	double cosk;
 	int i;
@@ -251,16 +226,14 @@ int CCross_Lane::Get_Cell_Coordinate_in_Arc(Cpoint End_Point, Cpoint Start_Point
 	double Radius;
 	Cpoint Middle_point;
 	bool K_Flag;
-	Cpoint Point_Array[MAX_CROSS_LANE_CELL_NUMBER];
-	Cpoint Cell_Coordinate_Array[MAX_CROSS_LANE_CELL_NUMBER];
-	for (i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		Point_Array[i].x = -1;
-		Point_Array[i].y = -1;
-		Cell_Coordinate_Array[i].x = -1;
-		Cell_Coordinate_Array[i].y = -1;
-	}
+	std::vector<Cpoint> Point_Array;
+	std::vector<Cpoint> Cell_Coordinate_Array;
+
 	Chord_Length = Point_Distance(Start_Point, End_Point);
+    const int points = CellCount(Chord_Length / INTERVAL_IN_CHORD + 2);
+    ChargeNetwork(points, sizeof(Cpoint) * 2);
+    Point_Array.resize(points);
+    Cell_Coordinate_Array.resize(points);
 	Radius = Chord_Length * RADIUS_PERCENT_OF_DISTANCE;
 	Middle_point = Get_Middle_Point(Start_Point, End_Point);
 	int Quad_Number;
@@ -528,38 +501,18 @@ int CCross_Lane::Get_Cell_Coordinate_in_Arc(Cpoint End_Point, Cpoint Start_Point
 		Cell_Coordinate_Array[Point_Number_on_Chord - ii - 1] = a;
 	}
 
-	if (Point_Number_on_Chord > MAX_CROSS_LANE_CELL_NUMBER)
-		printf("need enlarge MAX_CROSS_LANE_CELL_NUMBER~~~1");
-
-
-
-	for (i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		if (i < Point_Number_on_Chord) {
-			CCell* pCell = new CCell;
-			pCell->Cell_Center->x = Cell_Coordinate_Array[i].x;
-			pCell->Cell_Center->y = Cell_Coordinate_Array[i].y;
-			pCell->Cell_ID = i;
-			for (int ii = 0; ii < MAX_CONFLICT_AREA_ID_NUMBER; ii++)
-			{
-				pCell->Conflict_Area_ID_Array[ii] = -1;
-			}
-			pCell->PutVehInCell(NULL);
-			this->Cross_Lane_Cell[i] = pCell;
-			pCell->Cross_Lane_ID = Cross_Lane_ID;
-			pCell = NULL;
-		}
-		else {
-			this->Cross_Lane_Cell[i] = nullptr;
-		}
-		
-	}
-
-	return Point_Number_on_Chord;
+	Cross_Lane_Cell.reserve(Point_Number_on_Chord);
+    for (int cell = 0; cell < Point_Number_on_Chord; ++cell) {
+        const auto& point = Cell_Coordinate_Array.at(cell);
+        auto* entry = NewCell(point.x, point.y, cell);
+        entry->Cross_Lane_ID = Cross_Lane_ID;
+        Cross_Lane_Cell.push_back(entry);
+    }
+    return Point_Number_on_Chord;
 
 }
 
-void CCross_Lane::Get_Element_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpoint Start_Point, Cpoint* Cell_Coordinate_Array, int& CellNumber)
+void CCross_Lane::Get_Element_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpoint Start_Point, std::vector<Cpoint>& Cell_Coordinate_Array, int& CellNumber)
 {
 
 	Cpoint Circle_Center_of_Arc;
@@ -575,15 +528,16 @@ void CCross_Lane::Get_Element_Cell_Coordinate_in_Round_Arc(Cpoint End_Point, Cpo
 	double Radius;
 	Cpoint Middle_point;
 	bool K_Flag;
-	Cpoint Point_Array[MAX_CROSS_LANE_CELL_NUMBER];
-	for (i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		Point_Array[i].x = -1;
-		Point_Array[i].y = -1;
-	}
+	std::vector<Cpoint> Point_Array;
+
 
 
 	Chord_Length = Point_Distance(Start_Point, End_Point);
+    const int points = CellCount(Chord_Length / INTERVAL_IN_CHORD + 1);
+    if (CellNumber >= INT_MAX - points) throw std::overflow_error("Too many arc cells");
+    ChargeNetwork(points, sizeof(Cpoint) * 2);
+    Point_Array.resize(points);
+    Cell_Coordinate_Array.resize(CellNumber + points);
 	Radius = Chord_Length * RADIUS_PERCENT_OF_DISTANCE;
 	Middle_point = Get_Middle_Point(Start_Point, End_Point);
 	int Quad_Number;
@@ -854,18 +808,16 @@ int CCross_Lane::Get_Straight_and_Right_Cell_Coordinate_in_Arc(Cpoint Start_Poin
 {
 	Cpoint Cell_Edge;
 	int i;
-	Cpoint Cell_Coordinate_Array[MAX_CROSS_LANE_CELL_NUMBER];
-	for (i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		Cell_Coordinate_Array[i].x = -1;
-		Cell_Coordinate_Array[i].y = -1;
-	}
+	std::vector<Cpoint> Cell_Coordinate_Array;
+
 
 	Cell_Edge.x = End_Point.x;
 	Cell_Edge.y = End_Point.y;
 
 	int Line_Length = (int)sqrt((Start_Point.x - End_Point.x) * (Start_Point.x - End_Point.x) + (Start_Point.y - End_Point.y) * (Start_Point.y - End_Point.y));
-	int Cell_Number = (int)(Line_Length / CELL_LENGTH_IN_CROSS + 1);
+	int Cell_Number = CellCount(Line_Length / CELL_LENGTH_IN_CROSS + 1.);
+    ChargeNetwork(Cell_Number, sizeof(Cpoint));
+    Cell_Coordinate_Array.resize(Cell_Number);
 	double sink = fabs((Start_Point.y - End_Point.y) / Line_Length);
 	double cosk = fabs((Start_Point.x - End_Point.x) / Line_Length);
 
@@ -1045,34 +997,13 @@ int CCross_Lane::Get_Straight_and_Right_Cell_Coordinate_in_Arc(Cpoint Start_Poin
 
 	}
 
-	if (Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
-	{
-		printf("need enlarge MAX_CROSS_LANE_CELL_NUMBER~~~2");
-	}
-
-	for (i = 0; i < MAX_CROSS_LANE_CELL_NUMBER; i++)
-	{
-		if (i < Cell_Number) {
-			CCell* pCell = new CCell;
-			pCell->Cell_Center->x = Cell_Coordinate_Array[i].x;
-			pCell->Cell_Center->y = Cell_Coordinate_Array[i].y;
-			pCell->Cell_ID = i;
-			for (int ii = 0; ii < MAX_CONFLICT_AREA_ID_NUMBER; ii++)
-			{
-				pCell->Conflict_Area_ID_Array[ii] = -1;
-			}
-			pCell->PutVehInCell(NULL);
-			Cross_Lane_Cell[i] = pCell;
-			pCell->Cross_Lane_ID = Cross_Lane_ID;
-			pCell = NULL;
-		}
-		else {
-			Cross_Lane_Cell[i] = nullptr;
-		}
-		
-		
-	}
-
-	return Cell_Number;
+	Cross_Lane_Cell.reserve(Cell_Number);
+    for (int cell = 0; cell < Cell_Number; ++cell) {
+        const auto& point = Cell_Coordinate_Array.at(cell);
+        auto* entry = NewCell(point.x, point.y, cell);
+        entry->Cross_Lane_ID = Cross_Lane_ID;
+        Cross_Lane_Cell.push_back(entry);
+    }
+    return Cell_Number;
 }
 

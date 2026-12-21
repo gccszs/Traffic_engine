@@ -9,9 +9,11 @@
 #include "constanceStruct.h"
 extern int Re_Route_Number;
 
+struct VEHINFO;
 class CVeh
 {
 public:
+	VEHINFO* registration = nullptr; // stable list node, owned by the current simulation
 	int Veh_Type;
     static constexpr double CoachLengthM = 14.0;
     double BodyLengthM() const { return Veh_Type == 3 ? CoachLengthM : VEHICLE_LENGTH; }
@@ -37,9 +39,9 @@ public:
 	double Rely_param;
 	int Current_Route_Array[MAX_ROUTE_LENGTH];	//route composed of link id, -1 means no link.
 	int Current_Route_Dist;//add 2022 目前路径的总长度
-	int Link_Travel_Time_Array[MAX_LINK_NUMBER]{};//add 2022 车辆预估旅行时间数组
+	std::vector<int> Link_Travel_Time_Array;//add 2022 车辆预估旅行时间数组
 	int Current_Link_Index;                                        //index corresponding to the element in Current_Route_Array[], Current_Route_Array[Current_Link_Index] indicates current Link ID
-	int Dest_Lane[MAX_LANE_NUMBER];                    //the lane that driver intend to change to
+	std::vector<int> Dest_Lane;                    //the lane that driver intend to change to
 	int Veh_State;                                                      //the type of the lane vehicle is on. C: crossing; R: link
 	int Return_Lane_ID;                                             //the lane id marked for coming back when passing another car.        the function of passing is not realized.
 	int Start_Link_ID;

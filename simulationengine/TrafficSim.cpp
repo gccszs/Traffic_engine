@@ -5,12 +5,10 @@
 /***************************************************
 初始化静态指针。
 ***************************************************/
-TrafficSim* TrafficSim::s_pTrafficSimInstancePtr = 0;
 
 void TrafficSim::finalizeLastSim()
 {
-	delete m_pSimulation;
-	m_pSimulation = nullptr;//释放simulation对象的存储空间
+	m_pSimulation.reset();
 	for (RoadBaseListType::iterator it = m_lRoadList.begin(); it != m_lRoadList.end(); it++)//调用list容器的成员函数begin()得到一个指向容器起始位置的iterator, end() 函数来得到list末端下一位置
 	{
 		delete* it;
@@ -36,12 +34,14 @@ void TrafficSim::finalizeLastSim()
 
 void TrafficSim::CreateSimulationEngine()
 {
-	this->m_pSimulation = new Simulation();
+	m_pSimulation = std::make_unique<Simulation>();
 }
 
 void TrafficSim::PrepareForNewKernel()
 {
 	finalizeLastSim();//在TrafficSim类中被调用，无参数，无返回值，作用为在仿真引擎启动时，清除上一次仿真留下的数据结构值等等
+	BeginNetwork();
+	try {
 	CreateSimulationEngine();//相对与下面的StartSimulationEngine()函数“启动”之意，理解为新建
 	/*
 		定义并声明一个CSimuFun类指针，CSimuFun类是一个与路网初始化紧密相关的类，文件名为SimuFun.cpp
@@ -64,11 +64,22 @@ void TrafficSim::PrepareForNewKernel()
 	simuFun->Set_Connected_Point(); //5.设置Cross内外圆连接点坐标
 	simuFun->Set_Lane_Cell_Coordinate();//为lane设置起点和终点
 	simuFun->Set_Cross_Lane_Cell_and_Enter_Link();//添加路口(Cross)中的车道(Cross_lane)，也就是车辆进入路口之后所行驶的车道
-	simuFun->Set_All_Distance_Shortest_Path();
+	BuildRoutingIndex();
 	simuFun->Connect_Phase_And_Lane(); //用以建立phase和lane的关系
 	simuFun->Set_Conflict_Area();//设置转弯冲突区域
 	simuFun->Set_Straight_Conflict();//..设置直行冲突区域
 	simuFun->Set_OD_On_Link();//初始化od矩阵
 	simuFun->Set_G2Detector();
+    } catch (const std::bad_alloc&) {
+        ClearNetwork();
+        webParmInfo = {};
+        finalizeLastSim();
+        throw std::invalid_argument("Insufficient memory while building network");
+    } catch (...) {
+        ClearNetwork();
+        webParmInfo = {};
+        finalizeLastSim();
+        throw;
+    }
 	//mKafSend = new KafSend();  //为什么注释掉了
 }

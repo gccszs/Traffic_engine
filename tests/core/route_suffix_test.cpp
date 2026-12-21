@@ -21,7 +21,7 @@ struct CVeh {
     int guard = 0x1234abcd; // detect a one-past-end write even when distance gets reassigned
     int Current_Route_Dist = 10000;
     int Current_Link_Index = 0, End_Link_ID = 0;
-    int Link_Travel_Time_Array[MAX_LINK_NUMBER]{};
+    std::vector<int> Link_Travel_Time_Array;
     int Max_Speed = 4, lane_updates = 0;
     double Cur_Spd = 1, Rely_param = 1;
     bool Re_Route_Flag = false;
@@ -37,7 +37,7 @@ static CVeh vehicle(int current, int end) {
     CVeh v;
     v.Current_Link_Index = current;
     v.End_Link_ID = end;
-    std::fill_n(v.Link_Travel_Time_Array, MAX_LINK_NUMBER, 1);
+    v.Link_Travel_Time_Array.assign(G_Link_Number, 1);
     // Distinct stale entries expose a partial copy or missing tail cleanup.
     std::fill_n(v.Current_Route_Array, MAX_ROUTE_LENGTH, 37);
     v.Current_Route_Array[MAX_ROUTE_LENGTH - 2] = end;
@@ -52,8 +52,7 @@ static void unchanged(const CVeh& before, const CVeh& after) {
     REQUIRE(before.Current_Route_Dist == after.Current_Route_Dist);
     REQUIRE(before.Current_Link_Index == after.Current_Link_Index);
     REQUIRE(before.End_Link_ID == after.End_Link_ID);
-    REQUIRE(std::equal(before.Link_Travel_Time_Array, before.Link_Travel_Time_Array + MAX_LINK_NUMBER,
-                       after.Link_Travel_Time_Array));
+    REQUIRE(before.Link_Travel_Time_Array == after.Link_Travel_Time_Array);
     REQUIRE(after.lane_updates == 0);
 }
 
@@ -68,9 +67,7 @@ static void check_route(int current, int end, bool fits, bool dynamic) {
     } else {
         std::unique_ptr<Struct_Shortest_Path> path(Shortest_Path('D', 1, end, nullptr));
         REQUIRE(path);
-        Shortest_Path_Array[1][end] = path.get();
         REQUIRE(v.Change_Route(0, 1) == fits);
-        Shortest_Path_Array[1][end] = nullptr;
     }
     REQUIRE(v.guard == before.guard);
     if (!fits) {
@@ -101,6 +98,7 @@ int main() {
         Lane_Array[i][0] = &lanes[i];
         lanes[i].Cell_Number = 20;
     }
+    BuildRoutingIndex();
     links[0].Next_Straight_Link = 1;  // left and right are absent
     // Index 48 holds the last possible road. Index 49 is reserved for -1.
     for (bool dynamic : {false, true}) {
@@ -158,10 +156,11 @@ int main() {
     // nor the shared route used by other vehicles.
     CVeh v = vehicle(25, 3);
     const CVeh before = v;
-    REQUIRE(!v.Change_Route(0, 1));
-    Struct_Shortest_Path cached{};
+    BuildRoutingIndex();
+    auto& cached = *Get_Shortest_Path(1,3);
+    cached = {};
     cached.End_Link_ID = 3;
-    Shortest_Path_Array[1][3] = &cached;
+    REQUIRE(!v.Change_Route(0, 1));
     auto reject = [&](std::initializer_list<int> suffix) {
         std::fill_n(cached.Shortest_Path, MAX_ROUTE_LENGTH, 0);
         std::copy(suffix.begin(), suffix.end(), cached.Shortest_Path);

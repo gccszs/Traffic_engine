@@ -60,7 +60,7 @@ void SetVehicleRoute(int roadNum, ODParm* od)
 	for (int i = 0; i < roadNum; ++i)
 	{
 		int Origin = od[i].orgin;
-		int Demand = webParmInfo.flow->demand;
+		int Demand = webParmInfo.flow.at(i).demand;
 		FixedODMapOrigin fo{ Origin, Demand };
 		for (int j = 0; j < roadNum; ++j)
 		{

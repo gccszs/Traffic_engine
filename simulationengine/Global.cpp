@@ -2,6 +2,8 @@
 #include "Global.h"
 #include <limits>
 #include <queue>
+#include <unordered_map>
+#include <list>
 #include <functional>
 #include <utility>
 
@@ -56,14 +58,15 @@ int Pixel_Per_Cell;
 /*
 	从地图中简介获取，需要处理核心的属性
 */
-CMarginalPoint* MarginalPoint_Array[MAX_MARGINALPOINT_NUMBER];
-ACross* Cross_Array[MAX_CROSS_NUMBER];
-CLink* Link_Array[MAX_LINK_NUMBER];
-CMyObject* Node_Relation[MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER][MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER];
-CLane* Lane_Array[MAX_LINK_NUMBER][MAX_LANE_NUMBER];
-CCross_Lane* Cross_Lane_Array[MAX_CROSS_NUMBER][MAX_CROSS_LANE_NUMBER];
-CConflict_Area* Conflict_Area_Array[MAX_CROSS_NUMBER][MAX_CONFLICT_AREA_NUMBER];
-Struct_BaseLine BaseLine_Array[MAX_LINK_NUMBER / 2]; 
+std::vector<CMarginalPoint*> MarginalPoint_Array;
+std::vector<ACross*> Cross_Array;
+std::vector<CLink*> Link_Array;
+std::vector<std::vector<int>> IncomingLinks;
+std::vector<std::vector<CLane*>> Lane_Array;
+std::vector<std::vector<CCross_Lane*>> Cross_Lane_Array;
+std::vector<std::vector<CConflict_Area*>> Conflict_Area_Array;
+std::vector<Struct_BaseLine> BaseLine_Array;
+
 /*
 	仿真时间相关、改变信号控制方案标志
 */
@@ -88,12 +91,12 @@ Struct_New_Phase newPhaseInfo[MAX_PHASE_NUMBER] = { {0,0} };
 /*
 	关于前端地图配置参数
 */
-webParm webParmInfo;
+NetworkParameters webParmInfo;
 std::multimap<FixedODMapOrigin, FixedODMapDest> Fixed_OD_Map;
 /*
 	最短路径
 */
-Struct_Shortest_Path* Shortest_Path_Array[MAX_LINK_NUMBER][MAX_LINK_NUMBER];
+
 
 /*
 	其它
@@ -179,93 +182,120 @@ int Get_Random_Number(int Min, int Max)   //say, Min=10, Max=20
 	return Ran;
 }
 //2022.1 增加了新的参数与权重方式
+// Topology is immutable during a session. Weights are read when relaxing each edge.
+namespace {
+struct RoutingIndex {
+    using Key = std::pair<int, int>;
+    using Entry = std::pair<Key, std::shared_ptr<Struct_Shortest_Path>>;
+    static constexpr size_t capacity = 8192;
+    std::vector<std::vector<int>> outgoing;
+    std::list<Entry> recent;
+    std::map<Key, std::list<Entry>::iterator> lookup;
+
+    void remember(Key key, std::shared_ptr<Struct_Shortest_Path> value) {
+        recent.emplace_front(key, std::move(value));
+        try { lookup.emplace(key, recent.begin()); }
+        catch (...) { recent.pop_front(); throw; }
+        if (recent.size() > capacity) {
+            lookup.erase(recent.back().first);
+            recent.pop_back();
+        }
+    }
+};
+RoutingIndex routing;
+
+int NodeIndex(const CMyObject* object) {
+    if (!object || object->Object_ID < 0) return -1;
+    const int id = object->Object_ID;
+    if (object->Object_Type == 'C' && id < G_Cross_Number) return id;
+    if (object->Object_Type == 'M' && id < G_MarginalPoint_Number) return G_Cross_Number + id;
+    return -1;
+}
+bool ValidRoad(int id) {
+    return id >= 0 && id < G_Link_Number && Link_Array[id] && Link_Array[id]->Object_ID == id;
+}
+}
+
+void ResetRouting() { routing = RoutingIndex{}; }
+
+void BuildRoutingIndex() {
+    ResetRouting();
+    routing.outgoing.resize(size_t(G_Cross_Number) + G_MarginalPoint_Number);
+    for (int id = 0; id < G_Link_Number; ++id) {
+        if (!ValidRoad(id)) continue;
+        const int from = NodeIndex(Link_Array[id]->Start_Object);
+        if (from >= 0) routing.outgoing[from].push_back(id);
+    }
+}
+
 Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_ID, int* Link_Time_Array)
 {
-    // Route IDs index Link_Array. Node capacity and route serialization capacity are independent.
-    const int node_count = MAX_CROSS_NUMBER + MAX_MARGINALPOINT_NUMBER;
-    auto valid_link = [](int id) {
-        return id >= 0 && id < G_Link_Number && id < MAX_LINK_NUMBER &&
-            Link_Array[id] != nullptr && Link_Array[id]->Object_ID == id;
-    };
-    auto node_index = [](const CMyObject* object) {
-        if (!object) return -1;
-        const int id = object->Object_ID;
-        if (object->Object_Type == 'C' && id >= 0 && id < MAX_CROSS_NUMBER) return id;
-        if (object->Object_Type == 'M' && id >= 0 && id < MAX_MARGINALPOINT_NUMBER)
-            return MAX_CROSS_NUMBER + id;
-        return -1;
-    };
     if (Type != 'D' && Type != 'T' && Type != 'R') return nullptr;
     if (Type == 'R' && Link_Time_Array == nullptr) return nullptr;
-    if (!valid_link(Start_Link_ID) || !valid_link(End_Link_ID)) return nullptr;
+    if (!ValidRoad(Start_Link_ID) || !ValidRoad(End_Link_ID)) return nullptr;
     CLink* start = Link_Array[Start_Link_ID];
     CLink* end = Link_Array[End_Link_ID];
     const bool explicit_routes = start->Explicit_Layout;
-    const int source = explicit_routes ? Start_Link_ID : node_index(start->End_Object);
-    const int target = explicit_routes ? End_Link_ID : node_index(end->Start_Object);
-    const int state_count = explicit_routes ? G_Link_Number : node_count;
-    if (source < 0 || target < 0 || node_index(start->Start_Object) < 0 || node_index(end->End_Object) < 0)
+    const int source = explicit_routes ? Start_Link_ID : NodeIndex(start->End_Object);
+    const int target = explicit_routes ? End_Link_ID : NodeIndex(end->Start_Object);
+    if (source < 0 || target < 0 || NodeIndex(start->Start_Object) < 0 || NodeIndex(end->End_Object) < 0)
         return nullptr;
 
     std::vector<int> route;
     route.push_back(Start_Link_ID);
     long long total_cost = 0;
     if (Start_Link_ID != End_Link_ID) {
-        struct Edge { int to; int link; int cost; };
-        std::vector<std::vector<Edge>> adjacency(state_count);
         const auto link_cost = [&](int id) {
             if (Type == 'D') return Lane_Array[id][0] ? Lane_Array[id][0]->Cell_Number : -1;
             if (Type == 'T') return Link_Array[id]->Current_On_Link_Time;
             return Link_Time_Array[id];
         };
-        for (int id = 0; id < G_Link_Number && id < MAX_LINK_NUMBER; ++id) {
-            if (!valid_link(id)) continue;
-            CLink* link = Link_Array[id];
-            const int from = node_index(link->Start_Object);
-            const int to = node_index(link->End_Object);
-            if (from < 0 || to < 0) continue;
-            if (!explicit_routes) {
-                const int cost = link_cost(id);
-                if (cost >= 0) adjacency[from].push_back(Edge{to, id, cost});
-                continue;
-            }
-            if (!link->Explicit_Approach) continue;
-            for (int next : {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link}) {
-                if (!valid_link(next) || Link_Array[next]->Start_Object != link->End_Object) continue;
-                const int cost = next == End_Link_ID ? 0 : link_cost(next);
-                if (cost >= 0) adjacency[id].push_back(Edge{next, next, cost});
-            }
-        }
-        const long long infinity = (std::numeric_limits<long long>::max)();
-        std::vector<long long> distance(state_count, infinity);
-        std::vector<int> previous_node(state_count, -1), previous_link(state_count, -1);
+        struct Visit {
+            long long distance = (std::numeric_limits<long long>::max)();
+            int parent = -1, link = -1;
+        };
+        std::unordered_map<int, Visit> visited;
         using Entry = std::pair<long long, int>;
         std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
-        distance[source] = 0;
+        visited[source].distance = 0;
         pending.push(Entry{0, source});
         while (!pending.empty()) {
             const Entry entry = pending.top();
             pending.pop();
             const int from = entry.second;
-            if (entry.first != distance[from]) continue;
+            if (entry.first != visited.at(from).distance) continue;
             if (from == target) break;
-            for (const Edge& edge : adjacency[from]) {
-                const long long candidate = entry.first + edge.cost;
-                if (candidate < distance[edge.to]) {
-                    distance[edge.to] = candidate;
-                    previous_node[edge.to] = from;
-                    previous_link[edge.to] = edge.link;
-                    pending.push(Entry{candidate, edge.to});
+            const auto relax = [&](int id) {
+                if (!ValidRoad(id)) return;
+                const auto* next = Link_Array[id];
+                if (explicit_routes && next->Start_Object != Link_Array[from]->End_Object) return;
+                const int to = explicit_routes ? id : NodeIndex(next->End_Object);
+                const int cost = explicit_routes && id == End_Link_ID ? 0 : link_cost(id);
+                if (to < 0 || cost < 0) return;
+                auto& best = visited[to];
+                const long long candidate = entry.first + cost;
+                if (candidate < best.distance) {
+                    best = {candidate, from, id};
+                    pending.push(Entry{candidate, to});
                 }
+            };
+            if (explicit_routes) {
+                const auto* road = Link_Array[from];
+                if (road->Explicit_Approach)
+                    for (int id : {road->Next_Left_Link, road->Next_Straight_Link, road->Next_Right_Link})
+                        relax(id);
+            } else {
+                for (int id : routing.outgoing.at(from)) relax(id);
             }
         }
-        if (distance[target] == infinity || distance[target] > (std::numeric_limits<int>::max)())
+        const auto found = visited.find(target);
+        if (found == visited.end() || found->second.distance > (std::numeric_limits<int>::max)())
             return nullptr;
-        total_cost = distance[target];
+        total_cost = found->second.distance;
         std::vector<int> reversed;
-        for (int node = target; node != source; node = previous_node[node]) {
-            if (node < 0 || previous_node[node] < 0 || previous_link[node] < 0) return nullptr;
-            reversed.push_back(previous_link[node]);
+        for (int node = target; node != source; node = visited.at(node).parent) {
+            if (node < 0 || visited.at(node).parent < 0 || visited.at(node).link < 0) return nullptr;
+            reversed.push_back(visited.at(node).link);
             // Reserve start, destination and one -1 terminator in the fixed legacy output.
             if (reversed.size() > MAX_ROUTE_LENGTH - (explicit_routes ? 2 : 3)) return nullptr;
         }
@@ -357,22 +387,22 @@ int Get_Min_Value(int a, int b)
 		return a;
 }
 
-Struct_Shortest_Path* Get_Shortest_Path(int Start_Link_ID, int End_Link_ID)
+std::shared_ptr<Struct_Shortest_Path> Get_Shortest_Path(int start, int end)
 {
-	if (Start_Link_ID < 0 || Start_Link_ID >= G_Link_Number || Start_Link_ID >= MAX_LINK_NUMBER ||
-		End_Link_ID < 0 || End_Link_ID >= G_Link_Number || End_Link_ID >= MAX_LINK_NUMBER ||
-		!Link_Array[Start_Link_ID] || !Link_Array[End_Link_ID]) return nullptr;
+    if (!ValidRoad(start) || !ValidRoad(end)) return {};
+    if (CSimuFun::GetCSimuFunInstance()->Information_Ready)
+        return std::shared_ptr<Struct_Shortest_Path>(Shortest_Path('T', start, end, nullptr));
 
-	Struct_Shortest_Path* spi;
-	//extern CSimuFun* simuFun;
-	CSimuFun* simuFun = CSimuFun::GetCSimuFunInstance();
-	//2021.12 修改为模拟驾驶员经验对拥堵判断的A*算法,char = 'R'
-	if (simuFun->Information_Ready == true)     //information has been ready &&time sp is chosen
-		spi = Shortest_Path('T', Start_Link_ID, End_Link_ID, nullptr);
-	else
-		spi = Shortest_Path_Array[Start_Link_ID][End_Link_ID];
-
-	return spi;
+    const RoutingIndex::Key key{start, end};
+    const auto found = routing.lookup.find(key);
+    if (found != routing.lookup.end()) {
+        routing.recent.splice(routing.recent.begin(), routing.recent, found->second);
+        return found->second->second;
+    }
+    // Negative results are bounded too. Callers retain ownership across eviction.
+    std::shared_ptr<Struct_Shortest_Path> result(Shortest_Path('D', start, end, nullptr));
+    routing.remember(key, result);
+    return result;
 }
 
 double Get_Lane_Travel_Time(int Link_ID, int Lane_ID)
@@ -458,7 +488,7 @@ void logOut(string logContent) {
 	OutFile.close();
 }
 
-void initInfoLogOut(string MapPath, string SimID, string kafIP, webParm* web) {
+void initInfoLogOut(string MapPath, string SimID, string kafIP, NetworkParameters* web) {
 	string tmp;
 	createLogFile(SimID);
 	logOut("Start Function: SimInit");
@@ -500,7 +530,7 @@ void initInfoLogOut(string MapPath, string SimID, string kafIP, webParm* web) {
 	for (int i = 0; i < web->roadNum; i++) {
 		content = "\t\tod[" + to_string(i) + "].orgin = " + to_string(web->od[i].orgin);
 		logOut(content);
-		for (int j = 0; j < web->roadNum; j++) {
+		for (int j = 0; j < web->od[i].dist.size(); j++) {
 			content = "\t\tod[" + to_string(i) + "].dist[" + to_string(j) + "].dest = " + to_string(web->od[i].dist[j].dest);
 			logOut(content);
 			content = "\t\tod[" + to_string(i) + "].dist[" + to_string(j) + "].percent = " + to_string(web->od[i].dist[j].percent);

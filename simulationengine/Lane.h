@@ -25,7 +25,8 @@ private:
 public:
 	int Lane_ID;
 	int Cell_Number;
-	CCell** Lane_Cell;        //dynamic pointer array; refer to CLane();
+	std::vector<CCell*> Lane_Cell;
+    std::vector<int> connectors; // local to the junction at the end of this lane
 	bool Left_Turn;                                               //true: left turn     false: no left turn
 	bool Straight_Turn;                                         //true or false
 	bool Right_Turn;                                            //true or false

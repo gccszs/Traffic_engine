@@ -204,7 +204,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         int chosen = -1;
         for (int l=0; l<out->Lane_Number; ++l) {
             bool from_a=false, from_b=false;
-            for (int i=0; i<MAX_CROSS_LANE_NUMBER; ++i) {
+            for (int i=0; i<Cross_Array[cross]->Cross_Lane_Number; ++i) {
                 auto* line=Cross_Lane_Array[cross][i];
                 if (line && line->End_Link_ID == outlet && line->End_Lane_ID == l && line->Cell_Number>0) {
                     from_a |= line->Start_Link_ID == main;
@@ -227,7 +227,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 const auto* cross = Cross_Array[i];
                 boost::json::array phases;
                 int current = -1;
-                for (int link_id = 0; link_id < G_Link_Number; ++link_id) {
+                for (int link_id : IncomingLinks[i]) {
                     const auto* link = Link_Array[link_id];
                     if (link->End_Object != Cross_Array[i] || link->Explicit_Signal_Slot < 0) continue;
                     const char color = Explicit_Signal_Color(link_id, simu_time);
@@ -298,8 +298,8 @@ std::string HandleOpe(std::string msg, std::string addition)
                         boost::json::array exits;
                         bool all_occupied = true, complete = true;
                         if (exit_link >= 0 && exit_link < G_Link_Number && Link_Array[exit_link]) {
-                            for (int k = 0; k < MAX_CROSS_LANE_NUMBER; ++k) {
-                                const auto* connection = Cross_Lane_Array[i][k];
+                            for (int k : lane->connectors) {
+                                const auto* connection = Cross_Lane_Array[i].at(k);
                                 if (!connection || connection->Start_Link_ID != link_id ||
                                     connection->Start_Lane_ID != lane_id || connection->End_Link_ID != exit_link)
                                     continue;
@@ -341,7 +341,7 @@ std::string HandleOpe(std::string msg, std::string addition)
     else if (ope == "requestphase") {
         auto cross = ope_args.at("CrossID").as_int64();
         auto phase = ope_args.at("PhaseID").as_int64();
-        if (cross < 0 || cross >= G_Cross_Number || cross >= MAX_CROSS_NUMBER ||
+        if (cross < 0 || cross >= G_Cross_Number || cross >= G_Cross_Number ||
             !Cross_Array[cross] || !Cross_Array[cross]->Controller || phase < 0 || phase >= MAX_PHASE_NUMBER ||
             !Cross_Array[cross]->Controller->Get_Phase(static_cast<int>(phase)))
             throw std::invalid_argument("Invalid signal controller or phase");
@@ -423,14 +423,14 @@ std::string HandleOpe(std::string msg, std::string addition)
             item["cross_lane_id"] = v->cross_lane_id;
             item["cross_cell_id"] = v->cross_cell_id;
             const CCell* cell = nullptr;
-            if (v->is_in_cross && v->cross_id >= 0 && v->cross_id < MAX_CROSS_NUMBER &&
-                v->cross_lane_id >= 0 && v->cross_lane_id < MAX_CROSS_LANE_NUMBER) {
+            if (v->is_in_cross && v->cross_id >= 0 && v->cross_id < G_Cross_Number &&
+                v->cross_lane_id >= 0 && v->cross_lane_id < Cross_Array[v->cross_id]->Cross_Lane_Number) {
                 const auto* lane = Cross_Lane_Array[v->cross_id][v->cross_lane_id];
                 if (lane && v->cross_cell_id >= 0 && v->cross_cell_id < lane->Cell_Number)
                     cell = lane->Cross_Lane_Cell[v->cross_cell_id];
             }
-            else if (!v->is_in_cross && v->Link_Loc >= 0 && v->Link_Loc < MAX_LINK_NUMBER &&
-                     v->Lane_Loc >= 0 && v->Lane_Loc < MAX_LANE_NUMBER) {
+            else if (!v->is_in_cross && v->Link_Loc >= 0 && v->Link_Loc < G_Link_Number &&
+                     v->Lane_Loc >= 0 && v->Lane_Loc < Link_Array[v->Link_Loc]->Lane_Number) {
                 const auto* lane = Lane_Array[v->Link_Loc][v->Lane_Loc];
                 if (lane && v->Cell_Loc >= 0 && v->Cell_Loc < lane->Cell_Number) {
                     cell = lane->Lane_Cell[v->Cell_Loc];
@@ -487,7 +487,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         auto* origin = [&]() -> CCell* {
             if (from_cross) {
                 const auto cross = vehicle->cross_id, lane_id = vehicle->cross_lane_id, cell = vehicle->cross_cell_id;
-                if (cross < 0 || cross >= G_Cross_Number || lane_id < 0 || lane_id >= MAX_CROSS_LANE_NUMBER)
+                if (cross < 0 || cross >= G_Cross_Number || lane_id < 0 || lane_id >= Cross_Array[cross]->Cross_Lane_Number)
                     return nullptr;
                 const auto* lane = Cross_Lane_Array[cross][lane_id];
                 return lane && cell >= 0 && cell < lane->Cell_Number ? lane->Cross_Lane_Cell[cell] : nullptr;
@@ -531,7 +531,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             reject("occupied"); return "err";
         }
         const bool reroute = from_cross || target_link != old_link;
-        const auto* route = reroute ? Get_Shortest_Path(target_link, vehicle->End_Link_ID) : nullptr;
+        const auto route = reroute ? Get_Shortest_Path(target_link, vehicle->End_Link_ID) : nullptr;
         if (reroute && !route) { reject("no_route"); return "err"; }
 
         if (origin != dest) {
@@ -568,7 +568,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 vehicle->Current_Link_Index = 0;
                 vehicle->Current_Route_Dist = route->Shortest_Path_Dist;
             }
-            std::copy_n(candidate.Dest_Lane, MAX_LANE_NUMBER, vehicle->Dest_Lane);
+            vehicle->Dest_Lane.swap(candidate.Dest_Lane);
             vehicle->Set_On_Link_Max_Speed(target_link);
             ++g_state_version;
         }
@@ -1143,40 +1143,24 @@ int main(int argc, const char* argv[])
 /******************************以下为原代码逻辑***********************************/
 void SetWebParm(webParm* web)
 {
-	webParmInfo.roadNum = web->roadNum;
-	webParmInfo.laneNum = web->laneNum;
-	webParmInfo.controllerNum = web->controllerNum;
-
-	for (int i = 0; i < webParmInfo.roadNum; ++i)
-	{
-		webParmInfo.flow[i].roadID = web->flow[i].roadID;
-		webParmInfo.flow[i].policy = web->flow[i].policy;
-		webParmInfo.flow[i].demand = web->flow[i].demand;
-		webParmInfo.flow[i].extra = web->flow[i].extra;
-	}
-
-	for (int i = 0; i < webParmInfo.roadNum; ++i)
-	{
-		webParmInfo.od[i].orgin = web->od[i].orgin;
-		for (int j = 0; j < webParmInfo.roadNum; ++j)
-		{
-			webParmInfo.od[i].dist[j].dest = web->od[i].dist[j].dest;
-			webParmInfo.od[i].dist[j].percent = web->od[i].dist[j].percent;
-		}
-	}
-
-	for (int i = 0; i < webParmInfo.controllerNum; ++i)
-	{
-		webParmInfo.signal[i].crossID = web->signal[i].crossID;
-		webParmInfo.signal[i].cycleTime = web->signal[i].cycleTime;
-		webParmInfo.signal[i].ewLeft = web->signal[i].ewLeft;
-		webParmInfo.signal[i].ewStraight = web->signal[i].ewStraight;
-		webParmInfo.signal[i].snLeft = web->signal[i].snLeft;
-		webParmInfo.signal[i].snStraight = web->signal[i].snStraight;
-	}
+    if (!web || web->roadNum < 0 || web->roadNum > MAX_ROAD_NUMBER ||
+        web->controllerNum < 0 || web->controllerNum > MAX_SIGNAL_NUMBER)
+        throw std::invalid_argument("Invalid legacy DLL configuration size");
+    webParmInfo = {};
+    webParmInfo.roadNum = web->roadNum;
+    webParmInfo.laneNum = web->laneNum;
+    webParmInfo.controllerNum = web->controllerNum;
+    webParmInfo.flow.assign(web->flow, web->flow + web->roadNum);
+    webParmInfo.signal.assign(web->signal, web->signal + web->controllerNum);
+    webParmInfo.od.resize(web->roadNum);
+    for (int i = 0; i < web->roadNum; ++i) {
+        auto& row = webParmInfo.od[i];
+        row.orgin = web->od[i].orgin;
+        row.inputPath = web->od[i].inputPath;
+        row.dist.assign(web->od[i].dist, web->od[i].dist + web->roadNum);
+    }
 }
 
-//  DLL导出函数 - 初始化仿真；
 bool SimInit(char* MapPath, char* SimID, char* kafIP, webParm* web)
 {
 	//设置仿真地图路径

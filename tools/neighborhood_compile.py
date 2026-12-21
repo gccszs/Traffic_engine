@@ -122,8 +122,6 @@ def compile_neighborhood(preview, output):
     boundaries = {key: i for i, key in enumerate(sorted(positions.keys() - crosses.keys()))}
     junction_ids = {key: i for i, key in enumerate(crosses)}
     edge_ids = {key: i for i, key in enumerate(edges)}
-    if len(boundaries) > 50 or len(crosses) > 100 or len(edges) > 100:
-        raise ValueError('选区超过引擎容量（50 个边界点、100 个路口或 100 条有向路段），请缩小选区。')
 
     moves_at = defaultdict(list)
     for move in preview['movements']:
@@ -154,7 +152,9 @@ def compile_neighborhood(preview, output):
         for move in moves_at[key]:
             ET.SubElement(cross, 'Movement', source=str(edge_ids[move['source']]),
                           target=str(edge_ids[move['target']]), turn=TURNS[move['turn']],
-                          lanes=str(sum(1 << i for i in move['lanes'])))
+                          **({'lanes': str(sum(1 << i for i in move['lanes']))}
+                             if edges[move['source']]['lanes'] < 31 else
+                             {'lane_ids': ','.join(map(str, move['lanes']))}))
     for name, value in [('roadNum', len(edges)), ('laneNum', sum(e['lanes'] for e in edges.values())),
                         ('controllerNum', 0), ('vehicleFollowModelNum', 1), ('vehicleChangeLaneModelNum', 0)]:
         child(od, name, value)
@@ -164,8 +164,6 @@ def compile_neighborhood(preview, output):
         start, end = edge['source'], edge['target']
         line = edge['points']
         length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
-        if len(line) > 300 or length > 4000:
-            raise ValueError(f'道路 {key} 的线形超出引擎长度或点数上限。')
         fitted = edge['gates']
         for i, node in enumerate((start, end)):
             if node not in crosses:
@@ -193,8 +191,7 @@ def compile_neighborhood(preview, output):
     for key, index in edge_ids.items():
         origin = row(matrix, 'orgin', orginID=index)
         dest = destinations.get(key, key)
-        for candidate, dest_id in edge_ids.items():
-            row(origin, 'dist', dest=dest_id, percent=int(candidate == dest))
+        row(origin, 'dist', dest=edge_ids[dest], percent=1)
 
     manifest = {'profile': 'osm-neighborhood-v1', 'runtime_requirements': RUNTIME,
                 'junction_ids': junction_ids, 'edge_ids': edge_ids,

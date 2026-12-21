@@ -25,10 +25,7 @@ void CCell::Init_Cell()
 	Conflict_Area_ID_Amount = 0;
 	pG2Detector = NULL;
 
-	for (int i = 0; i < MAX_CONFLICT_AREA_ID_NUMBER; i++)
-		Conflict_Area_ID_Array[i] = -1;
-
-	Cell_Center = new Cpoint();
+	Conflict_Area_ID_Array.clear();
 }
 
 void CCell::PutVehInCell(CVeh* pVeh)

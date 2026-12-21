@@ -46,7 +46,7 @@ namespace SimPlugin
 			return false;
 		}
 
-		if (origin_link_id < 0 || origin_link_id >= G_Link_Number || origin_link_id >= MAX_LINK_NUMBER)
+		if (origin_link_id < 0 || origin_link_id >= G_Link_Number)
 			return false;
 		auto* link = Link_Array[origin_link_id];
 		if (!link || origin_id < 0 || origin_id >= link->Origin_Number || origin_id >= MAX_ORIGIN_NUMBER)
@@ -90,7 +90,7 @@ namespace SimPlugin
 		const auto* lane = fields.if_contains("lane_id");
 		const auto* cell = fields.if_contains("cell_id");
 		const auto* route = fields.if_contains("route");
-		if (!lane || !lane->is_int64() || lane->as_int64() < 0 || lane->as_int64() >= MAX_LANE_NUMBER ||
+		if (!lane || !lane->is_int64() || lane->as_int64() < 0 || lane->as_int64() >= link->Lane_Number ||
 			!cell || !cell->is_int64() || cell->as_int64() < 0 || cell->as_int64() > (std::numeric_limits<int>::max)() ||
 			!route || !route->is_string()) return false;
 		const int lane_id = static_cast<int>(lane->as_int64());
@@ -101,9 +101,9 @@ namespace SimPlugin
 			const auto* node = Link_Array[from]->End_Object;
 			if (!node || node != Link_Array[to]->Start_Object || node->Object_Type != 'C') return false;
 			const int cross = node->Object_ID;
-			if (cross < 0 || cross >= G_Cross_Number || cross >= MAX_CROSS_NUMBER || !Cross_Array[cross])
+			if (cross < 0 || cross >= G_Cross_Number || !Cross_Array[cross])
 				return false;
-			for (int i = 0; i < Cross_Array[cross]->Cross_Lane_Number && i < MAX_CROSS_LANE_NUMBER; ++i) {
+			for (int i = 0; i < Cross_Array[cross]->Cross_Lane_Number; ++i) {
 				const auto* turn = Cross_Lane_Array[cross][i];
 				if (turn && turn->Start_Link_ID == from && turn->End_Link_ID == to) return true;
 			}
@@ -121,7 +121,7 @@ namespace SimPlugin
 			const auto end = token.data() + token.size();
 			const auto parsed = std::from_chars(token.data(), end, id);
 			if (parsed.ec != std::errc{} || parsed.ptr != end || id < 0 || id >= G_Link_Number ||
-				id >= MAX_LINK_NUMBER || !Link_Array[id] || !Lane_Array[id][0]) return false;
+				!Link_Array[id] || !Lane_Array[id][0]) return false;
 			if (count == 0 ? id != origin_link_id : !connected(path.Shortest_Path[count - 1], id))
 				return false;
 			path.Shortest_Path[count++] = id;
@@ -142,11 +142,13 @@ namespace SimPlugin
 		auto vehicle = std::make_unique<CVeh>(Total_Veh_Number, 0, cell_id, origin_link_id, path.End_Link_ID, &path);
 		vehicle->Lane_Loc = lane_id;
 		std::list<VEHINFO> pending;
-		pending.push_back({vehicle->Veh_ID, true, vehicle.get()});
+		auto* car = vehicle.get();
+        pending.push_back({std::move(vehicle), car->Veh_ID, true, car});
+        car->registration = &pending.back();
 		double next_epoch = origin->Next_Vehicle_Epoch;
 		if (origin->Gen_Interval) next_epoch += (*origin->Gen_Interval)();
 
-		Lane_Array[origin_link_id][lane_id]->Lane_Cell[cell_id]->PutVehInCell(vehicle.release());
+		Lane_Array[origin_link_id][lane_id]->Lane_Cell[cell_id]->PutVehInCell(car);
 		g_all_vehs.splice(g_all_vehs.end(), pending);
 		origin->Next_Vehicle_Epoch = next_epoch;
 		++Total_Veh_Number;

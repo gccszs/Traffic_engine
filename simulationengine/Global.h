@@ -1,6 +1,8 @@
 #pragma once
 #include "pch.h"
 #include <vector>
+#include <memory>
+#include "NetworkMemory.h"
 #include <map>
 #include <deque>
 #include <iostream>
@@ -39,7 +41,7 @@ struct Struct_BaseLine
 {
 	int m_baseLineID;
 	int m_anchorCount;
-	int* m_anchors; //0-x,1-y
+	std::vector<int> m_anchors; //0-x,1-y
 	int m_length;
 };
 /*
@@ -77,14 +79,15 @@ extern int Pixel_Per_Cell;
 /*
 	从地图中简介获取，需要处理核心的属性
 */
-extern CMarginalPoint* MarginalPoint_Array[MAX_MARGINALPOINT_NUMBER];
-extern ACross* Cross_Array[MAX_CROSS_NUMBER];
-extern CLink* Link_Array[MAX_LINK_NUMBER];
-extern CMyObject* Node_Relation[MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER][MAX_MARGINALPOINT_NUMBER + MAX_CROSS_NUMBER];	// table for network data; Max_Cross_Number is for intersection, the other for marginal points; filled based on user's input
-extern CLane* Lane_Array[MAX_LINK_NUMBER][MAX_LANE_NUMBER];
-extern CCross_Lane* Cross_Lane_Array[MAX_CROSS_NUMBER][MAX_CROSS_LANE_NUMBER];
-extern CConflict_Area* Conflict_Area_Array[MAX_CROSS_NUMBER][MAX_CONFLICT_AREA_NUMBER];
-extern Struct_BaseLine BaseLine_Array[MAX_LINK_NUMBER / 2];
+extern std::vector<CMarginalPoint*> MarginalPoint_Array;
+extern std::vector<ACross*> Cross_Array;
+extern std::vector<CLink*> Link_Array;
+extern std::vector<std::vector<int>> IncomingLinks;
+extern std::vector<std::vector<CLane*>> Lane_Array;
+extern std::vector<std::vector<CCross_Lane*>> Cross_Lane_Array;
+extern std::vector<std::vector<CConflict_Area*>> Conflict_Area_Array;
+extern std::vector<Struct_BaseLine> BaseLine_Array;
+
 /*
 	根据地图直接获得的属性
 */
@@ -108,12 +111,13 @@ extern char Current_Control_Type;
 /*
 	关于前端地图配置参数
 */
-extern webParm webParmInfo;
+extern NetworkParameters webParmInfo;
 extern std::multimap<FixedODMapOrigin, FixedODMapDest> Fixed_OD_Map;
 /*
 	最短路径
 */
-extern Struct_Shortest_Path* Shortest_Path_Array[MAX_LINK_NUMBER][MAX_LINK_NUMBER];
+void BuildRoutingIndex();
+void ResetRouting();
 /*
 	其它
 */
@@ -134,6 +138,7 @@ bool Have_Space_In_Target_Lane(int Link_ID, int Lane_ID, int Cell_ID);
 
 struct VEHINFO
 {
+    std::unique_ptr<CVeh> owner;
 	int veh_id;			//车辆ID
 	bool is_in_network;	//是否还在路网中
 	CVeh* p_veh;		//车辆类
@@ -175,12 +180,12 @@ Cpoint Get_Middle_Point(Cpoint point1, Cpoint point2);
 Struct_Shortest_Path* Shortest_Path(char Type, int Start_Link_ID, int End_Link_ID, int* Link_Time_Array);
 int Get_Random_Number(int Min, int Max);
 bool True_Or_False(double Prob, int Max_Value);
-Struct_Shortest_Path* Get_Shortest_Path(int Start_Link_ID, int End_Link_ID);
+std::shared_ptr<Struct_Shortest_Path> Get_Shortest_Path(int Start_Link_ID, int End_Link_ID);
 double Get_Lane_Travel_Time(int Link_ID,int Lane_ID);//add 20211229 计算lane平均旅行时间
 double Get_Link_Travel_Time(int Link_ID);//add 20211229 计算Link平均旅行时间
 void createLogFile(string SimID);
 void logOut(string logContent);
-void initInfoLogOut(string MapPath, string SimID, string kafIP, webParm* web);
+void initInfoLogOut(string MapPath, string SimID, string kafIP, NetworkParameters* web);
 /*
 	Kafka相关
 */

@@ -444,8 +444,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                     note('road', way_id, f'{suffix[1:]} 有机动车通行限制。', shape[0])
                     continue
                 count, provenance, turns = lane_info(tags, sign, len(signs) == 1)
-                if not 1 <= count <= 5:
-                    note('lane', way_id, f'{suffix[1:]} 有 {count} 条车道，超出试跑上限 5。', shape[0])
+                if count < 1:
+                    note('lane', way_id, f'{suffix[1:]} 有 {count} 条车道，车道数量必须为正。', shape[0])
                     continue
                 speed_tag = tags.get('maxspeed' + suffix, tags.get('maxspeed', ''))
                 speed_match = re.fullmatch(r'(\d{1,3})(?:\s*(mph|km/h))?', speed_tag)

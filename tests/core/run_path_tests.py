@@ -9,16 +9,19 @@ src=root/'simulationengine'
 out=Path(__file__).resolve().parent/'build_path'
 out.mkdir(exist_ok=True)
 text=(src/'Global.cpp').read_bytes().decode('latin1')
-start=text.index('Struct_Shortest_Path* Shortest_Path(char Type')
+start=text.index('// Topology is immutable')
 end=text.index('bool True_Or_False',start)
 path_body=text[start:end]
-start=text.index('Struct_Shortest_Path* Get_Shortest_Path(int Start_Link_ID')
+start=text.index('std::shared_ptr<Struct_Shortest_Path> Get_Shortest_Path(')
 end=text.index('double Get_Lane_Travel_Time',start)
 getter=text[start:end]
 structure=(src/'Structure.h').read_bytes().decode('latin1')
 route=re.search(r'struct Struct_Shortest_Path\s*\{.*?\};',structure,re.S).group(0)
 prefix='''#include <vector>
 #include <queue>
+#include <map>
+#include <unordered_map>
+#include <list>
 #include <limits>
 #include <functional>
 #include <utility>
@@ -28,12 +31,12 @@ prefix='''#include <vector>
 struct CMyObject { int Object_ID=0; char Object_Type='C'; };
 struct CLink : CMyObject { CMyObject* Start_Object=nullptr; CMyObject* End_Object=nullptr; int Current_On_Link_Time=0, Lane_Number=1; bool Explicit_Layout=false, Explicit_Approach=false; int Next_Left_Link=-1, Next_Straight_Link=-1, Next_Right_Link=-1; };
 struct CLane { int Cell_Number=0; };
-int G_Link_Number=0;
+int G_Link_Number=0, G_Cross_Number=MAX_CROSS_NUMBER, G_MarginalPoint_Number=MAX_MARGINALPOINT_NUMBER;
 CLink* Link_Array[MAX_LINK_NUMBER]{};
 CLane* Lane_Array[MAX_LINK_NUMBER][MAX_LANE_NUMBER]{};
 struct CSimuFun { bool Information_Ready=false; static CSimuFun* GetCSimuFunInstance(){static CSimuFun sim; return &sim;} };
 '''
-common=prefix+route+'\nStruct_Shortest_Path* Shortest_Path_Array[MAX_LINK_NUMBER][MAX_LINK_NUMBER]{};\n'+path_body+'\n'+getter+'\n'
+common=prefix+route+'\n\n'+path_body+'\n'+getter+'\n'
 vehicle=(src/'Veh.cpp').read_bytes().decode('latin1')
 
 def vehicle_function(signature):

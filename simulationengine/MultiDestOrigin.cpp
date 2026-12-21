@@ -32,7 +32,7 @@ CMultiDestOrigin::CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int
 {
 }
 
-Struct_Shortest_Path* CMultiDestOrigin::Get_Veh_SPI()
+std::shared_ptr<Struct_Shortest_Path> CMultiDestOrigin::Get_Veh_SPI()
 {
 	return Get_Shortest_Path(Located_Link_ID, Get_End_Link());
 }

@@ -1,3 +1,4 @@
+#include <memory>
 #pragma once
 #include "Structure.h"
 #include "VehicleGenerating.h"
@@ -32,7 +33,7 @@ public:
 	int Get_Headway(double lambda);
 	int Get_Veh_Type();
 	void Set_Vihecle_Gen_Model(std::unique_ptr<VehGeneratingInterval>&& Interval);
-	virtual Struct_Shortest_Path* Get_Veh_SPI();
+	virtual std::shared_ptr<Struct_Shortest_Path> Get_Veh_SPI();
 	virtual int* Get_Veh_Link_Time();
 	void Set_Online_Input_Flag(int f);	
 	void Set_Online_Input_Path(std::string input_Path);	

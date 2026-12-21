@@ -131,6 +131,8 @@ namespace SimOpe
 
 	void ClearSimOpeEnv()
 	{
+		ClearNetwork();
+        webParmInfo = {};
 		CloseHandle(g_ctrl_sim_event);
 		g_init_sim = false;
 	}

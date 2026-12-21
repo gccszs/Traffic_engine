@@ -33,12 +33,14 @@ def boundary_options(preview):
     for move in preview['movements']:
         if move['enabled']:
             adjacency[move['source']].append(move['target'])
+    max_turns = 47
+
     def reachable(key):
         distance = {key: 0}
         queue = deque([key])
         while queue:
             current = queue.popleft()
-            if distance[current] >= 47:
+            if distance[current] >= max_turns:
                 continue
             for nxt in adjacency[current]:
                 if nxt not in distance:
@@ -63,9 +65,18 @@ def boundary_options(preview):
     complete = [key for key in edges if key not in cut]
     if (complete and (cut or preview.get('center_only') or not (entries or exits))
             and not any(entry['reachable'] for entry in entries)):
-        paths = {key:reachable(key) for key in complete}
-        origin = max(paths, key=lambda key:(max(paths[key].values()), key))
-        distance = paths[origin]
+        # Preserve deterministic farthest-origin selection without holding an
+        # all-pairs distance matrix for a closed neighborhood.
+        best = None
+        # Resolve ties in descending key order so the first max-depth
+        # route is unbeatable, even on a large closed loop.
+        for key in sorted(complete, reverse=True):
+            candidate = reachable(key)
+            score = (max(candidate.values()), key)
+            if best is None or score > best:
+                best, origin, distance = score, key, candidate
+                if score[0] == max_turns:
+                    break
         targets = sorted(distance, key=lambda t:(distance[t], t), reverse=True)
         if len(targets) > 1:
             targets.remove(origin)

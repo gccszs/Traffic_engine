@@ -40,12 +40,17 @@ class LegacyRoadnetTests(unittest.TestCase):
         self.assertEqual([link["path_id"] for link in result["links"]], [0, 0])
         self.assertTrue(all(link["is_curve"] for link in result["links"]))
 
+    def test_wide_legacy_road(self):
+        root = ET.parse(BASIC).getroot()
+        root.find("Link/Lane_Number").text = "8"
+        self.assertEqual(inspect_legacy_roadnet(ET.tostring(root))["links"][0]["lane_count"], 8)
+
     def test_rejects_invalid_topology_and_geometry(self):
         mutations = {
             "Link/Link_End/Object_ID": ("99", "unknown endpoint"),
             "Link/Object_ID": ("1", "expected array index"),
             "Link/Path_ID": ("1", r"Link\[0\]/Path_ID"),
-            "Link/Lane_Number": ("6", r"Link\[0\]/Lane_Number"),
+            "Link/Lane_Number": ("0", r"Link\[0\]/Lane_Number"),
             "Baseline/Point_Count": ("3", "Point_Count does not match"),
             "Baseline/Points": ("0 0,0 0", "baseline has zero length"),
         }

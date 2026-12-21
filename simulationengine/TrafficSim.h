@@ -23,11 +23,8 @@ public:
 	************************************************/
 	inline static TrafficSim* GetTrafficSimInstance()
 	{
-		if (s_pTrafficSimInstancePtr == 0)
-		{
-			s_pTrafficSimInstancePtr = new TrafficSim();
-		}
-		return s_pTrafficSimInstancePtr;
+		static TrafficSim instance;
+		return &instance;
 	}
 	/************************************************************************/
 	/* Prepare for new kernel -- wayne                                      */
@@ -39,11 +36,10 @@ private:
 	/*************************************************
 	单例实例指针。
 	*************************************************/
-	static TrafficSim* s_pTrafficSimInstancePtr;
 	/*************************************************
 	Simulation类实例指针。
 	*************************************************/
-	Simulation* m_pSimulation = nullptr;
+	std::unique_ptr<Simulation> m_pSimulation;
 	/*************************************************
 	存取所有的道路的链表
 	*************************************************/

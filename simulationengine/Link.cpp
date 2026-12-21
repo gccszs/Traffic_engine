@@ -93,7 +93,7 @@ void CLink::Enlarge_Curve_Link(Struct_BaseLine& sb)
 	Cpoint end_new_p[2];
 	Cpoint end_old_p[2];
 	Cpoint tmpP;
-	int* pts = sb.m_anchors;
+	int* pts = sb.m_anchors.data();
 	int anchors = sb.m_anchorCount;
 
 	// Compiled baselines are directed and already terminate at the junction gates.

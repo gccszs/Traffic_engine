@@ -636,7 +636,7 @@ bool CController::External_Phase_Is_Valid(int slot, std::string* reason) const
     for (int i = 0; i < LINK_IN_ONE_PHASE; ++i) {
         const int id = phase->Connect_Link_Array[i];
         if (id < 0) continue;
-        if (id >= G_Link_Number || id >= MAX_LINK_NUMBER || !Link_Array[id]) return false;
+        if (id >= G_Link_Number || !Link_Array[id]) return false;
         CLink* link = Link_Array[id];
         if (!link->Start_Object || !link->End_Object || link->End_Object->Object_Type != 'C' ||
             link->End_Object->Object_ID != Cross_ID) return false;
@@ -653,7 +653,7 @@ bool CController::External_Phase_Is_Valid(int slot, std::string* reason) const
         const int exit = phase->Direction == 0 ? link->Next_Left_Link :
                          phase->Direction == 1 ? link->Next_Straight_Link : link->Next_Right_Link;
         if (!usable && exit >= 0 && exit < G_Link_Number && Link_Array[exit]) {
-            for (int k = 0; k < MAX_CROSS_LANE_NUMBER; ++k) {
+            for (int k = 0; k < int(std::size(Cross_Lane_Array[Cross_ID])); ++k) {
                 const auto* path = Cross_Lane_Array[Cross_ID][k];
                 if (!path || path->Cell_Number <= 0 || path->Start_Link_ID != id || path->End_Link_ID != exit ||
                     path->Start_Lane_ID < 0 || path->Start_Lane_ID >= link->Lane_Number ||

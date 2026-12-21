@@ -2,6 +2,7 @@
 #include "Setting.h"
 #include "Point.h"
 #include <string>
+#include <vector>
 // 示例使用时请删除
 struct StructFixedOd
 {
@@ -222,4 +223,17 @@ struct webParm
 	trafficFlowParm flow[MAX_ROAD_NUMBER];
 	ODParm od[MAX_ROAD_NUMBER];
 	signalParm signal[MAX_SIGNAL_NUMBER];
+};
+// Keep the exported webParm layout intact for legacy DLL callers.
+struct NetworkOD {
+    int orgin = -1;
+    std::string inputPath;
+    std::vector<distributionParm> dist;
+};
+struct NetworkParameters {
+    int roadNum = 0, laneNum = 0, controllerNum = 0;
+    int vehicleFollowModelNum = 0, vehicleChangeLaneModelNum = 0;
+    std::vector<trafficFlowParm> flow;
+    std::vector<NetworkOD> od;
+    std::vector<signalParm> signal;
 };
