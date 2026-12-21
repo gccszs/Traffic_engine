@@ -1,5 +1,7 @@
 from pathlib import Path
-r=Path(r'D:\engine_repair\SimEngPI');s=(r/'simulationengine/OpeHandle.cpp').read_bytes().decode('latin1');f=s[s.index('\tstd::string Offline2OnlineOpe('):s.index('\n\tvoid ClearSimOpeEnv')]
+r = Path(__file__).resolve().parents[2]
+s=(r/'simulationengine/OpeHandle.cpp').read_bytes().decode('latin1')
+f=s[s.index('\tstd::string Offline2OnlineOpe('):s.index('\n\tvoid ClearSimOpeEnv')]
 t='''#include <boost/json/src.hpp>
 #include <sstream>
 #include <iomanip>
