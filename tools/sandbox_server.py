@@ -60,6 +60,10 @@ STATIC = {
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
        for name in VEHICLE_ASSET_NAMES},
 }
+# Pin the client to the same checkout as the running Python handlers.
+# A git update during a run must not change the request schema on refresh.
+CLIENT_FILES = {path: (ROOT / 'tools/sandbox' / filename).read_bytes()
+                for path, (filename, _) in STATIC.items() if not path.startswith('/assets/')}
 OBSERVATION_FIELDS = {
     'metrics': ('active_vehicles', 'generated', 'exited', 'mean_speed', 'stationary',
                 'approach_queue', 'exit_rate_per_minute', 'stopped_vehicle_steps', 'conservation_gap', 'mean_speed_mps'),
@@ -780,6 +784,7 @@ class Sandbox:
 
     def _view(self):
         return {"revision": self.revision, "session_id": self.session_id, "scenario": self.scenario, "mode": self.mode,
+                "map_api_version": 2,
                 "run_id":self.run_id, "has_recording":bool(self.frames or self.state),
                 "recording_id":self.recording_id, "recording_error":self.recording_error,
                 "trace_available":self.archive_ready,
@@ -1319,7 +1324,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path in STATIC:
             filename, content_type = STATIC[path]
             try:
-                payload = (ROOT / "tools/sandbox" / filename).read_bytes()
+                payload = CLIENT_FILES.get(path)
+                if payload is None:
+                    payload = (ROOT / "tools/sandbox" / filename).read_bytes()
             except FileNotFoundError:
                 self.send_json(404, {"error": "Asset not found"})
             else:

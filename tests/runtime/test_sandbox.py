@@ -522,6 +522,15 @@ class SandboxIntegration(unittest.TestCase):
                     seen.add((stop['link_id'], stop['lane_id']))
         self.assertEqual(len(seen), 48)
 
+    def test_live_client_stays_paired_with_server_after_checkout_changes(self):
+        self.assertEqual(json.loads(self.read('/api/state'))['map_api_version'], 2)
+        paths = ['/', '/sandbox.js', '/neighborhood.js', '/sandbox.css']
+        original = {path:self.read(path) for path in paths}
+        with patch('sandbox_server.ROOT', ROOT / 'missing-checkout'):
+            for path in paths:
+                self.assertEqual(self.read(path), original[path])
+        self.assertIn(b'complete_edges', original['/neighborhood.js'])
+
     def test_controls_and_real_coordinates(self):
         self.assertIn(b"/sandbox.js", self.read("/"))
         self.assertIn(b"drawMap", self.read("/sandbox.js"))

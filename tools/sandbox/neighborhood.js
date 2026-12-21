@@ -342,6 +342,9 @@
     controls.forEach(id => { $(id).disabled = true; });
     $('routes').inert = true;
     try {
+      if (frame && frame.map_api_version !== 2) {
+        throw new Error('地图界面与服务版本不匹配。请使用新版沙盘地址，或保存当前录制后重启沙盘服务并刷新页面。');
+      }
       await task();
     } catch (error) {
       $('feedback').textContent = error.message;
