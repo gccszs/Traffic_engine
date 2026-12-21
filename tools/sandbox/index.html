@@ -374,17 +374,24 @@
       <div class="panel-head"><h2 id="import-title">导入路网</h2></div>
       <div class="experiment-body">
 
-        <dialog id="district-studio" aria-labelledby="district-studio-title">
-          <header>
+        <dialog id="district-studio" class="floating-tool" aria-labelledby="district-studio-title">
+          <header class="float-handle" data-float-handle>
             <h2 id="district-studio-title">地图工作台</h2>
             <span>调整选框 · 预览路网 · 载入沙盘</span>
-            <button id="district-collapse" type="button" autofocus>返回抽屉 <kbd>Esc</kbd></button>
+            <div class="district-window-actions">
+              <button id="district-wide" type="button" aria-pressed="false">展开大视图</button>
+              <button id="district-collapse" type="button">返回抽屉</button>
+              <button id="district-close" type="button" aria-label="关闭地图工作台" title="关闭并保留选区">×</button>
+            </div>
           </header>
         </dialog>
         <section class="district-import" aria-labelledby="district-title">
           <div class="district-heading">
             <h3 id="district-title">框选街区</h3>
-            <button id="district-expand" type="button" aria-haspopup="dialog" aria-controls="district-studio"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>全屏工作台</button>
+            <div class="district-window-actions">
+            <button id="district-float" type="button" aria-haspopup="dialog" aria-controls="district-studio">悬浮</button>
+            <button id="district-expand" type="button" aria-haspopup="dialog" aria-controls="district-studio"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>全屏</button>
+            </div>
           </div>
           <form id="district-search" role="search">
             <input id="district-query" aria-label="搜索地名" placeholder="搜索城市、街道或地标" type="search" maxlength="100" required autocomplete="off">
