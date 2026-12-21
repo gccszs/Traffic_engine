@@ -11,6 +11,31 @@ TURNS = {'left': 'L', 'through': 'S', 'right': 'R'}
 LANE_WIDTH_M = 3.5
 
 
+def configure_signals(preview, overrides):
+    """Keep OSM tags as provenance even when a user changes the simulation."""
+    junctions = {j['id']: j for j in preview['junctions']}
+    if not isinstance(overrides, list) or len(overrides) > len(junctions):
+        raise ValueError('路口配时列表无效。')
+    seen = set()
+    active = {m['node'] for m in preview['movements'] if m['enabled']}
+    for row in overrides:
+        if not isinstance(row, dict) or set(row) != {'id', 'enabled', 'green', 'yellow', 'all_red'}:
+            raise ValueError('路口配时字段不完整。')
+        key = row['id']
+        if not isinstance(key, str) or key not in junctions or key in seen or type(row['enabled']) is not bool:
+            raise ValueError('信号路口不存在、重复或开关无效。')
+        if row['enabled'] and key not in active:
+            raise ValueError(f'路口 {key} 没有可通行的入口，无法设灯。')
+        seen.add(key)
+        for field, low, high in [('green', 5, 300), ('yellow', 1, 30), ('all_red', 1, 30)]:
+            if type(row[field]) is not int or not low <= row[field] <= high:
+                raise ValueError('绿灯须为 5–300 秒，黄灯与全红须为 1–30 秒的整数。')
+        signal = junctions[key]['signal']
+        signal.update(enabled=row['enabled'], green=row['green'], yellow=row['yellow'],
+                      all_red=row['all_red'], source='手动配置', reason=None,
+                      policy='入口轮换' if row['enabled'] else '单车依次通过')
+
+
 def connected_center(roads, center, issues):
     """Keep one drivable component, weighting street length near the crop center."""
     incident = defaultdict(list)
@@ -119,7 +144,10 @@ def compile_neighborhood(preview, output):
         x, y = junction['point']
         cross = row(road, 'Cross', Cross_Type=4, Object_ID=index, Object_Label=key, Cross_Id=index,
                     Cross_Radius=0, Connected_Segment_Number=junction['arms'], x=x, y=y)
-        if junction['signal']['tagged']:
+        signal = junction['signal']
+        if signal.get('enabled', signal['tagged']):
+            for field, default in [('green', 8), ('yellow', 2), ('all_red', 2)]:
+                cross.set(field, str(signal.get(field, default)))
             approaches = sorted({move['source'] for move in moves_at[key]}, key=edge_ids.get)
             for slot, source in enumerate(approaches):
                 ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))

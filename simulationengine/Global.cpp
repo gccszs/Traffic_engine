@@ -299,9 +299,12 @@ char Explicit_Signal_Color(int link_id, int step)
     const auto* link = Link_Array[link_id];
     if (link->Explicit_Signal_Slot < 0) return 'G';
     const auto* cross = static_cast<const ACross*>(link->End_Object);
-    if ((step / 12) % cross->Explicit_Signal_Approaches != link->Explicit_Signal_Slot) return 'R';
-    const int offset = step % 12;
-    return offset < 8 ? 'G' : offset < 10 ? 'Y' : 'R';
+    int offset = (step - cross->Signal_Epoch) % cross->CycleTime();
+    for (int slot=0; slot<link->Explicit_Signal_Slot; ++slot)
+        offset -= cross->GreenTime(slot) + cross->Signal_Yellow + cross->Signal_All_Red;
+    const int green = cross->GreenTime(link->Explicit_Signal_Slot);
+    if (offset < 0 || offset >= green + cross->Signal_Yellow) return 'R';
+    return offset < green ? 'G' : 'Y';
 }
 
 bool Allows_Explicit_Turn(int link_id, int lane_id, int next)

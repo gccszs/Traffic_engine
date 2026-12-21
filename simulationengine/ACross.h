@@ -1,5 +1,6 @@
 #pragma once
 #include "Link.h"
+#include <vector>
 #include "MarginalPoint.h"
 #include "Controller.h"
 
@@ -32,6 +33,16 @@ public:
 	int Cross_type;                    //判断交叉口类型，0表示十字路口，1表示T路口，2表示环形四路口，3表示环形5路口
 	int Missing_Direction;             //针对T型路口缺失的方向做标记(-1表示无S，-2表示无N，-3表示无W,-4表示无E)
 	int Explicit_Signal_Approaches = 0;
+    int Signal_Green = 8, Signal_Yellow = 2, Signal_All_Red = 2;
+    int Signal_Epoch = 0;
+    std::vector<int> Signal_Plan;
+    int GreenTime(int slot) const { return Signal_Plan.empty() ? Signal_Green : Signal_Plan.at(slot); }
+    int CycleTime() const {
+        int total = 0;
+        for (int slot=0; slot<Explicit_Signal_Approaches; ++slot)
+            total += GreenTime(slot) + Signal_Yellow + Signal_All_Red;
+        return total;
+    }
 	int Radius;                       //针对环形路口的小圆半径
 	Struct_CrossPoint CrossPoint[5];     //连接路口的道路中点
 public:

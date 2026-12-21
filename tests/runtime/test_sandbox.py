@@ -874,11 +874,86 @@ class SandboxIntegration(unittest.TestCase):
                      source='[{"link_id":24,"vehicles_per_minute":10}]')
         self.assertGreater(self.command('step',count=60)['state']['generated_vehicles'], 0)
 
+    def test_restricted_formulas_and_model_switch(self):
+        frame = self.command('load', scenario='corridor', seed=723)
+        run = frame['run_id']
+        def upload(kind, source, step=0, status=200):
+            return self.command('formula', kind=kind, source=source, run_id=run,
+                                expected_step=step, status=status)
+        following = 'def following(speed, gap, leader_speed, limit):\n    return '
+        for unsafe in ['import os\n' + following + '1', following + 'open("test")',
+                       following + 'speed.real', following + '2 ** 400', following + '1e999',
+                       following + 'max([1, 2])', 'def bad(): return 1', following + 'x'*4100]:
+            upload('following', unsafe, status=400)
+        selected = upload('following', 'cap = 2\n' + following + 'min(cap, gap) if speed < limit else 0')
+        self.assertEqual(selected['model_params']['following'], {'cap': 2})
+        self.assertEqual(selected['state']['following_model'], 'X')
+        selected = upload('lane_change', 'def lane_change(gain, old_gain, rear_gain, gap, rear_gap, speed, urgency):\n    return gain + urgency - 0.5')
+        self.assertEqual(selected['state']['lane_change_model'], 'X')
+        selected = upload('signal', 'def signal(phase, green, approaches, cross_id, step, queue):\n    return 6 + min(10, queue)')
+        self.assertEqual(selected['policy'], 'custom')
+        frame = self.command('step', count=55)
+        self.assertGreater(frame['state']['active_vehicles'], 0)
+        self.assertTrue(all(v['speed'] <= 2 for v in frame['state']['vehicles'] if not v['in_cross']))
+        self.assertEqual(frame['metrics']['conservation_gap'], 0)
+        self.assertTrue(any(c['enabled'] for c in frame['signals']))
+        upload('following', following + '1', step=54, status=409)
+        self.assertEqual(json.loads(self.read('/api/state'))['model_params']['following'], {'cap': 2})
+        self.command('model', model='G')
+        self.command('lane_model', model='H', run_id=run)
+        self.assertFalse(self.command('policy', policy='fixed')['model_params'])
+
+    def test_added_signal_and_cycle_boundaries(self):
+        from osm_neighborhood import read_extract
+        fixture = ROOT/'tests/roadnet/duboce.osm.json'
+        raw = read_extract(fixture.read_bytes(), fixture.name)
+        with patch('sandbox_server.fetch_ways', side_effect=OSError()), patch('sandbox_server.fetch_boundary_extract', return_value=raw):
+            status, body = self.request('/api/roadnet/neighborhood/preview',
+                json.dumps({'selection':'-122.4238,37.7675,-122.421,37.7704'}).encode())
+        self.assertEqual(status, 200, body[:200])
+        preview = json.loads(body)
+        def inputs(j):
+            return {m['source'] for m in preview['movements'] if m['node']==j['id'] and m['enabled']}
+        index, j = next((i,j) for i,j in enumerate(preview['junctions']) if not j['signal']['tagged'] and len(inputs(j)) >= 2)
+        def compile_plan(rows):
+            payload = dict(preview_id=preview['preview_id'], signals=rows)
+            return self.request('/api/roadnet/neighborhood/compile', json.dumps(payload).encode())
+        row = dict(id=j['id'], enabled=True, green=9, yellow=3, all_red=2)
+        for invalid in [[dict(row,green=False)], [dict(row,yellow=0)], [dict(row,id='missing')], [row,row]]:
+            self.assertEqual(compile_plan(invalid)[0], 400)
+        status, body = compile_plan([row])
+        self.assertEqual(status, 200, body[:300])
+        job = json.loads(body)
+        frame = self.command('load_job', job_id=job['job_id'], seed=723)
+        def signal(f):
+            return next(c for c in f['signals'] if c['cross_id']==index)
+        def first(f):
+            return next(p['color'] for p in signal(f)['phases'] if p['id']==0)
+        self.assertEqual(signal(frame)['cycle_seconds'], len(inputs(j))*14)
+        self.assertEqual(first(frame), 'G')
+        self.assertEqual(first(self.command('step',count=9)), 'Y')
+        self.assertEqual(first(self.command('step',count=3)), 'R')
+        frame = self.command('formula', kind='signal', run_id=frame['run_id'], expected_step=12,
+            source='def signal(phase, green, approaches, cross_id, step, queue): return green + 3')
+        self.assertEqual(first(frame), 'R')
+        frame = self.command('step', count=len(inputs(j))*14 - 12)
+        self.assertEqual(signal(frame)['cycle_seconds'], len(inputs(j))*17)
+        self.assertEqual(first(frame), 'G')
+        self.assertEqual(signal(self.command('policy', policy='fixed'))['cycle_seconds'],len(inputs(j))*14)
+        # The original cached preview must stay unmodified when compiling a second variation.
+        status, body = compile_plan([])
+        self.assertEqual(status, 200, body[:300])
+        original = self.command('load_job', job_id=json.loads(body)['job_id'], seed=723)
+        self.assertNotIn(index, {c['cross_id'] for c in original['signals']})
+        self.assertEqual(original['model_params'], {})
+
     def test_lane_model_changes_trajectory_without_reset(self):
         traces = []
-        for model in ('A','M'):
+        for model in ('A','M','E','H'):
             initial = self.command('load',scenario='corridor',seed=723)
             run = initial['run_id']
+            for origin in initial['state']['editable_origins']:
+                self.command('demand',link_id=origin['link_id'],vehicles_per_minute=45,expected_step=0)
             self.command('lane_model',model='X',run_id=run,status=400)
             selected = self.command('lane_model',model=model,run_id=run)
             self.assertEqual(selected['state']['lane_change_model'],model)
@@ -897,7 +972,9 @@ class SandboxIntegration(unittest.TestCase):
             self.assertEqual(switched['state']['lane_change_model'],model)
             self.assertEqual(switched['state']['step'],60)
             self.assertEqual(switched['state']['vehicles'],frame['state']['vehicles'])
-        self.assertNotEqual(*traces)
+        self.assertNotEqual(traces[0], traces[1])
+        self.assertNotEqual(traces[1], traces[2])
+        self.assertNotEqual(traces[1], traces[3])
 
     def test_road_comparison_samples_survive_poll_gaps(self):
         frame=self.command('load',scenario='ramp',seed=123)

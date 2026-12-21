@@ -641,6 +641,27 @@ body:not(.map-fullscreen) #live-controls { position:relative; overflow:visible; 
 #detail-drawer-toggle { margin-left:auto; }
 #run-settings { position:absolute; top:calc(100% + 5px); left:clamp(0px, 21vw, 320px); width:min(445px,100%); z-index:8; overflow:visible; box-shadow:0 14px 40px #0008; }
 #run-settings #seed { width:100%; }
+#run-settings { max-height:calc(100dvh - 100px); overflow:auto; }
+#run-settings .setup-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#run-settings .model-picker [role=tooltip] { left:0; transform:none; width:100%; }
+#formula-settings, #district-signals { padding:10px 12px; margin:0 12px 12px; border:1px solid var(--line); border-radius:8px; }
+#formula-settings summary, #district-signals summary { cursor:pointer; color:#91e5db; font-weight:600; }
+#formula-files > div { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:4px 14px; margin-top:6px; }
+#formula-files small { grid-column:1/-1; overflow-wrap:anywhere; color:#80d9b9; }
+#formula-files small:empty { display:none; }
+#formula-files a { font-size:.84rem; color:#90d9ff; }
+#formula-status { display:block; overflow-wrap:anywhere; margin-top:6px; }
+#district-signals { margin:10px 0; }
+#district-signal-list { max-height:310px; overflow:auto; display:grid; gap:8px; }
+#district-signal-list > div { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:center; gap:6px; padding:9px; background:#102334; border-radius:7px; }
+#district-signal-list button { grid-column:1/-1; overflow-wrap:anywhere; white-space:normal; }
+#district-signal-list label { min-width:0; font-size:.8rem; }
+#district-signal-list label:has(input[type=checkbox]) { grid-column:1/-1; display:flex; align-items:center; gap:5px; }
+#district-signal-list input[type=checkbox] { width:16px; height:16px; margin:0; }
+#district-signal-list input[type=number] { padding:5px 2px 5px 6px; }
+#district-signal-list input[type=number] { width:100%; min-width:0; }
+#district-signal-list output, .signal-cycle { grid-column:1/-1; color:#88e4cc; font-size:.87rem; }
+#district-signal-list > div:focus-within { box-shadow:inset 0 0 0 1px #61dbce; }
 #run-settings .event-head { border-bottom:1px solid var(--line); }
 .setup-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; padding:14px; }
 .setup-grid :is(select,input) { width:100%; min-width:0; }

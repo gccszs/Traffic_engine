@@ -391,6 +391,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                     and run[i] not in via_nodes and not near_node(run[i]).get('barrier')):
                 continue
             ends = run[start], run[i]
+            segment_nodes = run[start:i+1]
             shape = [points[key] for key in run[start:i+1]]
             shape = [point for j, point in enumerate(shape) if j == 0 or point != shape[j-1]]
             start = i
@@ -442,9 +443,28 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 speed = round(int(speed_match[1]) * (.44704 if speed_match[2] == 'mph' else 1/3.6)) if speed_match else 14
                 u, v = ends if sign == 1 else ends[::-1]
                 edge_id = f'osm-{way_id}-{len(roads)}-{"f" if sign == 1 else "b"}'
+                # Some OSM signals sit on the approach just before the shared junction node.
+                # Follow the same way in travel order, never snap across a parallel road.
+                approach_signal = None
+                chain = segment_nodes[::sign]
+                distance = 0
+                for k in range(len(chain)-2, 0, -1):
+                    distance += math.dist(points[chain[k]], points[chain[k+1]])
+                    if distance > 25 or v != chain[-1]:
+                        break
+                    tag = near_node(chain[k])
+                    signal_direction = tag.get('traffic_signals:direction')
+                    if (tag.get('highway') == 'traffic_signals' and 'crossing' not in tag
+                            and tag.get('traffic_signals') not in ('crossing', 'pedestrian_crossing')
+                            and (signal_direction == suffix[1:] or
+                                 (not signal_direction and distance < math.dist(points[chain[k]], points[chain[0]])))):
+                        approach_signal = chain[k]
+                        break
                 lanes.append(dict(id=edge_id, source=u, target=v, sign=sign, lanes=count, lane_source=provenance,
                                   lane_turns=turns, speed_mps=max(1, min(40, speed)),
                                   speed_source='原始数据' if speed_match and 1 <= speed <= 40 else '试跑默认值'))
+                if approach_signal:
+                    lanes[-1]['signal_node'] = approach_signal
             roads.append(dict(way_id=way_id, name=label, points=shape, endpoints=ends, truncated=cut,
                               completed=completed, cut_reason=cut_reason if cut else None,
                               layer=tags.get('layer', '1' if tags.get('bridge') not in {None, 'no'} else
@@ -508,11 +528,14 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
         tags = near_node(key)
         if len(neighbors[key]) < 2:
             continue
-        signals = tags.get('highway') == 'traffic_signals'
+        direct = tags.get('highway') == 'traffic_signals'
+        nearby = sorted({edge['signal_node'] for edge in incoming[key] if 'signal_node' in edge})
+        signals = direct or bool(nearby)
         junctions.append(dict(id=key, point=points[key], arms=len(neighbors[key]),
                               named_crossing=len({road['tags']['name'] for road in roads
                                                   if key in road['endpoints'] and 'name' in road['tags']}) > 1,
                               signal=dict(source='原始数据' if signals else '试跑默认值',
+                                          tagged_nodes=[key] if direct else nearby,
                                           tagged=signals, policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if signals else '单车依次通过',
                                           reason='现场配时未知，使用试跑配时。' if signals else None), stop=tags.get('highway') == 'stop'))
 

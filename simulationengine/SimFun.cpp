@@ -2093,7 +2093,16 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 					throw std::runtime_error("Invalid explicit signal approach");
 				auto* link = Link_Array[source];
 				auto* cross = static_cast<ACross*>(link->End_Object);
-				link->Explicit_Signal_Slot = slot;
+				if (xmlHasProp(node, BAD_CAST "green")) {
+                    cross->Signal_Green = MovementAttribute(node, "green");
+                    cross->Signal_Yellow = MovementAttribute(node, "yellow");
+                    cross->Signal_All_Red = MovementAttribute(node, "all_red");
+                    if (cross->Signal_Green < 5 || cross->Signal_Green > 300 ||
+                        cross->Signal_Yellow < 1 || cross->Signal_Yellow > 30 ||
+                        cross->Signal_All_Red < 1 || cross->Signal_All_Red > 30)
+                        throw std::runtime_error("Invalid signal timing");
+                }
+                link->Explicit_Signal_Slot = slot;
 				cross->Explicit_Signal_Approaches = (std::max)(cross->Explicit_Signal_Approaches, slot + 1);
 				continue;
 			}

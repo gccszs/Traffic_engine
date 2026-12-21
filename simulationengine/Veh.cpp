@@ -8,6 +8,7 @@
 #include "Setting.h"
 #include <math.h>
 #include "CarFollowingModels.h"
+#include "RestrictedFormula.h"
 #include "EngineOut.h"
 
 // ²å¼þÏà¹Ø
@@ -438,7 +439,7 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	}
 	else
 	{
-		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type == 'D' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
+		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type != 'G' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
 		if (coach_trial.enabled && Veh_Type == 3)
             Cur_Speed = std::min(Cur_Speed, this->Cur_Spd + 2.0/Meter_Per_Cell);
 		Cur_Location = Get_Cur_Location(Cell_ID, Cur_Speed, Last_FrontVeh_Loc, this->Max_Speed);
@@ -465,7 +466,7 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 		Cur_Speed = 0;
 	}
 
-    if (Change_Lane_Model_Type == 'M' &&
+    if (Change_Lane_Model_Type != 'A' &&
         TryMobil(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed, false)) return;
 
 	if (Leave_Net_Or_Not(Link_ID, Lane_ID, Cell_ID, Cur_Location))    //finish the trip: leave the network or arrive destination
@@ -564,7 +565,7 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	}
 	else
 	{
-		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type == 'D' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
+		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type != 'G' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
 		if (coach_trial.enabled && Veh_Type == 3)
             Cur_Speed = std::min(Cur_Speed, this->Cur_Spd + 2.0/Meter_Per_Cell);
 		Cur_Location = Get_Cur_Location(Cell_ID, Cur_Speed, Last_FrontVeh_Loc, this->Max_Speed);
@@ -581,7 +582,7 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 
 	int Merged_or_Not = -1;
 	// 	if(true==Begin_Merge_At_Some_Location())
-    if (Change_Lane_Model_Type == 'M') {
+    if (Change_Lane_Model_Type != 'A') {
         if (TryMobil(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed, true)) return;
     } else {
         Merged_or_Not = Change_Lane(Link_ID, Lane_ID, Cell_ID, Cur_Location, Cur_Speed);
@@ -775,6 +776,13 @@ double CVeh::Get_Cur_Speed(int Veh_Loc, double Veh_Spd, int FrontVeh_Loc, double
                 coach_trial.enabled && Veh_Type == 3 ? 2.0 : 1.7,
                 coach_trial.enabled && Veh_Type == 3 ? 4.0 : 3.0);
 			break;
+        case 'X': {
+            const double gap = (std::max)(0.0, double(FrontVeh_Loc) - Veh_Loc - VEHICLE_LENGTH);
+            const double fallback = Speed_From_Gipps(Veh_Loc,Veh_Spd,FrontVeh_Loc,FrontVeh_Spd,Max_Speed);
+            const double requested = custom_following({Veh_Spd,gap,FrontVeh_Spd,Max_Speed}, fallback);
+            Cur_Speed = (std::clamp)(requested, 0.0, (std::max)(0.0,(std::min)(gap,Max_Speed)));
+            break;
+        }
         case 'D':
             Cur_Speed = Speed_From_Standard_IDM(Veh_Loc, Veh_Spd, FrontVeh_Loc, FrontVeh_Spd, Max_Speed);
             break;
@@ -799,6 +807,7 @@ int CVeh::Get_Cur_Location(int Cur_Loc, double Cur_Spd, int FrontVeh_Loc, double
 	case 'F':
 		switch (Car_Following_Model_Type)
 		{
+		case 'X':
 		case 'G':
 			Cur_Location = Location_From_Gipps(Cur_Loc, Cur_Spd);
 			break;
@@ -1687,6 +1696,10 @@ bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool r
         const double result = Car_Following_Model_Type=='D'
             ? Speed_From_Standard_IDM(0,v,headway,lead_speed,limit)
             : Speed_From_Gipps(0,v,headway,lead_speed,limit);
+        if (Car_Following_Model_Type == 'X') {
+            const double gap = (std::max)(0.0, double(headway)-VEHICLE_LENGTH);
+            return (std::clamp)(custom_following({v,gap,lead_speed,limit}, result), 0.0, (std::min)(limit,gap))-v;
+        }
         return result-v;
     };
     auto* front=nearest(lane,1);
@@ -1694,7 +1707,7 @@ bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool r
     const double before=accel(this,front), oldBefore=accel(back,this), oldAfter=accel(back,front);
     const int goal=Get_Nearest_Dest_Lane_ID(lane);
     int chosen=-1, chosenCell=cell;
-    double best=mobil::threshold, chosenSpeed=0;
+    double best=0, chosenSpeed=0;
     for (int dest : {lane-1,lane+1}) {
         if (dest<0 || dest>=n) continue;
         if (required ? std::abs(goal-dest)>=std::abs(goal-lane) : !Dest_Lane_or_Not(dest,n)) continue;
@@ -1713,7 +1726,18 @@ bool CVeh::TryMobil(int link, int lane, int cell, int next, double speed, bool r
             continue;
         // A necessary turn adds urgency, never an exemption from gap or braking checks.
         const double urgency=required ? (remaining<100.0 ? 10.0 : 1.0) : 0.0;
-        const double score=mobil::incentive(before,after,oldBefore,oldAfter,accel(newBack,newFront),backAfter)+urgency;
+        const double backBefore=accel(newBack,newFront);
+        const double gain=after-before;
+        double score=mobil::incentive(before,after,oldBefore,oldAfter,backBefore,backAfter)+urgency-mobil::threshold;
+        if (Change_Lane_Model_Type == 'E') score=gain+urgency-mobil::threshold;
+        if (Change_Lane_Model_Type == 'H') {
+            // Require one second of clearance in both directions, then prefer a larger lead gap.
+            const double ownGap=front ? (front->Cell_Loc-next)*pitch-front->BodyLengthM() : 1e6;
+            if (gap < Cur_Spd*pitch || (newBack && rear < newBack->Cur_Spd*pitch)) continue;
+            score=required ? 1.0 : (std::min)(gap,250.0)-(std::min)(ownGap,250.0)-5.0;
+        }
+        if (Change_Lane_Model_Type == 'X')
+            score=custom_lane_change({gain,oldAfter-oldBefore,backAfter-backBefore,gap,rear,Cur_Spd*pitch,urgency},score);
         if (score>best) { chosen=dest; best=score; chosenSpeed=accepted; chosenCell=landing; }
     }
     if (chosen<0 || !Veh_Run_on_Link(link,lane,cell,link,chosen,chosenCell,chosenSpeed,1)) return false;
@@ -1833,7 +1857,7 @@ double CVeh::Change_Lane_Model(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Lo
 			Dest_Last_FrontVeh_Spd = 0;
 		}
 
-		Dest_Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type == 'D' ? Cur_Spd : int(Cur_Spd), Dest_Last_FrontVeh_Loc, Dest_Last_FrontVeh_Spd, this->Max_Speed);
+		Dest_Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type != 'G' ? Cur_Spd : int(Cur_Spd), Dest_Last_FrontVeh_Loc, Dest_Last_FrontVeh_Spd, this->Max_Speed);
 		Dest_Cur_Location = Get_Cur_Location(Cell_ID, Dest_Cur_Speed, Dest_Last_FrontVeh_Loc, this->Max_Speed);
 
 		if (Dest_Cur_Location >= Dest_Wait_Cell_ID)

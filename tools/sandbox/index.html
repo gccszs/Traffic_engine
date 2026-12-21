@@ -40,21 +40,30 @@
         <div class="event-head"><h2>仿真设置</h2><button id="setup-close" type="button">收起</button></div>
         <div class="setup-grid">
           <label>种子<input id="seed" type="number" inputmode="numeric" min="0" max="4294967295" placeholder="随机" aria-label="随机种子"></label>
-          <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option></select></label>
+          <label>信号策略<select id="policy"><option value="fixed">固定配时</option><option value="actuated">排队感应</option><option value="pressure">队列压力</option><option value="custom" disabled hidden>本地信号公式</option></select></label>
           <div class="model-picker">
-            <label>跟驰模型<select id="model" aria-describedby="model-help"><option value="G">Gipps</option><option value="D">IDM</option></select></label>
+            <label>跟驰模型<select id="model" aria-describedby="model-help"><option value="G">Gipps</option><option value="D">IDM</option><option value="X" disabled hidden>本地跟驰公式</option></select></label>
             <div role="tooltip" id="model-help"><strong>纵向速度如何变化</strong>
               <span data-code="G">Gipps · 根据前车速度、车距和制动能力限制下一步速度。</span>
               <span data-code="D">IDM · 按期望速度、跟车时距和接近速度连续调整加速度。</span></div>
           </div>
           <div class="model-picker">
-            <label>换道模型<select id="lane-model" aria-describedby="lane-model-help"><option value="A">原有换道</option><option value="M">MOBIL</option></select></label>
+            <label>换道模型<select id="lane-model" aria-describedby="lane-model-help"><option value="A">加速度自适应换道</option><option value="M">MOBIL</option><option value="E">自利型 MOBIL</option><option value="H">间隙接受</option><option value="X" disabled hidden>本地换道公式</option></select></label>
             <div role="tooltip" id="lane-model-help"><strong>何时改变车道</strong>
-              <span data-code="A">原有换道 · 按行驶路线寻找目标车道，有空位时按概率尝试。</span>
+              <span data-code="A">加速度自适应换道 · 按路线选择车道，有空位时按概率尝试。</span>
+              <span data-code="E">自利型 MOBIL · 只计本车收益，仍检查后车制动。</span>
+              <span data-code="H">间隙接受 · 要求前后有足够时间间隔，优先选择前方更空的车道。</span>
               <span data-code="M">MOBIL · 权衡本车和两条车道后车的加速度变化，净距不足或后车制动过重时放弃。</span></div>
           </div>
         </div>
+        <details id="formula-settings">
+          <summary>上传本地算法与参数 · .py</summary>
+          <p class="muted">暂停后上传，当前场景立即选用。仅支持数字参数与单条 return 表达式，每个文件最多 4 KB。选回内置模型即可停用。</p>
+          <div id="formula-files"></div>
+          <output id="formula-status" role="status"></output>
+        </details>
         <div class="setup-shortcuts">
+          <button id="flow-open" type="button">分时发车</button>
           <button id="scenario-preview-open" type="button" aria-controls="scenario-preview" aria-expanded="false">路网预览</button>
           <button id="coach-open" type="button" aria-controls="coach-config" aria-expanded="false">匝道车型对照</button>
           <a class="button-link" href="#experiment-panel">实验方案</a>
@@ -467,12 +476,17 @@
             </div>
             <p id="district-left-help" class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
-            <p id="district-legend" class="muted">蓝线为保留的道路中心线，橙点为连接节点。取消对照可查看仿真车道。</p>
+            <p id="district-legend" class="muted">蓝线为保留的道路中心线，绿点已设灯，橙点未设灯。点击节点配置红绿灯，取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>
             <div class="crop-key">
               <span id="district-completed" class="is-complete" hidden></span>
               <span id="district-truncated" class="is-cut" hidden></span>
             </div>
+            <details id="district-signals">
+              <summary id="district-signal-summary">路口红绿灯</summary>
+              <p class="muted">选择路口定位。标注来自原图，配时为仿真值。每个可通行入口轮流放行一次，组成一个周期。</p>
+              <div id="district-signal-list"></div>
+            </details>
             <section class="boundary-routes">
               <h3 id="district-boundary-title">出入口与流量</h3>
               <p id="district-route-help"></p>
@@ -480,7 +494,7 @@
               <output id="district-route-status" role="status"></output>
               <div class="district-tools district-route-actions">
                 <button id="district-start" class="primary" type="button">按当前配置试跑</button>
-                <button id="district-run" type="button">仅载入，暂不运行</button>
+                <button id="district-run" type="button">仅载入 · 可配置分时发车</button>
               </div>
             </section>
             <details id="district-image-review" hidden>
