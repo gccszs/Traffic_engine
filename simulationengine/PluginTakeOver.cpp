@@ -2,7 +2,7 @@
 
 #include "BLog.h"
 #include "Plugin.h"
-#include "Utils.h"
+#include "PluginApi.h"
 
 #include "Global.h"
 
@@ -11,6 +11,11 @@
 
 // 用于json相关
 #include <boost/json.hpp>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <sstream>
 
 extern std::mutex in_vehicle_number;
 
@@ -41,6 +46,15 @@ namespace SimPlugin
 			return false;
 		}
 
+		if (origin_link_id < 0 || origin_link_id >= G_Link_Number || origin_link_id >= MAX_LINK_NUMBER)
+			return false;
+		auto* link = Link_Array[origin_link_id];
+		if (!link || origin_id < 0 || origin_id >= link->Origin_Number || origin_id >= MAX_ORIGIN_NUMBER)
+			return false;
+		auto* origin = link->Origin_Array[origin_id];
+		if (!origin || origin->Located_Link_ID != origin_link_id || origin->Located_Cell_ID != origin_cell_id)
+			return false;
+
 		// 构造传递给脚本的参数(sim_arg)的json字符串
 		std::string sim_arg = boost::str( boost::format("{\"link_id\":%1%, \"origin_id\":%2%, \"cell_id\":%3% }")%origin_link_id %origin_id%origin_cell_id);
 
@@ -65,68 +79,77 @@ namespace SimPlugin
 		opts.allow_invalid_utf8 = false;	// 不允许UTF8之外的编码格式
 		opts.allow_trailing_commas = true;	// 允许多余的逗号
 
-		auto json_obj = boost::json::parse(result_, {}, opts);
-		if (json_obj.is_null())
-		{
-			LOG_DEBUG("[TakeOver] Parse Result Json Failed!");
-			return false;
-		}
+		boost::system::error_code error;
+		const auto reply = boost::json::parse(result_, error, {}, opts);
+		if (error || !reply.is_object()) return false;
+		const auto& fields = reply.as_object();
+		const auto* produce = fields.if_contains("produce");
+		if (!produce || !produce->is_bool()) return false;
+		if (!produce->as_bool()) return true;
 
-		if (json_obj.at("produce").as_bool())
-		{
-			int lane_id = json_obj.at("lane_id").as_int64(),
-				cell_id = json_obj.at("cell_id").as_int64();
+		const auto* lane = fields.if_contains("lane_id");
+		const auto* cell = fields.if_contains("cell_id");
+		const auto* route = fields.if_contains("route");
+		if (!lane || !lane->is_int64() || lane->as_int64() < 0 || lane->as_int64() >= MAX_LANE_NUMBER ||
+			!cell || !cell->is_int64() || cell->as_int64() < 0 || cell->as_int64() > (std::numeric_limits<int>::max)() ||
+			!route || !route->is_string()) return false;
+		const int lane_id = static_cast<int>(lane->as_int64());
+		const int cell_id = static_cast<int>(cell->as_int64());
 
-			std::string route_str = json_obj.at("route").as_string().c_str();
-			std::vector<std::string> route_path_str = SimUtils::SplitString(route_str, ' ');
-			if ((!route_path_str.empty()) && (route_path_str.size() <= 50)) // 原引擎逻辑Struct_Shortest_Path路由不能超过50个
-			{
-				// 插件返回的不一定是最短路径, 但引擎逻辑里初始化CVeh需要一个Struct_Shortest_Path结构体, 为了尽量不改原逻辑, 此处暂且先不改
-				
-				// 将string转为int
-				std::vector<int> route_path;
-				for (auto& r : route_path_str)
-				{
-					route_path.push_back(atoi(r.c_str()));
-				}
-
-				Struct_Shortest_Path s_path;
-				s_path.End_Link_ID = route_path.back();
-				s_path.Shortest_Path_Type = 0; //必须为0
-				int route_dist = 0; //路径经过的Cell数, 不包括起点和终点Link
-				for (size_t i = 0; i < route_path.size(); i++)
-				{
-					int route_link_id = route_path[i];
-					s_path.Shortest_Path[i] = route_link_id;
-					if ((i != 0) && (i != (route_path.size() - 1)))
-					{
-						int link_cell_num = Lane_Array[route_link_id][0]->Cell_Number;
-						route_dist += link_cell_num;
-					}
-				}
-				if (route_path.size() < MAX_ROUTE_LENGTH) s_path.Shortest_Path[route_path.size()] = -1; //最后一个为-1
-				s_path.Shortest_Path_Dist = route_dist;
-				
-				// 新建车辆并放入Cell中
-				CVeh* p = new CVeh(Total_Veh_Number, 0, cell_id, origin_link_id, s_path.End_Link_ID, &s_path);
-				p->Lane_Loc = lane_id;
-				Lane_Array[origin_link_id][lane_id]->Lane_Cell[cell_id]->PutVehInCell(p);
-				VEHINFO v_info;
-				v_info.is_in_network = true;
-				v_info.veh_id = p->Veh_ID;
-				v_info.p_veh = p;
-				g_all_vehs.push_back(v_info);//加入全局链表
-
-				// 更新下次生成时间
-				COrigin* origin = Link_Array[origin_link_id]->Origin_Array[origin_id];
-				if (origin->Gen_Interval) origin->Next_Vehicle_Epoch += (*(origin->Gen_Interval))();
-
-				std::unique_lock<std::mutex> lck(in_vehicle_number);
-				Total_Veh_Number++;
-				lck.release()->unlock();
+		// A plugin may choose a non-shortest route, but each turn needs an actual connector.
+		auto connected = [](int from, int to) {
+			const auto* node = Link_Array[from]->End_Object;
+			if (!node || node != Link_Array[to]->Start_Object || node->Object_Type != 'C') return false;
+			const int cross = node->Object_ID;
+			if (cross < 0 || cross >= G_Cross_Number || cross >= MAX_CROSS_NUMBER || !Cross_Array[cross])
+				return false;
+			for (int i = 0; i < Cross_Array[cross]->Cross_Lane_Number && i < MAX_CROSS_LANE_NUMBER; ++i) {
+				const auto* turn = Cross_Lane_Array[cross][i];
+				if (turn && turn->Start_Link_ID == from && turn->End_Link_ID == to) return true;
 			}
-		}
+			return false;
+		};
 
+		Struct_Shortest_Path path{};
+		for (int& id : path.Shortest_Path) id = -1;
+		const auto& text = route->as_string();
+		std::istringstream input(std::string(text.data(), text.size()));
+		int count = 0;
+		for (std::string token; input >> token; ) {
+			if (count >= MAX_ROUTE_LENGTH - 1) return false; // reserve the -1 sentinel
+			int id;
+			const auto end = token.data() + token.size();
+			const auto parsed = std::from_chars(token.data(), end, id);
+			if (parsed.ec != std::errc{} || parsed.ptr != end || id < 0 || id >= G_Link_Number ||
+				id >= MAX_LINK_NUMBER || !Link_Array[id] || !Lane_Array[id][0]) return false;
+			if (count == 0 ? id != origin_link_id : !connected(path.Shortest_Path[count - 1], id))
+				return false;
+			path.Shortest_Path[count++] = id;
+		}
+		if (!count) return false;
+		path.End_Link_ID = path.Shortest_Path[count - 1];
+		if (!Link_Array[path.End_Link_ID]->Dest) return false;
+		for (int i = 1; i < count - 1; ++i)
+			path.Shortest_Path_Dist += Lane_Array[path.Shortest_Path[i]][0]->Cell_Number;
+
+		// Check the live cell and both gaps with the same rules as built-in departures.
+		std::lock_guard<std::mutex> lock(in_vehicle_number);
+		if (!spHaveSpaceInTargetLane(origin_link_id, lane_id, cell_id)) return false;
+		if (link->Explicit_Approach && count > 1 &&
+			!Allows_Explicit_Turn(origin_link_id, lane_id, path.Shortest_Path[1])) return false;
+
+		// Prepare all allocations before publishing the cell, vehicle record, epoch and ID.
+		auto vehicle = std::make_unique<CVeh>(Total_Veh_Number, 0, cell_id, origin_link_id, path.End_Link_ID, &path);
+		vehicle->Lane_Loc = lane_id;
+		std::list<VEHINFO> pending;
+		pending.push_back({vehicle->Veh_ID, true, vehicle.get()});
+		double next_epoch = origin->Next_Vehicle_Epoch;
+		if (origin->Gen_Interval) next_epoch += (*origin->Gen_Interval)();
+
+		Lane_Array[origin_link_id][lane_id]->Lane_Cell[cell_id]->PutVehInCell(vehicle.release());
+		g_all_vehs.splice(g_all_vehs.end(), pending);
+		origin->Next_Vehicle_Epoch = next_epoch;
+		++Total_Veh_Number;
 		return true;
 	}
 
@@ -164,18 +187,30 @@ namespace SimPlugin
 		opts.allow_invalid_utf8 = false;	// 不允许UTF8之外的编码格式
 		opts.allow_trailing_commas = true;	// 允许多余的逗号
 
-		auto json_obj = boost::json::parse(result_, {}, opts);
-		if (json_obj.is_null())
-		{
-			LOG_DEBUG("[TakeOver] Parse Result Json Failed!");
+		boost::system::error_code error;
+		const auto reply = boost::json::parse(result_, error, {}, opts);
+		if (error || !reply.is_object()) {
+			LOG_DEBUG("[TakeOver] CarFollowing: expected a JSON object, using built-in model");
 			return false;
 		}
 
-		int ret_new_cell_id = json_obj.at("new_cell_id").as_int64();
-		double ret_new_speed = json_obj.at("new_speed").as_double();
-		new_cell_id = ret_new_cell_id;
-		new_speed = ret_new_speed;
+		const auto& fields = reply.as_object();
+		const auto* cell = fields.if_contains("new_cell_id");
+		const auto* speed = fields.if_contains("new_speed");
+		if (!cell || !cell->is_int64() || cell->as_int64() < 0 ||
+			cell->as_int64() > (std::numeric_limits<int>::max)() || !speed || !speed->is_number()) {
+			LOG_DEBUG("[TakeOver] CarFollowing: invalid position or speed field, using built-in model");
+			return false;
+		}
 
+		// Only publish a complete pair. The caller also checks the live leader and speed limit.
+		const double value = speed->to_number<double>(error);
+		if (error || !std::isfinite(value)) {
+			LOG_DEBUG("[TakeOver] CarFollowing: invalid numeric speed, using built-in model");
+			return false;
+		}
+		new_cell_id = static_cast<int>(cell->as_int64());
+		new_speed = value;
 		return true;
 	}
 

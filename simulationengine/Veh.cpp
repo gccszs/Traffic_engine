@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "Veh.h"
+#include <algorithm>
+#include <limits>
+#include <memory>
 #include "CoachTrial.h"
 #include "Mobil.h"
 #include "Cell.h"
@@ -7,6 +10,7 @@
 #include "Global.h"
 #include "Setting.h"
 #include <math.h>
+#include <cmath>
 #include "CarFollowingModels.h"
 #include "RestrictedFormula.h"
 #include "EngineOut.h"
@@ -14,6 +18,7 @@
 // 插件相关
 #include "Plugin.h"
 #include "PluginTakeOver.h"
+#include "BLog.h"
 
 
 CVeh::CVeh(int Veh_ID, int Veh_Type, int Start_Cell_ID, int Start_Link_ID, int End_Link_ID, Struct_Shortest_Path* Shortest_Route_Path)
@@ -329,7 +334,8 @@ void CVeh::Set_On_Link_Max_Speed(int Link_ID)
 
 void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 {
-	if (Link_ID < 0 || Link_ID >= MAX_LINK_NUMBER)
+	if (Link_ID < 0 || Link_ID >= G_Link_Number || Link_ID >= MAX_LINK_NUMBER || !Link_Array[Link_ID] ||
+        Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 1)
 	{
 		printf("Error---CVeh::Veh_On_Link()");
 		return;
@@ -337,15 +343,13 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 
     // A later lane in the traversal may encounter a car that already moved.
     if (last_lane_change == simu_time) return;
-	bool Flag = Dest_Lane_or_Not(Lane_ID, Link_Array[Link_ID]->Lane_Number);
 
 	//2021.12 动态路径规划
 	const int reverse = Link_Array[Link_ID]->Next_UTurn_Link;
-	if (Dynamic_Route_Flag == 1 && !(reverse >= 0 && Current_Link_Index + 1 < MAX_ROUTE_LENGTH &&
-		Current_Route_Array[Current_Link_Index + 1] == reverse))
+	if (Dynamic_Route_Flag == 1 && !(reverse >= 0 && Current_Route_Array[Current_Link_Index + 1] == reverse))
 		Dynamic_Route(Link_ID, Lane_ID, Cell_ID);
 	
-	if (Flag) {
+	if (Dest_Lane_or_Not(Lane_ID, Link_Array[Link_ID]->Lane_Number)) {
 #ifdef OLDOUT
 		printf("car %d on the dest lane\n", this->Veh_ID);
 #endif // OLDOUT		
@@ -370,6 +374,31 @@ bool CVeh::Dest_Lane_or_Not(int Lane_ID, int Lane_Number)
 	}
 	return On_Dest_Lane;
 }
+
+static bool TryPluginFollowing(int cell, double speed, int lastFrontCell, double lastFrontSpeed,
+    double speedLimit, int frontCell, int& nextCell, double& nextSpeed)
+{
+    if (!SimPlugin::GetPluginTakeOverState() || !SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarFollowing))
+        return false;
+
+    int candidateCell = cell;
+    double candidateSpeed = 0.0;
+    if (!SimPlugin::TakeOverCarFollowing(cell, speed, lastFrontCell, lastFrontSpeed, speedLimit,
+        candidateCell, candidateSpeed))
+        return false;
+
+    // A legal step may reach a junction or exit, but cannot cross the current leader or stop line.
+    if (candidateSpeed < 0 || candidateSpeed > speedLimit || candidateCell < cell ||
+        candidateCell >= frontCell || candidateCell - cell > speedLimit) {
+        LOG_DEBUG("[TakeOver] CarFollowing: unsafe speed or position, using built-in model");
+        return false;
+    }
+
+    nextCell = candidateCell;
+    nextSpeed = candidateSpeed;
+    return true;
+}
+
 void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 {
 	double Big_Number = 2000000.0;
@@ -432,12 +461,8 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 		}
 	}
 
-	if ((SimPlugin::GetPluginTakeOverState()) && (SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarFollowing)))
-	{
-		SimPlugin::TakeOverCarFollowing(Cell_ID, this->Cur_Spd, Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed, 
-			Cur_Location, Cur_Speed);
-	}
-	else
+	if (!TryPluginFollowing(Cell_ID, Cur_Spd, Last_FrontVeh_Loc, Last_FrontVeh_Spd,
+		Max_Speed, Cur_FrontVeh_Loc, Cur_Location, Cur_Speed))
 	{
 		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type != 'G' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
 		if (coach_trial.enabled && Veh_Type == 3)
@@ -558,12 +583,8 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	}
 
 
-	if ((SimPlugin::GetPluginTakeOverState()) && (SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kCarFollowing)))
-	{
-		SimPlugin::TakeOverCarFollowing(Cell_ID, this->Cur_Spd, Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed,
-			Cur_Location, Cur_Speed);
-	}
-	else
+	if (!TryPluginFollowing(Cell_ID, Cur_Spd, Last_FrontVeh_Loc, Last_FrontVeh_Spd,
+		Max_Speed, Cur_FrontVeh_Loc, Cur_Location, Cur_Speed))
 	{
 		Cur_Speed = Get_Cur_Speed(Cell_ID, Car_Following_Model_Type != 'G' ? Cur_Spd : int(Cur_Spd), Last_FrontVeh_Loc, Last_FrontVeh_Spd, this->Max_Speed);
 		if (coach_trial.enabled && Veh_Type == 3)
@@ -597,150 +618,71 @@ void CVeh::Drive_not_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 
 //动态路径规划
 //add 2022 
-void CVeh::Dynamic_Route(int Link_ID, int Lane_ID, int Cell_ID) {
-	if (Link_Array[Link_ID]->End_Object->Object_Type != 'C')return;
-	if (Cell_ID >= max(Lane_Array[Link_ID][Lane_ID]->Cell_Number - 1 - (RE_ROUTE_LOCATION / Meter_Per_Cell), Lane_Array[Link_ID][Lane_ID]->Cell_Number / 2) && !Re_Route_Flag)
-	{
-		Re_Route_Flag = true;
-		//std::cout << "Veh_ID:" << Veh_ID << "ReRoute in link" << Link_ID << std::endl;		
-		double Left_Travel_Time = 0;
-		double Straight_Travel_Time = 0;
-		double Right_Travel_Time = 0;
-		int Next_Cross_Id = -1;
-		Struct_Shortest_Path* spi = nullptr;
-		for (int i = 0; i < MAX_CROSS_NUMBER; i++) {
-			if (Link_Array[Link_ID]->End_Object->Object_ID == Cross_Array[i]->Object_ID) {
-				Next_Cross_Id = i;
-				break;
-			}
-		}
-		if (Next_Cross_Id == -1) printf("class veh dynamic route:can not find next cross");
-		int temp_L = 0, temp_S = 0, temp_R = 0;
-		// 十字路口
-		if (0 == Cross_Array[Next_Cross_Id]->Cross_type) {
-			Left_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Left_Link);
-			Straight_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Straight_Link);
-			Right_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Right_Link);
-			if (Left_Travel_Time != 0) {
-				temp_L = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link];
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = Left_Travel_Time;
-			}
-			if (Straight_Travel_Time != 0) {
-				temp_S = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link];
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = Straight_Travel_Time;
-			}
-			if (Right_Travel_Time != 0) {
-				temp_R = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link];
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = Right_Travel_Time;
-			}
-			//最短路径算法
-			spi = Shortest_Path('R', Link_ID, End_Link_ID, Link_Travel_Time_Array);
+// Dynamic routes include the current road. Forced turns start just after it.
+// Validate the entire proposal before replacing any of the existing route.
+static bool InstallRouteSuffix(CVeh& car, int offset, int first, const Struct_Shortest_Path& path)
+{
+    if (offset < 0 || offset >= MAX_ROUTE_LENGTH - 1 || path.Shortest_Path[0] != first ||
+        path.End_Link_ID != car.End_Link_ID || path.Shortest_Path_Dist < 0) return false;
 
-			if (Left_Travel_Time != 0) {
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = temp_L;
-			}
-			if (Straight_Travel_Time != 0) {
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = temp_S;
-			}
-			if (Right_Travel_Time != 0) {
-				Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = temp_R;
-			}
-		}
-		else if (1 == Cross_Array[Next_Cross_Id]->Cross_type) { //T字路口
+    const int* links = path.Shortest_Path;
+    const int capacity = MAX_ROUTE_LENGTH - offset;
+    for (int i = 0; i < capacity - 1; ++i) { // leave one slot for -1
+        const int id = links[i];
+        if (id < 0 || id >= G_Link_Number || id >= MAX_LINK_NUMBER ||
+            !Link_Array[id] || !Link_Array[id]->End_Object) return false;
+        if (i && Link_Array[links[i - 1]]->End_Object != Link_Array[id]->Start_Object)
+            return false;
+        if (id == car.End_Link_ID) {
+            if (links[i + 1] != -1) return false;
+            auto* tail = std::copy_n(links, i + 1, car.Current_Route_Array + offset);
+            std::fill(tail, car.Current_Route_Array + MAX_ROUTE_LENGTH, -1);
+            return true;
+        }
+        if (Link_Array[id]->End_Object->Object_Type == 'M') return false;
+    }
+    return false;
+}
 
-			if (Link_Array[Link_ID]->Next_Left_Link == -1) {
-				Straight_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Straight_Link);
-				Right_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Right_Link);
-				if (Straight_Travel_Time != 0) {
-					temp_S = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = Straight_Travel_Time;
-				}
-				if (Right_Travel_Time != 0) {
-					temp_R = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = Right_Travel_Time;
-				}
-				//最短路径算法
-				spi = Shortest_Path('R', Link_ID, End_Link_ID, Link_Travel_Time_Array);
+void CVeh::Dynamic_Route(int Link_ID, int Lane_ID, int Cell_ID)
+{
+    if (Re_Route_Flag || Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2 ||
+        Current_Route_Array[Current_Link_Index] != Link_ID || Link_ID < 0 || Link_ID >= G_Link_Number ||
+        Link_ID >= MAX_LINK_NUMBER || !Link_Array[Link_ID] || Meter_Per_Cell <= 0 ||
+        Lane_ID < 0 || Lane_ID >= MAX_LANE_NUMBER || Lane_ID >= Link_Array[Link_ID]->Lane_Number ||
+        !Lane_Array[Link_ID][Lane_ID]) return;
+    const int cells = Lane_Array[Link_ID][Lane_ID]->Cell_Number;
+    if (Cell_ID < 0 || Cell_ID >= cells ||
+        Cell_ID < (std::max)(cells - 1 - RE_ROUTE_LOCATION / Meter_Per_Cell, cells / 2)) return;
 
-				if (Straight_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = temp_S;
-				}
-				if (Right_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = temp_R;
-				}
-			}
-			else if (Link_Array[Link_ID]->Next_Straight_Link == -1) {
-				Left_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Left_Link);
-				Right_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Right_Link);
-				if (Left_Travel_Time != 0) {
-					temp_L = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = Left_Travel_Time;
-				}
-				if (Right_Travel_Time != 0) {
-					temp_R = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = Right_Travel_Time;
-				}
-				//最短路径算法
-				spi = Shortest_Path('R', Link_ID, End_Link_ID, Link_Travel_Time_Array);
+    const auto* link = Link_Array[Link_ID];
+    const auto* node = link->End_Object;
+    if (!node || node->Object_Type != 'C' || node->Object_ID < 0 || node->Object_ID >= MAX_CROSS_NUMBER)
+        return;
+    const auto* cross = Cross_Array[node->Object_ID];
+    if (!cross || (cross->Cross_type != 0 && cross->Cross_type != 1)) return;
+    Re_Route_Flag = true; // at most one attempt per approach
 
-				if (Left_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = temp_L;
-				}
-				if (Right_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Right_Link] = temp_R;
-				}
-			}
-			else if (Link_Array[Link_ID]->Next_Right_Link == -1) {
-				Left_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Left_Link);
-				Straight_Travel_Time = Get_Link_Travel_Time(Link_Array[Link_ID]->Next_Straight_Link);
-				if (Left_Travel_Time != 0) {
-					temp_L = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = Left_Travel_Time;
-				}
-				if (Straight_Travel_Time != 0) {
-					temp_S = Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link];
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = Straight_Travel_Time;
-				}
-				//最短路径算法
-				spi = Shortest_Path('R', Link_ID, End_Link_ID, Link_Travel_Time_Array);
+    // Apply live turn times to a temporary copy, skipping absent turns on T junctions.
+    int times[MAX_LINK_NUMBER];
+    std::copy_n(Link_Travel_Time_Array, MAX_LINK_NUMBER, times);
+    for (int next : {link->Next_Left_Link, link->Next_Straight_Link, link->Next_Right_Link}) {
+        if (next < 0 || next >= G_Link_Number || next >= MAX_LINK_NUMBER || !Link_Array[next]) continue;
+        const double time = Get_Link_Travel_Time(next);
+        if (time > 0 && time <= (std::numeric_limits<int>::max)()) times[next] = static_cast<int>(time);
+    }
+    std::unique_ptr<Struct_Shortest_Path> path(Shortest_Path('R', Link_ID, End_Link_ID, times));
+    if (!path || Current_Route_Dist <= 0 || path->Shortest_Path_Dist <= 0 ||
+        (Cur_Spd > 0 && Current_Route_Dist / Cur_Spd <= path->Shortest_Path_Dist)) return;
+    const int expected_speed = (std::max)(1, Max_Speed / 2);
+    const int expected_time = Current_Route_Dist / expected_speed;
+    if (expected_time <= 0 || Rely_param <= double(path->Shortest_Path_Dist) / expected_time) return;
+    if (!InstallRouteSuffix(*this, Current_Link_Index, Link_ID, *path)) return;
 
-				if (Left_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Left_Link] = temp_L;
-				}
-				if (Straight_Travel_Time != 0) {
-					Link_Travel_Time_Array[Link_Array[Link_ID]->Next_Straight_Link] = temp_S;
-				}
-			}
-			else {
-				printf("dynamic route:T路口error");
-			}
-		}
-		else {//环形路口适配待补充
-			printf("dynamic route:环形路口适配待补充");
-		}
-
-
-		//依据原路径和新路径的差值比随机决定是否切换新路径
-		if (nullptr == spi) { printf("dynamic route: spi = null"); return; }
-		//std::cout << Veh_ID << " in " << Link_ID << "atpoint!" << std::endl;
-		if (Current_Route_Dist == 0|| spi->Shortest_Path_Dist==0||Current_Route_Dist / Cur_Spd <= spi->Shortest_Path_Dist) {
-			return;
-		}
-		int Expect_Spd = Max_Speed / 2;
-		double Re_Route_percent = spi->Shortest_Path_Dist / ceil(Current_Route_Dist / Expect_Spd);
-		if (Rely_param > Re_Route_percent) {
-			//std::cout <<Veh_ID<<" in "<<Link_ID << "reroute!" << std::endl;	
-			Re_Route_Number++;
-			if (Last_Route_Link(spi))
-			{	
-				for (int i = 0; i < MAX_ROUTE_LENGTH - i - 1; i++)
-					Current_Route_Array[Current_Link_Index + i] = spi->Shortest_Path[i];
-				Current_Route_Dist = spi->Shortest_Path_Type == 0 ? spi->Shortest_Path_Dist : spi->Shortest_Path_Dist / Expect_Spd;
-			}
-			Clear_Dest_Lane_Array();
-			Set_Dest_Lane(Link_ID);
-		}
-	}
+    Current_Route_Dist = path->Shortest_Path_Dist / expected_speed;
+    ++Re_Route_Number;
+    Clear_Dest_Lane_Array();
+    Set_Dest_Lane(Link_ID);
 }
 
 void CVeh::Set_Time_Array(int* Time_Array)
@@ -938,7 +880,7 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	int Cross_Lane_ID = -1;
 	int Next_Link_ID = -1;
 
-	if (Current_Link_Index + 1 >= MAX_ROUTE_LENGTH) return -1;
+	if (Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2) return -1;
 	Next_Link_ID = Current_Route_Array[Current_Link_Index + 1];
 	if (Next_Link_ID < 0 || Next_Link_ID >= G_Link_Number || !Link_Array[Next_Link_ID]) return -1;
 	if (Link_Array[Current_Link_ID]->Explicit_Approach)
@@ -1256,20 +1198,20 @@ void CVeh::Clear_Dest_Lane_Array()
 
 bool CVeh::Change_Route(int Current_Link_ID, int Next_Link)
 {
-	int i;
-	bool flag = false;
-	Struct_Shortest_Path* Shortest_Route_Path;
-	Shortest_Route_Path = ShortestPath_with_Guidance(Next_Link);
-	flag = Last_Route_Link(Shortest_Route_Path);
-
-	if (flag)
-	{
-		for (i = 0; i < MAX_ROUTE_LENGTH - i - 1; i++)
-			Current_Route_Array[Current_Link_Index + i + 1] = Shortest_Route_Path->Shortest_Path[i];
-		Current_Route_Dist = Shortest_Route_Path->Shortest_Path_Type == 0 ? Shortest_Route_Path->Shortest_Path_Dist: Shortest_Route_Path->Shortest_Path_Dist/Cur_Spd;
-		return true;
-	}
-	return false;
+    if (Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2 ||
+        Current_Route_Array[Current_Link_Index] != Current_Link_ID || Current_Link_ID < 0 ||
+        Current_Link_ID >= G_Link_Number || Current_Link_ID >= MAX_LINK_NUMBER || !Link_Array[Current_Link_ID])
+        return false;
+    auto* path = Get_Shortest_Path(Next_Link, End_Link_ID);
+    if (!path) return false;
+    // Get_Shortest_Path borrows the static cache or returns a fresh timed route.
+    std::unique_ptr<Struct_Shortest_Path> owned(
+        path == Shortest_Path_Array[Next_Link][End_Link_ID] ? nullptr : path);
+    if (!Link_Array[Current_Link_ID]->End_Object ||
+        Link_Array[Current_Link_ID]->End_Object != Link_Array[Next_Link]->Start_Object ||
+        !InstallRouteSuffix(*this, Current_Link_Index + 1, Next_Link, *path)) return false;
+    Current_Route_Dist = path->Shortest_Path_Dist;
+    return true;
 }
 
 //delete the vehicle in current cell, return this vehicle's pointer
@@ -1509,34 +1451,6 @@ void CVeh::Update_Loc_And_Spd(CVeh* p, double New_Speed)
 
 }
 
-Struct_Shortest_Path* CVeh::ShortestPath_with_Guidance(int Next_Link)
-{
-	//choose a new shortest path
-	Struct_Shortest_Path* spi = Get_Shortest_Path(Next_Link, End_Link_ID);
-
-	int Link_ID = -1;
-	int End_Of_Route = 100000000;
-	bool flag = false;    //the existence of flag is to avoid: in Shortest_Pant[], 115,-1,-1,-1,-1,-1,109
-	if (NULL != spi) {
-		for (int i = 0; i < MAX_ROUTE_LENGTH;i++)
-		{
-			Link_ID = spi->Shortest_Path[i];
-			if (Link_ID != -1)
-				if (flag == false && Link_Array[Link_ID]->End_Object->Object_Type == 'M')    //only when Object_Type=='M', the destination will be changed.
-				{
-					End_Of_Route = i;
-					this->End_Link_ID = Link_ID;        //Change the destination of this veh
-					printf("change End_Link_ID\n");
-					flag = true;
-				}
-
-			if (i > End_Of_Route)
-				spi->Shortest_Path[i] = -1;
-		}
-	}
-	return spi;
-}
-
 CVeh* CVeh::Delete_Current_Cross_Cell_Veh(int Cross_id, int Cross_Lane_ID, int Cell_ID)
 {
 	CVeh* p = NULL;
@@ -1564,20 +1478,6 @@ int CVeh::Get_Nearest_Dest_Lane_ID(int Current_Lane_ID)
 	if (Nearest_Dest_Lane_ID < 0) // added by wayne
 		Nearest_Dest_Lane_ID = Current_Lane_ID;
 	return Nearest_Dest_Lane_ID;
-}
-
-bool CVeh::Last_Route_Link(Struct_Shortest_Path* spi)
-{
-	int Link_ID;
-	if (NULL != spi) {    
-		for (int i = 0; i < MAX_ROUTE_LENGTH; i++)
-		{
-			Link_ID = spi->Shortest_Path[i];
-			if (this->End_Link_ID == Link_ID)
-				return true;
-		}
-	}
-	return false;
 }
 
 //apply Clear_Dest_Lane_Array() before using this

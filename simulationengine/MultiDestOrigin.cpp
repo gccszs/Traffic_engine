@@ -67,7 +67,7 @@ int CMultiDestOrigin::Get_End_Link()
 int* CMultiDestOrigin::Get_Veh_Link_Time()
 {
 	int* Time_Array;
-	Time_Array = new int[G_Link_Number];
+	Time_Array = new int[G_Link_Number]{};
 	for (int i = 0; i < G_Link_Number; i++){
 		if (Link_Array[i]->Time_Distribution_Type == 1) {
 			double average_interval = Link_Array[i]->Time_Distribution_P1;
