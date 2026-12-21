@@ -128,9 +128,21 @@ class EngineClient:
             self._wait(lambda x:x.get('pos')=='sim_one_step' and x.get('next_step')==target,deadline)
             return self.get_state()
 
+    def _apply_at_boundary(self, operation, step, **fields):
+        with self.lock:
+            self._send(operation, dict(ExpectedStep=step, **fields))
+            return self._wait(lambda x: x.get('result') == 'command_applied' and x.get('effective_step') == step,
+                              time.monotonic() + self.timeout)
+
+    def set_formula(self, kind, expression, step):
+        return self._apply_at_boundary('setformula', step, Kind=kind, Expression=expression)
+
+    def set_cycle(self, cross, green, step):
+        return self._apply_at_boundary('setcycle', step, Cross=cross, Green=green)
+
     def set_lane_change(self, model, expected_step):
-        if model not in ('A','M') or type(expected_step) is not int or expected_step < 0:
-            raise ValueError('请选择原有换道或 MOBIL，并提供有效仿真步。')
+        if model not in ('A','M','E','H') or type(expected_step) is not int or expected_step < 0:
+            raise ValueError('请选择有效换道模型并提供当前仿真步。')
         with self.lock:
             self._send('setlanechange', {'Model':model, 'ExpectedStep':expected_step})
             return self._wait(lambda x:x.get('result')=='command_applied' and x.get('lane_change_model')==model,

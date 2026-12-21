@@ -95,3 +95,41 @@ This discrete adaptation uses one-second updates, a 2 m clearance, a 4 m/s² bra
 politeness 0.3 and an incentive threshold of 0.2 m/s². Route-required changes add urgency
 but retain gap and braking checks. Voluntary changes require a route-compatible adjacent
 lane and a four-step cooldown. These parameters are simulation defaults without field calibration.
+
+The selector names A **加速度自适应换道**. E uses the MOBIL safety checks with zero politeness.
+H requires at least one second of front and rear clearance. For voluntary changes H also
+requires over 5 m more space ahead, with the comparison capped at 250 m.
+
+## Local formulas in the sandbox
+
+Pause the run and open **设置 → 上传本地算法与参数**. Each row offers a UTF-8 Python
+example. The local HTTP endpoint `POST /api/command` accepts `action="formula"`,
+`kind`, `source`, `run_id` and `expected_step`. Selecting a built-in restores it.
+Loading another scenario resets all three selections.
+
+The source limit is 4096 bytes. Define up to 16 numeric constants, then a function
+with exactly one return expression. Allowed expressions include arithmetic with
+`+ - * /`, single comparisons, conditional expressions, binary `min` and `max`,
+and unary `abs`. The parser limits depth to 12 and expression nodes to 64.
+Imports, loops, attribute access, indexing and other calls are rejected. The
+source is never executed as a Python script. Invalid arithmetic falls back to
+the default green time, Gipps speed or MOBIL score for that decision.
+
+| Function signature | Result |
+| --- | --- |
+| `signal(phase, green, approaches, cross_id, step, queue)` | Green time in seconds, rounded and clamped to 5–300. Imported signals sample queues once per cycle. Other controllable signals check the active phase at eligible steps. |
+| `following(speed, gap, leader_speed, limit)` | Speed in engine cells per step, bounded by zero, the speed limit and free space in cells. |
+| `lane_change(gain, old_gain, rear_gain, gap, rear_gap, speed, urgency)` | Positive scores allow a change among safe candidates. Gains are acceleration differences in m/s² for the driver and the two followers. Gaps use metres and speed uses m/s. |
+
+## Imported junctions
+
+The neighborhood compile request accepts a `signals` array of overrides, for example
+`[{"id":"123","enabled":true,"green":12,"yellow":2,"all_red":2}]`. Use the
+preview's junction ID. The compiled manifest retains the original OSM tag status.
+Each enabled inbound approach gets one slot. Green defaults to 8 seconds, yellow
+and all-red to 2 seconds each. Yellow and all-red must each be 1–30 seconds.
+The total is the sum of all green and clearance intervals. A custom signal formula
+can change green durations only at a new cycle on these imported junctions.
+
+The live display uses the bounding-box centre of the full road surface as its
+local origin. Native coordinates used by `move_vehicle` and stored snapshots are unchanged.

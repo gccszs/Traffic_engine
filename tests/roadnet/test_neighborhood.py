@@ -145,6 +145,21 @@ class NeighborhoodTests(unittest.TestCase):
     def preview(self, **kwargs):
         return prepare_gates(neighborhood(self.elements, BOUNDS, **kwargs))
 
+    def test_incoming_signal_requires_connected_approach_and_matching_direction(self):
+        coords = [(-.001,0),(-.0001,0),(0,0),(.001,0),(0,-.001),(0,.001)]
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i,(x,y) in enumerate(coords,1)]
+        ways = [dict(type='way',id=i,nodes=path,tags={'highway':'residential'})
+                for i,path in enumerate([[1,2,3,4],[5,3,6]],10)]
+        def signal(**tags):
+            nodes[1]['tags'] = dict(highway='traffic_signals', **tags)
+            data = neighborhood(nodes + ways, (-.002,-.002,.002,.002))
+            return next(j['signal'] for j in data['junctions'] if j['id']=='3')
+        self.assertEqual(signal()['tagged_nodes'], ['2'])
+        self.assertFalse(signal(**{'traffic_signals:direction':'backward'})['tagged'])
+        self.assertFalse(signal(crossing='traffic_signals')['tagged'])
+        nodes[1]['lon'] = -.0004
+        self.assertFalse(signal()['tagged'])
+
     def test_duboce_crossings_and_restrictions(self):
         preview = self.preview()
         named = set()

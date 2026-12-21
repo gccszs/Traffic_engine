@@ -12,6 +12,8 @@
   const box = $('box');
   let center, bounds, zoom = 16, drag, needsFit = false;
   let upload, screenshot, crop, preview, selected, presetOverview, preset, busy = false, previewHitPaths = [];
+  let junctionHits = [];
+  const signalChanges = new Map();
   const worldSize = () => 256 * 2 ** zoom;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -484,7 +486,7 @@
     drag = undefined;
     const controls = ['quick', 'bounds', 'plus', 'minus', 'file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear', 'auto-connect', 'border', 'start'];
     controls.forEach(id => { $(id).disabled = true; });
-    $('routes').inert = true;
+    $('signals').inert = $('routes').inert = true;
     try {
       if (frame && frame.map_api_version !== 2) {
         throw new Error('地图界面与服务版本不匹配。请使用新版沙盘地址，或保存当前录制后重启沙盘服务并刷新页面。');
@@ -496,7 +498,7 @@
       busy = false;
       $('search').inert = $('home').disabled = false;
       controls.forEach(id => { $(id).disabled = false; });
-      $('routes').inert = false;
+      $('signals').inert = $('routes').inert = false;
       if (preview) checkRoutes(); else $('run').disabled = $('start').disabled = true;
       $('quick').textContent = preview ? '按当前配置试跑' : '框选并试跑';
       $('preview').textContent = preview ? '重新预览' : '先预览与审核';
@@ -695,7 +697,7 @@
       throw new Error('请先暂停当前仿真，再试跑新选区。');
     }
     const seed = document.getElementById('seed');
-    if (quick && !seed.checkValidity()) throw new Error('请检查顶部随机种子。');
+    if (!seed.checkValidity()) throw new Error('请检查顶部随机种子。');
     const guard = {session_id:frame.session_id, expected_revision:frame.revision,
       seed:seed.value === '' ? 723 : seed.valueAsNumber};
     if (!preview && quick) await previewSelection();
@@ -703,6 +705,13 @@
       throw new Error('没有有效的入口流量。请扩大选区、检查转向或调整下方出入口。');
     }
     const routes = assignments();
+    for (const field of $('signal-list').querySelectorAll('input:enabled')) {
+      if (!field.checkValidity()) {
+        $('signals').open = true;
+        field.reportValidity();
+        throw new Error('请检查信号配时，绿灯为 5–300 秒，黄灯和全红为 1–30 秒。');
+      }
+    }
     const active = routes.filter(r => r.rate > 0).length;
     const total = preview.boundaries.entries.length;
     const originLabel = preview.boundaries.internal ? '内部起终点（试跑推断）' : '启用 ' + active + '/' + total + ' 个入口';
@@ -710,11 +719,11 @@
       routes.reduce((sum, r) => sum + r.rate, 0) + ' 辆/分';
     $('feedback').textContent = summary + '。正在编译并由独立引擎检查 60 步…';
     const job = await apiPost('/api/roadnet/neighborhood/compile',
-      {preview_id:preview.preview_id, assignments:routes, seed:quick ? guard.seed : 723}, 65000);
+      {preview_id:preview.preview_id, assignments:routes, signals:[...signalChanges.values()], seed:guard.seed}, 65000);
     if (pending) throw new Error('沙盘有其他操作，请稍后重试。');
     const ok = quick
       ? await command('run_neighborhood', {job_id:job.job_id, ...guard})
-      : await command('load_job', {job_id:job.job_id});
+      : await command('load_job', {job_id:job.job_id, seed:guard.seed});
     if (!ok) throw new Error(document.getElementById('feedback').textContent || '载入失败，请重试。');
     $('feedback').textContent = quick ? summary + ' · 已开始试跑。' : '街区已载入，点击运行观察车辆。';
     leaveStudio();
@@ -782,8 +791,8 @@
     }));
     if ($('category').value === 'signals') return junctions.map(junction => ({
       label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
-      detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') + junction.signal.policy + '（试跑默认值）。' +
-        (junction.signal.reason ?? '')
+      detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') +
+        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，单车依次通过。')
     }));
     return [
       ...issues.map(issue => ({label: issue.id, detail: issue.reason, point: issue.point})),
@@ -817,8 +826,81 @@
     paintResult();
   }
 
+  function signalEnabled(junction) {
+    return signalChanges.get(junction.id)?.enabled ?? junction.signal.tagged;
+  }
+
+  function renderSignalEditor(data) {
+    signalChanges.clear();
+    const list = $('signal-list');
+    list.replaceChildren();
+    $('signals').hidden = !data.junctions.length;
+    const summary = () => {
+      const count = data.junctions.filter(signalEnabled).length;
+      $('signal-summary').textContent = `路口红绿灯 · ${count}/${data.junctions.length} 已启用 · 手动补灯与配时`;
+    };
+    data.junctions.forEach((junction, index) => {
+      const id = junction.id;
+      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled).map(m=>m.source)).size;
+      const row = document.createElement('div'), locate = document.createElement('button');
+      const label = document.createElement('label'), toggle = document.createElement('input');
+      const total = document.createElement('output');
+      locate.type = 'button';
+      locate.textContent = '路口 '+index+' · '+id;
+      locate.onclick = () => {
+        selected = junction.point;
+        paintResult();
+        $('result-map').scrollIntoView({block:'nearest'});
+      };
+      toggle.type = 'checkbox'; toggle.checked = junction.signal.tagged && count > 0;
+      toggle.disabled = !count;
+      toggle.setAttribute('aria-label','路口 '+index+' 启用红绿灯');
+      const nodes = junction.signal.tagged_nodes ?? [];
+      label.append(toggle, !junction.signal.tagged ? '未标注 · 补灯' :
+        nodes.length && !nodes.includes(id) ? '入口有标注' : '路口有标注');
+      if (nodes.length) label.title = 'OSM 信号节点 '+nodes.join('、');
+      row.append(locate,label);
+      const inputs = {};
+      for (const [key,name,value,min,max] of [['green','绿灯',8,5,300],['yellow','黄灯',2,1,30],['all_red','全红',2,1,30]]) {
+        const field = document.createElement('input'), caption = document.createElement('label');
+        field.type = 'number'; field.min = min; field.max = max; field.required = true;
+        field.value = value;
+        field.setAttribute('aria-label', '路口 '+index+' '+name+'秒数');
+        caption.append(name+' / s',field);
+        inputs[key] = field;
+        row.append(caption);
+      }
+      row.append(total);
+      const update = event => {
+        const enabled = toggle.checked;
+        const change = {id,enabled};
+        let duration = 0;
+        for (const [key,input] of Object.entries(inputs)) {
+          input.disabled = !enabled;
+          change[key] = input.valueAsNumber;
+          if (!enabled) change[key] = key === 'green' ? 8 : 2;
+          duration += change[key];
+        }
+        total.textContent = !count ? '没有可用入口' : !enabled ? '未设灯' :
+          Object.values(inputs).every(input=>input.validity.valid) ? count+' 个入口 · 总周期 '+count*duration+' 秒' : '配时无效';
+        if (event) {
+          signalChanges.set(id,change);
+          summary();
+          if ($('category').value === 'signals') renderReport();
+          selected = junction.point;
+          paintResult();
+        }
+      };
+      row.addEventListener('input',update);
+      update();
+      list.append(row);
+    });
+    summary();
+  }
+
   function showPreview(data) {
     preview = data;
+    renderSignalEditor(data);
     showRoutes(data.boundaries);
     $('result').hidden = false;
     $('left-help').hidden = Boolean(screenshot) && !data.automatic;
@@ -865,6 +947,7 @@
     const scale = Math.min((width - 30) / Math.max(1, max[0] - min[0]), (height - 30) / Math.max(1, max[1] - min[1]));
     const at = ([x, y]) => [width / 2 + (x - (min[0] + max[0]) / 2) * scale,
                             height / 2 - (y - (min[1] + max[1]) / 2) * scale];
+    junctionHits = preview.junctions.map(j=>at(j.point));
     if (preview.complete_edges) drawCropFrame(ctx, at, preview.reference_size);
     if (screenshot && preview.image_size) {
       const [x, y] = at([-.5, max[1] - .5]);
@@ -888,7 +971,7 @@
       for (const node of preview.junctions) {
         ctx.beginPath();
         ctx.arc(...at(node.point), 3, 0, 2 * Math.PI);
-        ctx.fillStyle = '#ffa638';
+        ctx.fillStyle = signalEnabled(node) ? '#57efae' : '#ffa638';
         ctx.fill();
         ctx.strokeStyle = '#5b3815';
         ctx.lineWidth = 1;
@@ -959,7 +1042,7 @@
       ctx.strokeStyle = '#d9e8ed';
       ctx.lineWidth = 1.5;
       drawLine(ctx, [line.at(-1), outer.at(-1)]);
-      if (junction.signal.tagged) {
+      if (signalEnabled(junction)) {
         ctx.beginPath();
         ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);
         ctx.fillStyle = '#ffd070';
@@ -980,6 +1063,16 @@
     if (!preview) return;
     const rect = $('result-map').getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const junctionIndex = junctionHits.findIndex(([px,py])=>Math.hypot(x-px,y-py) <= 7);
+    if (junctionIndex >= 0) {
+      selected = preview.junctions[junctionIndex].point;
+      $('signals').open = true;
+      const row = $('signal-list').children[junctionIndex];
+      row.querySelector('button').focus({preventScroll:true});
+      row.scrollIntoView({block:'nearest'});
+      paintResult();
+      return;
+    }
     let closest, distance = 12;
     for (const road of previewHitPaths) {
       for (let i = 1; i < road.points.length; i++) {

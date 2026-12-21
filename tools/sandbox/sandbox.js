@@ -102,6 +102,32 @@ let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
 let mapFitScale;
+const networkBounds = new WeakMap();
+
+function roadBounds(geometry) {
+  if (networkBounds.has(geometry)) return networkBounds.get(geometry);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const link of geometry.links) {
+    const points = link.points.filter(([x,y],i,a) => !i || x !== a[i-1][0] || y !== a[i-1][1]);
+    if (points.length < 2) continue;
+    const width = link.lanes * (geometry.lane_width ?? 10);
+    const edge = roadStripe(points, geometry.directed_import ? width : -width);
+    for (const [x,y] of [...points,...edge]) {
+      minX = Math.min(minX,x); maxX = Math.max(maxX,x);
+      minY = Math.min(minY,y); maxY = Math.max(maxY,y);
+    }
+  }
+  const bounds = {minX,maxX,minY,maxY, cx:(minX+maxX)/2, cy:(minY+maxY)/2};
+  networkBounds.set(geometry,bounds);
+  return bounds;
+}
+
+// Projection and drag commands stay in native coordinates. Only labels use the local origin.
+function localXY(x, y) {
+  const {cx,cy} = roadBounds(frame.geometry);
+  const factor = frame.state.units?.meters_per_coordinate ?? 1;
+  return [(x-cx)*factor,(y-cy)*factor];
+}
 let mapToScreen;
 let drag;
 let mapProjection;
@@ -153,6 +179,7 @@ function acceptFrame(value) {
     observationEpoch++;
     viewport = {zoom: 1, x: 0, y: 0};
     mapFitScale = undefined;
+    element('formula-status').textContent = '';
     observations = [];
     objectFrames = [];
     watchFrames = [];
@@ -245,6 +272,7 @@ async function command(action, data = {}) {
   if (pending) return;
   pending = true;
   feedback('');
+  if (['model','lane_model','policy','stop'].includes(action)) element('formula-status').textContent = '';
   if (['run', 'stop', 'load', 'load_job', 'run_neighborhood', 'run_berlin', 'load_coach_trial'].includes(action)) element('map-edit-status').textContent = '';
   renderControls();
   try {
@@ -316,6 +344,15 @@ function renderControls() {
   element('stop').disabled = pending || !online || frame?.mode === 'stopped';
   element('lane-model').disabled = element('model').disabled = pending || !loaded || trialLocked;
   element('policy').disabled = pending || !loaded || trialLocked;
+  for (const row of element('formula-files').children) {
+    const params = frame?.model_params?.[row.dataset.kind];
+    row.querySelector('button').disabled = pending || !loaded || trialLocked || running;
+    row.querySelector('small').textContent = params ? '已启用 ' +
+      Object.entries(params).map(([k,v])=>k+'='+v).join(' · ') : '';
+  }
+  element('flow-open').disabled = !loaded || trialLocked || running || pending ||
+    !frame?.state?.editable_origins?.length;
+  element('flow-open').textContent = frame?.state?.step ? '入口流量' : '分时发车 · 第 0 步';
   if(frame && !replayFrames) refreshFlowControls(frame.state?.editable_origins??[]);
   element('apply-demand').disabled = pending || !loaded || running || trialLocked;
   if (frame?.provider_available && !element('policy').querySelector('[value="jev"]')) {
@@ -800,10 +837,25 @@ function renderSignals() {
       if (await signalCommand('phase_plan', {plan:null}, '已清除自定义方案。')) {
         orderInput.value = [0,3,1,4,2,5].filter(id => ids.includes(id)).map(phaseCode).join(', ');
         for (const field of duration.values()) field.value = Math.max(junction.min_green, 10);
+        updateCycle();
       }
     });
     clear.dataset.signalClear = '';
     controls.append(save, saveClose, clear);
+    const cycle = document.createElement('output');
+    cycle.className = 'signal-cycle';
+    function updateCycle() {
+      const values = [...duration.values()];
+      const total = values.reduce((sum,field) => sum + field.valueAsNumber + junction.yellow + junction.all_red,0);
+      cycle.textContent = values.every(f=>f.value && f.checkValidity())
+        ? `方案总周期 ${total} 秒 · 含 ${values.length} 次黄灯和全红，清空延时另计`
+        : '请补全各相位绿灯时间';
+    }
+    if (duration.size) {
+      form.append(cycle);
+      rows.addEventListener('input',updateCycle);
+      updateCycle();
+    }
     if (ids.length >= 2) timing.append(orderLabel);
     if (ids.length) timing.append(holdLabel);
     if (timing.childElementCount) form.append(timing);
@@ -832,10 +884,12 @@ function renderSignals() {
     const config = document.createElement('div');
     config.className = 'signal-workbench-body';
     const note = document.createElement('p');
-    note.textContent = preview || startup ? '这是开跑前的配时预案，不表示当前灯色。引擎在第一仿真步核验后采用。' :
+    note.textContent = signals.every(c=>c.cycle_seconds) ? '导入路口按入口轮换。可在地图预览的“路口红绿灯”里补灯、调整配时并重新载入。' :
+      preview || startup ? '这是开跑前的配时预案，不表示当前灯色。引擎在第一仿真步核验后采用。' :
       '绿灯步数可编辑。黄灯和全红由引擎执行，路口未清空时会延长全红。临时干预结束后恢复自动控制。';
     const defaults = document.createElement('p');
     defaults.textContent = '未设置自定义方案时，输入框是建议值。路口首次接管后，清除自定义方案会采用默认安全轮转。';
+    defaults.hidden = signals.every(c=>c.cycle_seconds);
     const form = document.createElement('div');
     form.className = 'signal-config';
     const message = document.createElement('p');
@@ -858,15 +912,23 @@ function renderSignals() {
   const junction = current();
   const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
   const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待 ${phaseCode(junction.target_phase)}` : '';
-  const strategy = preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · ${phaseCode(junction.manual_override.phase_id)} / ${junction.manual_override.hold_steps} 步` :
+  const strategy = junction.cycle_seconds ? (frame.policy === 'custom' ? '本地信号公式' : '导入路口') :
+    preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · ${phaseCode(junction.manual_override.phase_id)} / ${junction.manual_override.hold_steps} 步` :
     frame.policy !== 'fixed' ? '自动策略' : junction.fixed_plan ? '自定义固定轮转' :
     junction.managed_fixed ? '默认安全轮转' : '场景原始配时';
   const waiting = junction.stage === 'all_red' && junction.earliest_switch_time < 0 ? ' · 等待路口清空' : '';
-  container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.map(phaseCode).join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步` + (startup||preview?'':signalCountdown(junction,frame.state.step,frame.policy));
-  if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}`;
+  const plan = junction.fixed_plan;
+  const currentCycle = junction.cycle_seconds ?? ((preview || startup || frame.policy === 'fixed') && plan
+    ? Object.values(plan).reduce((sum,g)=>sum+g+junction.yellow+junction.all_red,0)
+    : frame.policy === 'fixed' && !junction.managed_fixed ? junction.native_cycle : null);
+  const cycleText = currentCycle ? ` · 总周期 ${currentCycle} 秒` :
+    !startup && !preview && frame.policy !== 'fixed' ? ' · 动态周期' : '';
+  container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.map(phaseCode).join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步` + cycleText + (startup||preview?'':signalCountdown(junction,frame.state.step,frame.policy));
+  if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup && !junction.cycle_seconds ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}` + cycleText;
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
-    state.textContent = preview || startup ? '未开始' : colors[phase.color] ?? phase.color;
+    state.textContent = preview || (startup && !junction.cycle_seconds) ? '未开始' : colors[phase.color] ?? phase.color;
+    if (phase.green != null) state.closest('.signal-phase-row').querySelector('.signal-duration').textContent = '绿灯 '+phase.green+' 秒';
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
     if (button) button.dataset.reason = preview || startup ? '' : phaseBlockedReason(junction, phase.id, frame.state.step);
@@ -1033,7 +1095,7 @@ function renderSelectionPreview() {
   const road = (edge,active) => {
     const clean=edge.points.filter((p,i,a)=>!i || p[0]!==a[i-1][0] || p[1]!==a[i-1][1]);
     if (clean.length<2) return null;
-    const stripe=roadStripe(clean.map(at),-ySign*edge.lanes*(frame.geometry.lane_width ?? 10)*scale/2);
+    const stripe=roadStripe(clean.map(at),(frame.geometry.directed_import ? ySign : -ySign)*edge.lanes*(frame.geometry.lane_width ?? 10)*scale/2);
     return shape('polyline',{points:stripe.map(p=>p.join(',')).join(' '),class:(active?'mini-active':'mini-road') + (edge.truncated?' mini-cut':edge.completed?.length?' mini-complete':'')});
   };
   const background=links.filter(l=>l!==link).map(l=>road(l,false)).filter(Boolean);
@@ -1044,15 +1106,14 @@ function renderSelectionPreview() {
     background.push(shape('circle',{cx,cy,r:4.5,class:vehicle?'mini-dot vehicle-coordinate':'mini-dot'}));
   }
   const mark = pin ?? points[Math.floor(points.length/2)];
-  const [px,py] = at(mark);
-  const factor = frame.state.units?.meters_per_coordinate ?? 1;
+  const [px,py] = localXY(...mark);
   const unit = frame.state.units ? 'm' : '坐标单位';
   const format = v => (Math.abs(v)<.05 ? 0 : v).toFixed(1);
   const originX = cx-110/scale, originY = cy-ySign*47/scale;
   element('selection-preview-position').textContent =
-    `${vehicle?'红点 · ':''}缩略图内（${unit}）：X ${format(px/scale*factor)} · Y ${format(py/scale*factor)}`;
+    `${vehicle?'红点 · ':''}路网坐标（${unit}）：X ${format(px)} · Y ${format(py)}`;
   element('selection-preview-origin').textContent =
-    `左上为原点，对应本地 X ${format(originX*factor)} · Y ${format(originY*factor)}。X 向右，Y 向下。`;
+    `缩略图左上角对应路网 X ${format(localXY(originX,originY)[0])} · Y ${format(localXY(originX,originY)[1])}。路网中心为 (0, 0)。`;
   svg.replaceChildren(...background);
   svg.setAttribute('aria-label',`${element('selection').textContent}的局部路网`);
   panel.hidden = false;
@@ -1109,11 +1170,11 @@ function renderSelection() {
       ((frame.state.step-previous.step)*(units?.step_seconds ?? 1));
     const speedLabel = !units && vehicle.in_cross ? '路口格/步' : display.label;
     mapSelectionNote(vehicleName, `${position} · ${formattedSpeed(vehicleSpeed)} ${speedLabel}`);
-    const coordScale = units?.meters_per_coordinate ?? 1;
+    const [localX,localY] = localXY(vehicle.x,vehicle.y);
     const coordinates = Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ?
-      `X ${(vehicle.x*coordScale).toFixed(1)} · Y ${(vehicle.y*coordScale).toFixed(1)}` : '暂无坐标';
+      `X ${localX.toFixed(1)} · Y ${localY.toFixed(1)}` : '暂无坐标';
     metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
-      objectMetric('当前位置',position,true),objectMetric(units?'本地坐标（m）':'原始坐标',coordinates,true),
+      objectMetric('当前位置',position,true),objectMetric(units?'路网坐标（m）':'路网坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
@@ -1689,6 +1750,62 @@ function showSettings(open) {
   element('setup-toggle').setAttribute('aria-expanded', String(open));
 }
 element('setup-toggle').onclick = () => showSettings(element('run-settings').hidden);
+element('flow-open').onclick = () => {
+  showSettings(false);
+  setDrawer('detail', true);
+  const panel = element('flow-panel');
+  panel.open = !panel.hidden;
+  if (!panel.hidden && frame.state.step === 0 && !segments.childElementCount) element('flow-add').click();
+  (panel.hidden ? element('flow-status') : panel).scrollIntoView({block:'start'});
+};
+
+const formulaTemplates = {
+  signal: ['信号策略', `# 每相位绿灯秒数，结果限制为 5–300 秒。导入路口在周期开始时采样。
+# phase 为相位编号，green 为默认秒数，approaches 为相位数，queue 为排队车辆数。
+extra = 2
+def signal(phase, green, approaches, cross_id, step, queue):
+    return green + min(20, queue * extra)
+`],
+  following: ['跟驰模型', `# 返回下一步速度。输入为当前速度、前方净距、前车速度和限速，单位与引擎一致。
+accel = 1.8
+headway = 1.5
+def following(speed, gap, leader_speed, limit):
+    return min(limit, min(speed + accel, gap / headway))
+`],
+  lane_change: ['换道模型', `# 返回换道评分，正值才尝试。gain 为本车加速度增益，其余为原车道和目标车道后车的增益。
+# gap 和 rear_gap 为前后净距（米），speed 为米/秒，urgency 为路线要求的换道紧迫度。
+politeness = 0.4
+threshold = 0.2
+def lane_change(gain, old_gain, rear_gain, gap, rear_gap, speed, urgency):
+    return gain + politeness * (old_gain + rear_gain) + urgency - threshold
+`],
+};
+for (const [kind,[name,template]] of Object.entries(formulaTemplates)) {
+  const row = document.createElement('div'), button = document.createElement('button');
+  const file = document.createElement('input'), link = document.createElement('a');
+  row.dataset.kind = kind;
+  file.type = 'file'; file.accept = '.py'; file.hidden = true;
+  button.type = 'button'; button.textContent = '上传'+name;
+  button.onclick = () => file.click();
+  link.download = kind+'.py'; link.textContent = '下载示例';
+  link.setAttribute('aria-label','下载'+name+'示例');
+  link.href = 'data:text/plain;charset=utf-8,'+encodeURIComponent(template);
+  file.onchange = async () => {
+    const selected = file.files[0], status = element('formula-status');
+    file.value = '';
+    if (!selected || !frame?.state) return;
+    const run_id = frame.run_id, expected_step = frame.state.step;
+    try {
+      if (!/\.py$/i.test(selected.name) || selected.size > 4096) throw new Error('请选择不超过 4 KB 的 .py 文件。');
+      const source = await selected.text();
+      const ok = await command('formula',{kind,source,run_id,expected_step});
+      status.textContent = ok ? name+'已启用 · '+selected.name +
+        (kind === 'signal' ? '。导入路口在周期开始时更新。' : '') : element('feedback').textContent;
+    } catch (error) { status.textContent = error.message; }
+  };
+  row.append(button,link,file,document.createElement('small'));
+  element('formula-files').append(row);
+}
 element('setup-close').onclick = () => {
   showSettings(false);
   element('setup-toggle').focus();
@@ -1799,7 +1916,7 @@ function renderEvents() {
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
   const keys = new Set(['load','load_job','run_neighborhood','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
-    'model','lane_model','demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
+    'model','lane_model','formula','demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);
   if (key === eventRenderKey) return;
@@ -1810,6 +1927,7 @@ function renderEvents() {
     const receipt = event.receipt ?? {};
     const step = event.step == null ? '' : ` · 第 ${event.step} 步`;
     let action = actionLabels[event.action] ?? event.action;
+    if (event.action === 'formula') action = '启用本地' + (formulaTemplates[receipt.kind]?.[0] ?? '公式');
     let target;
     if (event.action === 'move_vehicle' && receipt.vehicle_id != null) {
       target = {kind:'vehicle', id:receipt.vehicle_id};
@@ -1920,7 +2038,7 @@ function render() {
       district.source, district.complete_edges ? '沿原路补全 · 虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
       district.named ? district.named+' 个具名交会点' : '',
       district.internal ? '内部起终点（试跑推断）' : '启用 '+origins.length+'/'+district.entries+' 个入口',
-      flow+' 辆/分', '种子 '+state.seed, '流量与配时为试跑设置',
+      flow+' 辆/分', '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
       district.screenshot && (district.automatic ? '方向、连接和比例为图像推断' : '截图连接按人工核对'),
       district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用'), district.attribution
     ].filter(Boolean).join(' · ');
@@ -2324,8 +2442,9 @@ function drawCoordinateGrid(width,height,scale,ySign) {
   const requested = Number(element('map-grid-spacing').value);
   if (!(requested>0 && scale>0 && factor>0)) return;
   const gap = requested * Math.max(1,Math.ceil(29*factor/(scale*requested)));
-  const [x0,y0] = mapProjection(0,0).map(v=>v*factor);
-  const [x1,y1] = mapProjection(width,height).map(v=>v*factor);
+  const {cx,cy} = roadBounds(frame.geometry);
+  const [x0,y0] = localXY(...mapProjection(0,0));
+  const [x1,y1] = localXY(...mapProjection(width,height));
   const paint = (px,py,value,isX) => {
     ctx.beginPath();
     if (isX) { ctx.moveTo(px,0); ctx.lineTo(px,height); }
@@ -2346,12 +2465,16 @@ function drawCoordinateGrid(width,height,scale,ySign) {
   ctx.font='11px "Segoe UI", sans-serif';
   ctx.fillStyle=paintColors.text;
   const lead = start => Math.ceil(start/gap)*gap;
-  for(let x=lead(x0);x<=x1;x+=gap)paint(mapToScreen(x/factor,0)[0],0,x,true);
-  for(let y=lead(Math.min(y0,y1));y<=Math.max(y0,y1);y+=gap)paint(0,mapToScreen(0,y/factor)[1],y,false);
+  for(let x=lead(x0);x<=x1;x+=gap)paint(mapToScreen(cx+x/factor,cy)[0],0,x,true);
+  for(let y=lead(Math.min(y0,y1));y<=Math.max(y0,y1);y+=gap)paint(0,mapToScreen(cx,cy+y/factor)[1],y,false);
+  const [ox,oy] = mapToScreen(cx,cy);
+  ctx.strokeStyle=paintColors['map-bg']; ctx.lineWidth=3;
+  ctx.strokeText('(0, 0)',ox+5,oy-5);
+  ctx.fillText('(0, 0)',ox+5,oy-5);
   ctx.restore();
   const note = element('map-grid-note');
   note.hidden = false;
-  const label = `局部网格 · ${gap} ${unit} · X 向右、Y 向${ySign===1?'下':'上'}` +
+  const label = `路网中心 (0, 0) · ${gap} ${unit} · X 向右、Y 向${ySign===1?'下':'上'}` +
     (gap!==requested?`（缩小视图：设定间距 ${requested} ${unit}）`:'');
   if(note.textContent!==label)note.textContent=label;
 }
@@ -2500,15 +2623,7 @@ function drawMap() {
   if (!links.length) return;
   const laneWidth = geometry.lane_width ?? 10;
   const margin = Math.max(...links.map(link => link.lanes)) * laneWidth;
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const link of links) {
-    for (const [x, y] of link.points) {
-      minX = Math.min(minX, x);
-      maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y);
-      maxY = Math.max(maxY, y);
-    }
-  }
+  const {minX,maxX,minY,maxY} = roadBounds(geometry);
   if (!width || !height) return;
   mapFitScale ??= Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
                            Math.max(1, height - 52) / (maxY - minY + 2 * margin));

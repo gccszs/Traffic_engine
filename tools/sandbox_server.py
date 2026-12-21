@@ -32,7 +32,8 @@ from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
 from osm_neighborhood import MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
-from neighborhood_compile import prepare_gates
+from neighborhood_compile import prepare_gates, configure_signals
+from model_formula import compile_formula, green_seconds
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, local_phase
 from replay import VEHICLE_ASSET_NAMES, render_replay
@@ -231,6 +232,8 @@ class Sandbox:
         self.metrics = {}
         self.demand = {}
         self.policy = 'fixed'
+        self.signal_formula = None
+        self.model_params = {}
         self.managed_signals = set()
         self.signal_plans = {}
         self.signal_overrides = {}
@@ -308,7 +311,31 @@ class Sandbox:
         return ((self.experiment is not None and self.state['step'] >= self.experiment['duration_steps']) or
                 (self.coach_trial is not None and self.state['step'] >= COACH_TRIAL_STEPS))
 
+    def _formula_duration(self, controller, phase, green):
+        cross = controller['cross_id']
+        queue = self.demand.get((cross, phase), {}).get('queue', 0)
+        count = len(controller.get('configurable_phases') or controller['phases'])
+        return green_seconds(self.signal_formula, phase, green, count, cross, self.state['step'], queue)
+
+    def _update_imported_cycles(self):
+        # Switch only at a complete cycle boundary, preserving yellow and all-red intervals.
+        step = self.state['step']
+        changed = False
+        for controller in self.signals:
+            if 'cycle_seconds' not in controller or (step-controller['cycle_start']) % controller['cycle_seconds']:
+                continue
+            phases = sorted(controller['phases'], key=lambda p: p['id'])
+            default = controller['min_green']
+            plan = [self._formula_duration(controller, p['id'], default)
+                    if self.policy == 'custom' else default for p in phases]
+            if plan != [p['green'] for p in phases]:
+                self.engine.set_cycle(controller['cross_id'], plan, step)
+                changed = True
+        if changed:
+            self._refresh()
+
     def _apply_policy(self):
+        self._update_imported_cycles()
         for controller in self.signals:
             step = self.state['step']
             cross = controller['cross_id']
@@ -323,7 +350,18 @@ class Sandbox:
                 self._record('phase_resume', step=step, receipt={'cross_id': cross})
             reason = self.policy
             plan = self.signal_plans.get(cross) if self.policy == 'fixed' else None
-            if plan:
+            if self.policy == 'custom':
+                ids = controller.get('configurable_phases', [])
+                if len(ids) < 2 or not controller['actions']:
+                    continue
+                current = controller['current_phase']
+                target = ids[(ids.index(current)+1) % len(ids)] if current in ids else ids[0]
+                if target not in controller['actions']:
+                    continue
+                duration = self._formula_duration(controller, current, max(10, controller['min_green']))
+                if current in ids and step < controller['earliest_switch_time'] - controller['min_green'] + duration:
+                    continue
+            elif plan:
                 reason = 'junction_fixed'
                 current = controller['current_phase']
                 order = list(plan)
@@ -674,7 +712,7 @@ class Sandbox:
         return dict(preview, preview_id=preview_id, boundaries=boundary_options(preview))
 
     def compile_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) - {'preview_id','assignments','seed'}
+        if (not isinstance(request, dict) or set(request) - {'preview_id','assignments','seed','signals'}
                 or not isinstance(request.get('preview_id'), str)):
             raise ValueError('需要有效的预览编号。')
         with self.changed:
@@ -692,7 +730,8 @@ class Sandbox:
                 if state['step'] != 60 or not state['generated_vehicles']:
                     raise EngineError('原生引擎未能在街区场景中生成车辆。')
 
-        preview = dict(entry[3], probe_seed=seed)
+        preview = dict(entry[3], probe_seed=seed, junctions=deepcopy(entry[3]['junctions']))
+        configure_signals(preview, request.get('signals', []))
         if 'assignments' in request:
             if not isinstance(request['assignments'], list):
                 raise ValueError('出入口配置格式无效。')
@@ -794,7 +833,7 @@ class Sandbox:
                 "flow_profile": {"origins": list(self.flow_baseline), "next": min(self.flow_schedule, default=None),
                                  "segmented": self.flow_segmented},
                 "rate": self.rate, "geometry": self.geometry, "state": self.state,
-                "policy": self.policy, "provider_available": self.provider is not None,
+                "policy": self.policy, "model_params": dict(self.model_params), "provider_available": self.provider is not None,
                 "experiment": self.experiment, "berlin_trial": self.berlin_trial, "coach_trial": self.coach_trial,
                 "startup_signals": [{**item, 'fixed_plan': self.startup_plans.get(cross),
                                      'fixed_order': list(self.startup_plans[cross]) if cross in self.startup_plans else None}
@@ -824,6 +863,7 @@ class Sandbox:
         fields = {"load": {"scenario"}, "run": set(), "pause": set(), "stop": set(),
                   "step": {"count"}, "rate": {"rate"}, "model": {"model"}, "lane_model": {"model","run_id"}, "policy": {"policy"},
                   "load_job": {"job_id"},
+                  "formula": {"kind", "source", "run_id", "expected_step"},
                   "run_neighborhood": {"job_id", "session_id", "expected_revision", "seed"},
                   "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
@@ -858,7 +898,7 @@ class Sandbox:
                 raise ValueError('对照种子必须是 0–4294967295 的整数。')
             scenario = resolve_preset('ramp', self.data_dir/'scenarios'/'coach-trial')
             return self._load('ramp', scenario, seed, coach={'stream':stream,'vehicle':vehicle})
-        if self.coach_trial and action in ('model','lane_model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
+        if self.coach_trial and action in ('formula','model','lane_model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
             raise ValueError('对照模式锁定车流、配时和车辆位置。普通匝道模式可自行调参。')
         if action == 'run_berlin':
             flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
@@ -930,6 +970,10 @@ class Sandbox:
             if policy not in (*STRATEGIES, 'jev'):
                 raise ValueError('Unknown signal policy')
             self.policy = policy
+            self.signal_formula = None
+            self.model_params.pop('signal', None)
+            if self.engine:
+                self._update_imported_cycles()
         else:
             if not self.engine:
                 raise EngineError("Load a scenario first")
@@ -952,14 +996,30 @@ class Sandbox:
                 except (EngineError, OSError) as error:
                     self._fail(error)
                     raise
+            elif action == 'formula':
+                if (self.mode != 'paused' or type(request['run_id']) is not int or request['run_id'] != self.run_id
+                        or type(request['expected_step']) is not int or request['expected_step'] != self.state['step']):
+                    raise EngineError('请暂停并在当前场景重新上传。')
+                kind = request['kind']
+                expr, params = compile_formula(kind, request['source'])
+                if kind == 'signal':
+                    self.signal_formula, self.policy = expr, 'custom'
+                    self._update_imported_cycles()
+                else:
+                    self.engine.set_formula(kind, expr, self.state['step'])
+                    self._refresh()
+                self.model_params[kind] = params
+                return {'kind': kind, 'parameters': params}
             elif action == "lane_model":
                 if request['run_id'] != self.run_id:
                     raise EngineError('当前场景已更换。')
                 receipt = self.engine.set_lane_change(request['model'], self.state['step'])
+                self.model_params.pop('lane_change', None)
                 self._refresh()
                 return receipt
             elif action == "model":
                 receipt = self.engine.set_following(request["model"], self.state["step"])
+                self.model_params.pop('following', None)
                 self._refresh()
                 return receipt
             elif action == 'move_vehicle':
@@ -1156,6 +1216,8 @@ class Sandbox:
         self.replay_vehicle_samples = 0
         self.traffic, self.metrics, self.demand = traffic, metrics, demand
         self.policy = variant['policy'] if variant else 'fixed'
+        self.signal_formula = None
+        self.model_params.clear()
         self.managed_signals.clear()
         self.signal_plans.clear()
         self.signal_overrides.clear()
@@ -1170,6 +1232,9 @@ class Sandbox:
             self.map_stage.cleanup()
             self.map_stage = None
         self.state, self.signals = None, []
+        self.model_params.clear()
+        self.signal_formula = None
+        self.policy = 'fixed'
         self.startup_phases, self.startup_plans = {}, {}
         self.metrics = {}
         self.experiment = None
@@ -1426,7 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = {'/api/command': 4096, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES,
+            limit = {'/api/command': 16 * 1024, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES,
                      '/api/roadnet/neighborhood/upload': 8 * ((MAX_UPLOAD_BYTES + 2) // 3) + 2048,
                      '/api/roadnet/neighborhood/screenshot': 4 * ((MAX_SCREENSHOT_BYTES + 2) // 3) + 2048}.get(path, 256 * 1024)
             if not 1 <= size <= limit:
