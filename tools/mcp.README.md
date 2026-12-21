@@ -15,6 +15,7 @@ Messages are UTF-8 JSON-RPC 2.0, one per line. Engine logs never go to MCP stdou
 - engine_get_state(offset=0, limit=100): snapshot page; pause for coherent multi-page reads.
 - engine_step(count): wait for 1..10000 completed steps and return the resulting state.
 - engine_set_following(model, expected_step?): choose G or D and wait for an applied receipt.
+- engine_set_demand(link_id, vehicles_per_minute, expected_step) sets the arrival rate of an editable boundary origin to 0–60 vehicles per minute at the specified paused step.
 - engine_get_signals(): current controller states and allowed phase actions.
 - engine_request_phase(cross_id, phase_id, expected_step?): request a target phase and wait for applied/rejected receipt.
 
