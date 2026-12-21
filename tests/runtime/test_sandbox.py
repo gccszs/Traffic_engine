@@ -656,6 +656,36 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertTrue(any(f.get(other['key'],{}).get('link_id') == ids['merge_to_east']
                                     for f in run['frames'][max(run['tail_window']):]))
 
+    def test_pressure_takeover_skips_missing_arm_of_t_junction(self):
+        for scenario in ('ramp', 'mixed'):
+            with self.subTest(scenario=scenario):
+                loaded = self.command('load', scenario=scenario, seed=723)
+                merge = next(c for c in loaded['signals'] if c['cross_id'] == 0)
+                straight = next(p for p in merge['phases'] if p['id'] == 0)
+                self.assertEqual({a['exit_link_id'] for a in straight['approaches']}, {-1})
+                self.assertNotIn(0, merge['configurable_phases'])
+                self.assertNotIn(0, merge['actions'])
+                self.assertEqual(self.command('policy', policy='pressure')['policy'], 'pressure')
+                after = self.command('step', count=80)
+                controlled = next(c for c in after['signals'] if c['cross_id'] == 0)
+                self.assertTrue(controlled['enabled'])
+                self.assertNotIn(0, controlled['actions'])
+                self.assertEqual(after['metrics']['conservation_gap'], 0)
+
+    def test_takeover_still_requires_every_served_group_and_a_rotation(self):
+        sandbox = self.server.sandbox
+        phases = [{'id': i, 'approaches': [{'exit_link_id': i}]} for i in (1, 2)]
+        for other in ([{'exit_link_id': -1}, {'exit_link_id': 0}], [{}]):
+            with self.subTest(other=other):
+                controller = dict(cross_id=0, configurable_phases=[1, 2],
+                                  phases=[*phases, {'id': 3, 'approaches': other}])
+                with patch.object(sandbox, 'signals', [controller]), self.assertRaisesRegex(ValueError, '相位 3'):
+                    sandbox._validate_signal_takeover()
+        single = dict(cross_id=0, configurable_phases=[1],
+                      phases=[phases[0], {'id': 0, 'approaches': [{'exit_link_id': -1}]}])
+        with patch.object(sandbox, 'signals', [single]), self.assertRaisesRegex(ValueError, '相位 1'):
+            sandbox._validate_signal_takeover()
+
     def test_empty_phases_excluded_from_preview_and_startup(self):
         scenario = 'legacy-six-intersection-two-lane-v1'
         draft = json.loads(self.read('/api/scenario-preview?scenario=' + scenario))

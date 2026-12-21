@@ -318,7 +318,10 @@ class Sandbox:
             if 'cycle_seconds' in controller:
                 continue
             allowed = set(controller['configurable_phases'])
-            phases = [p for p in controller['phases'] if p['approaches']]
+            # A T-junction can assign lanes to a phase for a missing arm. Only
+            # ignore a group if every approach explicitly has no exit (-1).
+            phases = [p for p in controller['phases']
+                      if any(a.get('exit_link_id') != -1 for a in p['approaches'])]
             missing = [p['id'] for p in phases if p['id'] not in allowed]
             # A continuing automatic policy must be able to reach every movement group.
             if missing or len(phases) == 1:
