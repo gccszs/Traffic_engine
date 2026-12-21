@@ -31,6 +31,13 @@ jobs:
         run: ./ci/install-dependencies.ps1
       - name: Build, exercise real engine, and package
         run: ./ci/verify-release.ps1 -Dependencies ./vcpkg_installed/x64-windows
+      - name: Install locked browser test dependencies
+        run: npm --prefix ci/browser ci --no-audit --no-fund
+      - name: Verify sandbox workflows in Edge
+        timeout-minutes: 5
+        run: |
+          npm --prefix ci/browser test 2>&1 | Tee-Object build/verification/sandbox-browser.log
+          exit $LASTEXITCODE
       - name: Retain verification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -40,6 +47,7 @@ jobs:
             build.log
             build/verification/*.log
             build/verification/*.json
+            build/verification/browser/*.png
           if-no-files-found: ignore
       - name: Deliver verified Windows package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

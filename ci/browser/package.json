@@ -1,0 +1,10 @@
+{
+  "name": "simengpi-browser-checks",
+  "private": true,
+  "scripts": {
+    "test": "node --test sandbox.test.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.58.2"
+  }
+}
