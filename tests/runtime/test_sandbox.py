@@ -8,6 +8,7 @@ import csv
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +24,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+from engine_client import EngineClient
 from sandbox_server import Handler, Sandbox
 from ai_lab import AiLab
 
@@ -920,6 +922,45 @@ class SandboxIntegration(unittest.TestCase):
             self.assertEqual(json.loads(body),{'connected':False})
         self.assertFalse(self.server.sandbox.ai_lab.status()['configured'])
 
+    def test_uturn_keeps_destination_and_returns_on_median_side(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory(dir=ROOT / 'build') as folder:
+            scenario = Path(folder) / 'uturn'
+            shutil.copytree(ROOT / 'tests/signals/scenario', scenario)
+            od = ET.parse(scenario / 'od.xml')
+            for entry in od.find('.//orgin').findall('dist'):
+                entry.find('percent').text = '1' if entry.findtext('dest') == '1' else '0'
+            od.write(scenario / 'od.xml')
+            crossed, returned = set(), set()
+            with EngineClient(exe, scenario, seed=723) as engine:
+                waited_on_red = False
+                for step in range(1400):
+                    if step == 400:
+                        engine.set_demand(0, 0, step)
+                    state = engine.step()
+                    for vehicle in state['vehicles']:
+                        self.assertEqual(vehicle['destination_link_id'], 1)
+                        if vehicle['id'] == 0 and 0 not in crossed:
+                            phases = engine.get_signals()['signals'][0]['phases']
+                            color = next(p['color'] for p in phases if p['id'] == 4)
+                            if color == 'R' and vehicle['lane_id'] == 0 and vehicle['speed'] == 0:
+                                waited_on_red = True
+                            if vehicle['in_cross']:
+                                self.assertTrue(waited_on_red)
+                                self.assertEqual(color, 'G')
+                        if vehicle['in_cross']:
+                            crossed.add(vehicle['id'])
+                        elif vehicle['link_id'] == 1 and vehicle['id'] not in returned:
+                            self.assertIn(vehicle['id'], crossed)
+                            self.assertEqual(vehicle['lane_id'], 0)
+                            returned.add(vehicle['id'])
+                    if step >= 400 and not state['active_vehicles']:
+                        break
+                self.assertIn(0, returned)
+                self.assertGreater(len(returned), 20)
+                self.assertEqual(len(returned), state['generated_vehicles'])
+                self.assertEqual(len(returned), state['exited_vehicles'])
+
     def test_import_flow_boundaries_and_validation(self):
         frame = self.command('load', scenario='straight', seed=42)
         data = dict(run_id=frame['run_id'], expected_step=0,
@@ -929,11 +970,16 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(self.request('/api/flow/preview', json.dumps(data).encode())[0], 200)
         self.assertEqual(self.request('/api/flow/apply', json.dumps(data).encode())[0], 200)
         self.assertEqual(self.command('step',count=3)['state']['active_vehicles'], 0)
+        self.command('flow_clear', status=400, run_id=frame['run_id'], expected_step=3)
         frame = self.command('step',count=1)
         self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],60)
         self.assertGreater(frame['state']['active_vehicles'],0)
         frame = self.command('step',count=3)
         self.assertEqual(frame['state']['editable_origins'][0]['vehicles_per_minute'],30)
+        late = dict(run_id=frame['run_id'], expected_step=7,
+                    source='[{"link_id":0,"start_step":8,"vehicles_per_minute":20}]')
+        self.command('flow_import', status=400, **late)
+        self.assertEqual(self.request('/api/flow/preview', json.dumps(late).encode())[0], 400)
         self.command('flow_import',run_id=frame['run_id'],expected_step=7,
                      source='[{"link_id":0,"vehicles_per_minute":10}]')
         self.assertEqual(self.command('step',count=1)['state']['editable_origins'][0]['vehicles_per_minute'],10)

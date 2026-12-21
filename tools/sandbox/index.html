@@ -307,8 +307,14 @@
         <section id="demand-panel" class="panel detail"><h2>入口需求</h2>
           <p id="demand-hint">载入场景后可查看入口。</p>
           <details id="flow-panel">
-            <summary>导入入口流量表</summary>
-            <p>暂停后上传 CSV 或 JSON 数组，每行一个入口时段。按仿真步计，含首尾步。起始留空从下一步开始，结束留空持续至撤销。其余时段恢复原流量。</p>
+            <summary>分段发车与流量表</summary>
+            <div id="flow-editor">
+              <p>第 0 步配置，只影响新车。起止步均计入，空档恢复原流量。每个入口的时段不能重叠。</p>
+              <div id="flow-segments"></div>
+              <button type="button" id="flow-add">＋ 添加发车时段</button>
+              <button type="button" id="flow-check">预览时段</button>
+            </div>
+            <p id="flow-help">也可上传 CSV 或 JSON。分段仅限第 0 步，结束留空持续到仿真结束。暂停后可导入起止步均为空的固定流量。</p>
             <a id="flow-template" download="entry-flow.csv">下载当前路网模板</a>
             <label>流量文件 · UTF-8<input id="flow-file" type="file" accept=".json,.csv"></label>
             <output id="flow-preview" aria-live="polite"></output>

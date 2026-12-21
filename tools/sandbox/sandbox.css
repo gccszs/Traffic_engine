@@ -434,6 +434,11 @@ body:has(#district-studio[open]) { overflow:hidden; }
 }
 
 #flow-panel { margin:10px 0; }
+#flow-segments fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); min-width:0; gap:8px; padding:8px; margin:8px 0; border:1px solid var(--line); border-radius:6px; }
+#flow-segments label:first-child { grid-column:1/-1; }
+#flow-segments :is(input,select,label) { min-width:0; width:100%; }
+#flow-segments button { align-self:end; }
+#flow-editor > button { margin-bottom:6px; }
 #flow-panel summary { cursor:pointer; color:#86d6ff; }
 #flow-panel a { color:#8ad6ff; text-decoration:underline; }
 #flow-preview { display:block; max-height:145px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; color:#b3dffa; margin:8px 0; }
