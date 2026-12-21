@@ -584,6 +584,10 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertEqual((loaded['scenario'], loaded['mode'], loaded['state']['step']), ('ramp','paused',0))
                 self.assertEqual((loaded['coach_trial']['stream'],loaded['coach_trial']['vehicle']), (stream,kind))
                 self.command('policy', status=400, policy='pressure')
+                self.command('model', status=400, model='D')
+                self.command('move_vehicle', status=400, vehicle_id=1, x=0, y=0, expected_step=0,
+                             expected_revision=loaded['revision'])
+                self.assertEqual(json.loads(self.read('/api/state'))['state'], loaded['state'])
                 final = self.command('step',count=80)
                 replay = self.read('/api/replay.html').split(b'id="replay-data">',1)[1].split(b'</script>',1)[0]
                 frames = json.loads(replay)['frames']
@@ -651,6 +655,17 @@ class SandboxIntegration(unittest.TestCase):
                 self.assertGreater(other['merge_wait_steps'], 0)
                 self.assertTrue(any(f.get(other['key'],{}).get('link_id') == ids['merge_to_east']
                                     for f in run['frames'][max(run['tail_window']):]))
+
+    def test_empty_phases_excluded_from_preview_and_startup(self):
+        scenario = 'legacy-six-intersection-two-lane-v1'
+        draft = json.loads(self.read('/api/scenario-preview?scenario=' + scenario))
+        phases = draft['signals'][0]['configurable_phases']
+        self.assertEqual(phases, [1, 2, 4, 5])
+        self.command('load', status=400, scenario=scenario, phase_plans=[[0, [[i, 10] for i in range(6)]]])
+        loaded = self.command('load', scenario=scenario, phase_plans=[[0, [[i, 10] for i in phases]]])
+        self.assertEqual(loaded['startup_signals'][0]['configurable_phases'], phases)
+        first = self.command('step', count=1)
+        self.assertEqual(first['signals'][0]['fixed_order'], phases)
 
     def test_preset_preview_and_pre_run_plan(self):
         before = json.loads(self.read('/api/state'))

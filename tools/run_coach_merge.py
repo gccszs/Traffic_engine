@@ -27,7 +27,6 @@ def run_case(exe, scenario, ids, origin, ordinal, coach, seed, steps, *, probe=F
     with EngineClient(exe, scenario, seed=seed) as engine:
         receipt = engine.configure_coach_trial(main=main, ramp=ramp, outlet=outlet, target=origin,
                                                ordinal=ordinal, coach=coach, probe=probe)
-        engine.set_following('G', 0)
         cross = receipt['cross_id']
         for step in range(1,steps+1):
             engine.step(1)

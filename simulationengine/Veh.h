@@ -13,7 +13,8 @@ class CVeh
 {
 public:
 	int Veh_Type;
-    double BodyLengthM() const { return Veh_Type == 3 ? 14.0 : VEHICLE_LENGTH; }
+    static constexpr double CoachLengthM = 14.0;
+    double BodyLengthM() const { return Veh_Type == 3 ? CoachLengthM : VEHICLE_LENGTH; }
     int merge_tail_cross = -1;
     int last_lane_change = -100;
     bool TryMobil(int link, int lane, int cell, int next, double speed, bool required);
@@ -27,6 +28,11 @@ public:
     double MergeApproachSpeed(int link, int lane, int cell, double proposed) const;
     bool MergeOutletRoom(int link, int lane, int from_cross);
     bool RoadFootprintRoom(int link, int lane, int cell, double clearance = 2.5) const;
+    int ExitCell(int link, int lane) const;
+    bool ApproachIsGreen(int link) const;
+    // Fractional progress in road cells. Intersection cells use a different pitch.
+    double road_remainder = 0.0;
+    int RoadAdvance(double speed) const;
 	int Driver_Type;
 	double Rely_param;
 	int Current_Route_Array[MAX_ROUTE_LENGTH];	//route composed of link id, -1 means no link.
