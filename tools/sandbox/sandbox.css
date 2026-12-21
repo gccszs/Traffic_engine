@@ -592,6 +592,36 @@ body.map-fullscreen > .masthead,
 #district-form .district-actions button { flex:1 1 110px; padding-inline:6px; }
 #district-form .district-position { color:var(--info); font-size:13px; min-width:0; }
 #district-form .district-position input { margin-top:6px; }
+#district-edit-types { width:100%; margin:6px 0 10px; color:var(--accent); background:var(--active-bg); }
+#district-types { width:min(520px,96vw); max-width:none; max-height:94dvh; padding:0;
+  background:var(--panel); color:var(--text); border:1px solid var(--control-line); border-radius:14px;
+  box-shadow:0 18px 60px #0005; }
+#district-types::backdrop { background:#05101d99; }
+#district-types form { display:flex; flex-direction:column; max-height:92dvh; }
+#district-types header { padding:18px 20px 10px; }
+#district-types h2 { font-size:19px; }
+#district-types p, #district-types h3 { margin:6px 0 10px; font-size:13px; line-height:1.5; color:var(--muted); }
+#district-types h3 { margin:14px 0 4px; }
+#district-types .type-presets, #district-types footer { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+#district-types .type-presets button { min-height:30px; font-size:13px; padding:4px 9px; }
+#district-types-count { margin-left:auto; color:var(--accent); font-size:13px; font-weight:600; }
+#district-types .type-options { padding:0 20px 12px; overflow:auto; overscroll-behavior:contain; }
+#district-types label { display:grid; grid-template-columns:auto 1fr auto auto; gap:10px; align-items:center;
+  border-radius:6px; padding:8px 10px; margin:3px 0; cursor:pointer; font-size:14px; }
+#district-types label:has(:checked) { background:var(--active-bg); }
+#district-types label:has(:disabled) { opacity:.55; cursor:default; }
+#district-types label:hover:has(:enabled) { outline:1px solid var(--accent); }
+#district-types input { margin:0; min-height:0; width:16px; height:16px; }
+#district-types code { font-size:12px; color:var(--muted); }
+#district-types .way-count { min-width:4em; text-align:right; font-variant-numeric:tabular-nums; }
+#district-types footer { justify-content:flex-end; border-top:1px solid var(--line); padding:12px 20px; }
+#district-types footer button:first-child { margin-right:auto; }
+@media (max-width:460px) {
+  #district-types label { grid-template-columns:auto 1fr auto; row-gap:2px; }
+  #district-types code { grid-row:2; grid-column:2; }
+  #district-types footer { padding:10px; gap:4px; }
+  #district-types footer button { padding:6px; font-size:13px; }
+}
 #map-drawer .district-map { height:clamp(200px, 29vh, 315px); min-height:200px; }
 #map-drawer .district-files { margin-block:8px; }
 #map-drawer .drawer-head { flex-wrap:wrap; gap:4px; }

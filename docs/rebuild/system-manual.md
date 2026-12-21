@@ -319,7 +319,7 @@ P 编号从 1 开始，引擎 ID 从 0 开始。例如 P3 对应 ID 2。导出�
 2. 拖底图平移，滚轮或地图上的加减按钮缩放。地图获得焦点后也可用方向键和加减键。「查看选区」只把选框放回视野。拖动蓝框或四角会改变选区并清除旧预览。地图缩放与实时路网缩放相互独立。
 3. 需要精确定位时展开「精确输入选区坐标」。按西、南、东、北输入 WGS84 十进制度数，以英文逗号分隔，西经、南纬填负数。宽、高各不超过约 3 公里，纬度限 ±80°，不支持跨日期变更线。
 4. 要同时观察沙盘，点「悬浮」并拖动标题栏。点「全屏」或「展开大视图」精调边界。切回「返回悬浮」或「返回抽屉」时，选框和已有预览都会保留。拖动抽屉右缘可以调整宽度。
-5. 选好边界处理方式后点「先预览与审核」。核对来源、路段、路口和可用转向。切换「核对项目」查看未接入原因。「对照原图与中心线」显示蓝线和橙色连接节点，取消勾选可查看仿真车道。「显示修复后的接缝」只影响预览。
+5. 选好边界处理方式后点「先预览与审核」。在 OSM 选区中勾选道路等级，点「生成预览」。默认全选，匝道和服务道路可单独选择。点「调整道路等级」可重新筛选，并重置流量和信号设置。核对来源、路段、路口和可用转向。切换「核对项目」查看未接入原因。「对照原图与中心线」显示蓝线和橙色连接节点，取消勾选可查看仿真车道。「显示修复后的接缝」只影响预览。
 
 | 核对项 | 沙盘如何处理 | 解读时注意 |
 |---|---|---|
@@ -752,7 +752,7 @@ print(json.dumps(result["draft"], ensure_ascii=False, indent=2))
 | 路径后缀 | 输入和输出 |
 |---|---|
 | `/upload` | `filename`、`data_base64`，可附 `change_base64`。以原始文件字节做 Base64，不带 data URL 前缀。返回 `upload_id` |
-| `/preview` | `selection` 为西、南、东、北组成的字符串。可带 `upload_id` 或 `preset: "duboce"`，两者互斥。离线范围须在样例内。另可传 `allow_left`、`center_only`、`complete_edges`。只传旧 `preview_id` 和 `allow_left` 可重算 OSM 转向 |
+| `/preview` | `selection` 为西、南、东、北组成的字符串。可带 `upload_id` 或 `preset: "duboce"`，两者互斥。离线范围须在样例内。另可传 `allow_left`、`center_only`、`complete_edges` 和 `road_types`（非空、不重复的 OSM highway 值数组，默认全选）。返回 `road_type_counts` 为筛选前各类道路数量。用旧 `preview_id` 加 `road_types` 或 `allow_left` 可从原始选区重建，未指定的选项保持不变 |
 | `/screenshot` | `data_base64`，可附 `crop`（左、上、右、下四个整数像素坐标）、`auto_connect`、`center_only` 和 `allow_left`。省略 `auto_connect` 时仅带 `crop` 才自动连接 |
 | `/screenshot-review` | 只用于手动模式。传 `preview_id`、`reviews`、`connections`。每项审核填 `id`（整数 `way_id`）、`level`（`ground`、`elevated`、`ramp`、`unknown`）、布尔值 `reverse`。每条连接填 `from`、`to`。每次提交完整集合 |
 | `/compile` | `preview_id`，可附 `seed`（默认 723）和 `assignments`。每项填 `entry`、`exit`、`rate`。省略数组使用默认分配，传入数组后未列出的入口停用。成功后用 `job_id` 载入或试跑 |

@@ -145,6 +145,77 @@ class NeighborhoodTests(unittest.TestCase):
     def preview(self, **kwargs):
         return prepare_gates(neighborhood(self.elements, BOUNDS, **kwargs))
 
+    def test_road_types_filter_before_splitting_and_boundary_completion(self):
+        coords = [(-.001, 0), (0, 0), (.0006, 0), (.001, 0), (0, .001), (.0006, .001)]
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(coords, 1)]
+        ways = [dict(type='way', id=i, nodes=refs, tags={'highway': kind})
+                for i, (kind, refs) in enumerate([('primary', [1, 2, 3, 4]), ('service', [2, 5]),
+                                                   ('primary_link', [3, 6])], 10)]
+        bounds = (-.002, -.002, .0005, .002)
+        full = neighborhood(nodes + ways, bounds, complete_edges=True)
+        self.assertEqual(full['road_type_counts'], {'primary': 1, 'service': 1})
+        self.assertEqual(full['junctions'][0]['id'], '2')
+        filtered = neighborhood(nodes + ways, bounds, complete_edges=True, road_types=['primary'])
+        self.assertEqual(filtered['road_type_counts'], full['road_type_counts'])
+        self.assertEqual(filtered['junctions'], [])
+        self.assertEqual(len(filtered['roads']), 1)
+        self.assertEqual(filtered['roads'][0]['completed'][0]['node'], 4)
+        self.assertEqual(len(filtered['reference_paths']), 1)
+        self.assertEqual(filtered['movements'], [])
+
+    def test_road_types_reuse_original_data_and_preserve_turn_rules(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
+            with patch('sandbox_server.fetch_ways', return_value=self.elements) as fetch:
+                full = sandbox.preview_neighborhood(dict(selection=','.join(map(str, BOUNDS)),
+                                                          complete_edges=True, allow_left=True))
+                selected = ['secondary', 'tertiary']
+                filtered = sandbox.preview_neighborhood(dict(preview_id=full['preview_id'], road_types=selected))
+                self.assertTrue(filtered['allow_unmarked_left'])
+                self.assertEqual(filtered['road_type_counts'], full['road_type_counts'])
+                self.assertEqual(len(filtered['roads']), 13)
+                adjusted = sandbox.preview_neighborhood(dict(preview_id=filtered['preview_id'], allow_left=False))
+                self.assertEqual(adjusted['road_types'], selected)
+                self.assertEqual({r['tags']['highway'] for r in adjusted['roads']}, set(selected))
+                kept = {e['id'] for r in adjusted['roads'] for e in r['edges']}
+                self.assertTrue(all({m['source'], m['target']} <= kept for m in adjusted['movements']))
+                self.assertTrue(all(e['id'] in kept for e in adjusted['boundaries']['entries']))
+                restored = sandbox.preview_neighborhood(dict(preview_id=adjusted['preview_id'],
+                                                              road_types=sorted(HIGHWAYS)))
+                self.assertEqual(restored['roads'], full['roads'])
+                fetch.assert_called_once()
+
+    def test_road_type_input_validation_and_empty_result(self):
+        with TemporaryDirectory() as temp, closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
+            request = dict(selection=','.join(map(str, BOUNDS)), preset='duboce', complete_edges=True)
+            for invalid in (None, [], 'primary', ['cycleway'], ['primary', 'primary'], [{}], [1]):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, '道路等级'):
+                    sandbox.preview_neighborhood(dict(request, road_types=invalid))
+            empty = sandbox.preview_neighborhood(dict(request, road_types=['motorway']))
+            self.assertFalse(empty['roads'])
+            self.assertFalse(empty['boundaries']['entries'])
+            self.assertTrue(empty['road_type_counts']['residential'])
+            restored = sandbox.preview_neighborhood(dict(preview_id=empty['preview_id'], road_types=['residential']))
+            self.assertTrue(restored['roads'])
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_road_type_filter_applies_to_compiled_upload(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory() as temp, closing(Sandbox(exe, data_dir=temp)) as sandbox:
+            upload = sandbox.upload_neighborhood(dict(filename=FIXTURE.name,
+                                                      data_base64=b64encode(FIXTURE.read_bytes()).decode()))
+            preview = sandbox.preview_neighborhood(dict(selection=','.join(map(str, BOUNDS)),
+                                                         upload_id=upload['upload_id'], complete_edges=True,
+                                                         road_types=['residential']))
+            job = sandbox.compile_neighborhood({'preview_id': preview['preview_id']})
+            path = sandbox.map_jobs.artifact(job['job_id'], 'road.xml')
+            allowed = {w['id'] for w in self.elements if w['type'] == 'way'
+                       and w.get('tags', {}).get('highway') == 'residential'}
+            links = ET.parse(path).findall('Link')
+            self.assertTrue(links)
+            self.assertTrue(all(int(link.findtext('Object_Label').split('-')[1]) in allowed for link in links))
+            with EngineClient(exe, path.parent, seed=723) as engine:
+                self.assertGreater(engine.step(120)['exited_vehicles'], 0)
+
     def test_incoming_signal_requires_connected_approach_and_matching_direction(self):
         coords = [(-.001,0),(-.0001,0),(0,0),(.001,0),(0,-.001),(0,.001)]
         nodes = [dict(type='node', id=i, lon=x, lat=y) for i,(x,y) in enumerate(coords,1)]

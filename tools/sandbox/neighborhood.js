@@ -374,6 +374,7 @@
     map.classList.toggle('is-image', enabled);
     $('tiles').hidden = $('coordinate').hidden = $('bounds').disabled = enabled;
     $('image-mode').hidden = !enabled;
+    $('type-hint').hidden = enabled;
     const manual = enabled && !$('auto-connect').checked;
     $('border-mode').hidden = $('left-rule').hidden = $('quick').hidden = manual;
     $('hint').hidden = manual;
@@ -486,7 +487,7 @@
     drag = undefined;
     const controls = ['quick', 'bounds', 'plus', 'minus', 'file', 'change', 'image', 'preview', 'run', 'left', 'duboce', 'online', 'review-save', 'review-join', 'review-clear', 'auto-connect', 'border', 'start'];
     controls.forEach(id => { $(id).disabled = true; });
-    $('signals').inert = $('routes').inert = true;
+    $('edit-types').disabled = $('signals').inert = $('routes').inert = true;
     try {
       if (frame && frame.map_api_version !== 2) {
         throw new Error('地图界面与服务版本不匹配。请使用新版沙盘地址，或保存当前录制后重启沙盘服务并刷新页面。');
@@ -498,7 +499,7 @@
       busy = false;
       $('search').inert = $('home').disabled = false;
       controls.forEach(id => { $(id).disabled = false; });
-      $('signals').inert = $('routes').inert = false;
+      $('edit-types').disabled = $('signals').inert = $('routes').inert = false;
       if (preview) checkRoutes(); else $('run').disabled = $('start').disabled = true;
       $('quick').textContent = preview ? '按当前配置试跑' : '框选并试跑';
       $('preview').textContent = preview ? '重新预览' : '先预览与审核';
@@ -568,14 +569,92 @@
     void perform(previewSelection);
   };
 
-  async function previewSelection() {
+  const grades = [
+    ['motorway', '高速公路'], ['trunk', '重要干线道路'], ['primary', '主要道路'],
+    ['secondary', '次要道路'], ['tertiary', '三级道路'], ['unclassified', '普通通行道路'],
+    ['residential', '居住区道路']
+  ];
+  const typeNames = new Map([
+    ...grades, ...grades.slice(0, 5).map(([type, name]) => [type + '_link', name + '连接道']),
+    ['living_street', '低速生活道路'], ['service', '服务道路'], ['road', '等级未明确']
+  ]);
+
+  async function chooseRoadTypes(data, quick) {
+    const counts = data.road_type_counts;
+    if (!counts) throw new Error('请重启新版沙盘服务以使用道路等级筛选。');
+    if (!Object.keys(counts).length) {
+      showPreview(data);
+      return false;
+    }
+    const dialog = $('types'), options = [];
+    $('types-roads').replaceChildren();
+    $('types-extra').replaceChildren();
+    for (const [type, name] of typeNames) {
+      const grade = grades.findIndex(([id]) => id === type) + 1;
+      const count = counts[type] ?? 0;
+      if (!grade && !count) continue;
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = type;
+      input.disabled = !count;
+      input.checked = !!count && data.road_types.includes(type);
+      const code = document.createElement('code'), total = document.createElement('span');
+      code.textContent = type;
+      total.className = 'way-count';
+      total.textContent = count + ' 条';
+      label.append(input, (grade ? grade + ' 级 · ' : '') + name, code, total);
+      $(grade ? 'types-roads' : 'types-extra').append(label);
+      options.push(input);
+    }
+    $('types-extra-title').hidden = !$('types-extra').childElementCount;
+    $('types-help').textContent = '数量按选区内的 OSM 原始道路统计，切分后路段数可能变化。' +
+      (data === preview ? '更改等级会重建路网，并重置入口流量和信号设置。' : '');
+    $('types-run').hidden = !quick;
+    $('types-preview').classList.toggle('primary', !quick);
+    const chosen = () => options.filter(input => input.checked).map(input => input.value);
+    function update() {
+      const total = chosen().reduce((n, key) => n + counts[key], 0);
+      $('types-count').textContent = total ? '已选 ' + total + ' 条道路' : '请至少选一类道路';
+      $('types-preview').disabled = $('types-run').disabled = !total;
+    }
+    function select(test) {
+      for (const input of options) input.checked = !input.disabled && test(input.value);
+      update();
+    }
+    $('types-all').onclick = () => select(() => true);
+    $('types-main').onclick = () => select(type => grades.slice(0, 5).some(([id]) => id === type));
+    $('types-none').onclick = () => select(() => false);
+    dialog.onchange = update;
+    update();
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    await new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+    if (!['preview', 'run'].includes(dialog.returnValue)) {
+      $('feedback').textContent = '已取消筛选，保留原有选区。';
+      return false;
+    }
+    const types = chosen();
+    const changed = Object.keys(counts).some(key => types.includes(key) !== data.road_types.includes(key));
+    if (changed) {
+      $('feedback').textContent = '正在按所选等级重建路网…';
+      data = await apiPost('/api/roadnet/neighborhood/preview',
+        {preview_id:data.preview_id, road_types:types}, 90000);
+    }
+    if (data !== preview) showPreview(data);
+    return dialog.returnValue === 'run';
+  }
+
+  $('edit-types').onclick = () => perform(() => chooseRoadTypes(preview, false));
+
+  async function previewSelection(quick = false) {
     clearPreview();
     if (screenshot) {
       $('feedback').textContent = '正在提取截图选区内的道路…';
       showPreview(await apiPost('/api/roadnet/neighborhood/screenshot',
         {data_base64: screenshot.bytes, crop, auto_connect: $('auto-connect').checked, allow_left: $('left').checked,
          center_only: $('border').value === 'drop'}, 60000));
-      return;
+      return quick;
     }
     $('feedback').textContent = '正在分析选区道路…';
     const data = {selection: $('bounds').value.trim(), allow_left: $('left').checked,
@@ -590,7 +669,7 @@
     const changed = result.bounds.some((value, i) => Math.abs(value - bounds[i]) > 1e-7);
     if (changed) fit(result.bounds);
     else paintMap();
-    showPreview(result);
+    return chooseRoadTypes(result, quick);
   }
 
   $('left').onchange = () => perform(async () => {
@@ -700,7 +779,7 @@
     if (!seed.checkValidity()) throw new Error('请检查顶部随机种子。');
     const guard = {session_id:frame.session_id, expected_revision:frame.revision,
       seed:seed.value === '' ? 723 : seed.valueAsNumber};
-    if (!preview && quick) await previewSelection();
+    if (!preview && quick && !(await previewSelection(true))) return;
     if (!preview || !checkRoutes()) {
       throw new Error('没有有效的入口流量。请扩大选区、检查转向或调整下方出入口。');
     }
@@ -779,7 +858,8 @@
     const node = id => junctions.find(junction => junction.id === id)?.point;
     if ($('category').value === 'roads') return roads.map(road => ({
       label: road.name + ' · ' + road.way_id, point: road.points[Math.floor(road.points.length / 2)],
-      detail: cropDescription(road) + '道路 ' + (road.road_source ?? '原始数据') + '。层级 ' + road.layer + '（' + road.layer_source +
+      detail: (road.tags?.highway ? '道路等级为' + typeNames.get(road.tags.highway) + '（' + road.tags.highway + '）。' : '') +
+        cropDescription(road) + '道路 ' + (road.road_source ?? '原始数据') + '。层级 ' + road.layer + '（' + road.layer_source +
         '）。方向（' + road.direction_source + '）。' + road.edges.map(edge => (edge.sign === 1 ? '正向' : '反向') +
         ' ' + edge.lanes + ' 车道（' + edge.lane_source + '），' + Math.round(edge.speed_mps * 3.6) +
         ' km/h（' + edge.speed_source + '）').join('；')
@@ -900,6 +980,13 @@
 
   function showPreview(data) {
     preview = data;
+    $('edit-types').hidden = !data.road_type_counts || !Object.keys(data.road_type_counts).length;
+    if (!$('edit-types').hidden) {
+      const available = Object.keys(data.road_type_counts);
+      const active = available.filter(key => data.road_types.includes(key));
+      $('edit-types').textContent = '调整道路等级 · ' + (active.length === available.length
+        ? '全部 ' + active.length + ' 类' : active.map(key => typeNames.get(key)).join('、'));
+    }
     renderSignalEditor(data);
     showRoutes(data.boundaries);
     $('result').hidden = false;

@@ -74,7 +74,15 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await page.locator('#import-panel #import-form').count(), 1);
     await click('#district-float');
     await click('#district-duboce');
+    await page.locator('#district-types[open]').waitFor();
+    assert.equal(await page.locator('#district-types-roads input').count(), 7);
+    assert.ok(await page.locator('#district-types-run').isHidden());
+    await click('#district-types-none');
+    assert.ok(await page.locator('#district-types-preview').isDisabled());
+    await click('#district-types-all');
+    await click('#district-types-preview');
     await page.locator('#district-result').waitFor({state: 'visible'});
+    assert.match(await page.locator('#district-summary').innerText(), /47 段道路/u);
     const bounds = () => page.locator('#district-bounds').inputValue();
     const before = await bounds();
     const box = await page.locator('#district-studio').boundingBox();
@@ -87,6 +95,20 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-wide');
     assert.equal(await bounds(), before);
     assert.ok(await page.locator('#district-result').isVisible());
+    await click('#district-edit-types');
+    await click('#district-types-none');
+    await click('#district-types input[value="secondary"]');
+    await click('#district-types input[value="tertiary"]');
+    await click('#district-types-preview');
+    await page.locator('#district-summary').filter({hasText: '13 段道路'}).waitFor();
+    await click('#district-left');
+    await page.locator('#district-result').waitFor({state:'visible'});
+    await click('#district-edit-types');
+    assert.equal(await page.locator('#district-types input:checked').count(), 2);
+    await click('#district-types-all');
+    await page.keyboard.press('Escape');
+    await page.locator('#district-types').waitFor({state:'hidden'});
+    assert.match(await page.locator('#district-summary').innerText(), /13 段道路/u);
     await click('#district-wide');
     await click('#district-collapse');
     assert.equal(await bounds(), before);
@@ -101,9 +123,18 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.notEqual(await bounds(), before);
     assert.equal(await page.locator('#district-result').isVisible(), false);
     await click('#district-duboce');
-    await page.locator('#district-result').waitFor({state: 'visible'});
+    await page.locator('#district-types[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#district-types').waitFor({state:'hidden'});
+    await page.locator('#district-quick:enabled').waitFor();
+    assert.equal(await page.locator('#district-result').isVisible(), false);
+    assert.equal((await state()).run, paused.run);
 
     await click('#district-quick');
+    await click('#district-types-main');
+    assert.equal(await page.locator('#district-types input[value="service"]').isChecked(), false);
+    assert.equal(await page.locator('#district-types input[value="residential"]').isChecked(), false);
+    await click('#district-types-run');
     await page.waitForFunction(() => !pending && frame.mode === 'running' && frame.state.generated_vehicles > 0,
       null, {timeout: 45000});
     await click('#pause');

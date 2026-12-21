@@ -30,7 +30,7 @@ from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
-from osm_neighborhood import MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
+from osm_neighborhood import HIGHWAYS, MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
 from neighborhood_compile import prepare_gates, configure_signals
 from model_formula import compile_formula, green_seconds
 from uuid import uuid4
@@ -633,7 +633,7 @@ class Sandbox:
         return self.save_neighborhood_preview(bounds, base, source, preview)
 
     def preview_neighborhood(self, request):
-        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only', 'complete_edges'}
+        if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only', 'complete_edges', 'road_types'}
                 or type(request.get('complete_edges', False)) is not bool
                 or (request.get('complete_edges') and request.get('center_only'))
                 or type(request.get('center_only', True)) is not bool
@@ -641,11 +641,17 @@ class Sandbox:
                 or ('preset' in request and request['preset'] != 'duboce')
                 or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
+        road_types = request.get('road_types')
+        if 'road_types' in request and (
+                not isinstance(road_types, list) or not 1 <= len(road_types) <= len(HIGHWAYS)
+                or any(not isinstance(t, str) or t not in HIGHWAYS for t in road_types)
+                or len(set(road_types)) != len(road_types)):
+            raise ValueError('请选择至少一种有效的道路等级，不可重复。')
         allow_left = request.get('allow_left', False)
         complete_edges = request.get('complete_edges', False)
         center_only = request.get('center_only', not complete_edges)
         if 'preview_id' in request:
-            if set(request) - {'preview_id', 'allow_left'} or not isinstance(request['preview_id'], str):
+            if set(request) - {'preview_id', 'allow_left', 'road_types'} or not isinstance(request['preview_id'], str):
                 raise ValueError('需要有效的预览编号。')
             with self.changed:
                 previous = self.neighborhood_previews.get(request['preview_id'])
@@ -653,9 +659,12 @@ class Sandbox:
                 raise ValueError('预览已过期，请重新选区。')
             bounds, elements, source, previous_preview = previous
             if bounds is None:
-                raise ValueError('截图没有原始转向数据，无法应用左转选项。')
+                raise ValueError('截图没有 OSM 道路等级和原始转向数据。')
             center_only = previous_preview['center_only']
             complete_edges = previous_preview['complete_edges']
+            allow_left = request.get('allow_left', previous_preview['allow_unmarked_left'])
+            if road_types is None:
+                road_types = previous_preview['road_types']
         else:
             bounds = osm_selection(request.get('selection'))
             source = 'OpenStreetMap'
@@ -687,7 +696,7 @@ class Sandbox:
                         elements = read_extract(DUBOCE_EXTRACT.read_bytes(), DUBOCE_EXTRACT.name)
                         source = DUBOCE_SOURCE
         preview = neighborhood(elements, bounds, source=source, allow_left=allow_left,
-                               center_only=center_only, complete_edges=complete_edges)
+                               center_only=center_only, complete_edges=complete_edges, road_types=road_types)
         preview['allow_unmarked_left'] = allow_left
         result = self.save_neighborhood_preview(bounds, elements, source, preview)
         if source == DUBOCE_SOURCE and 'preview_id' not in request:

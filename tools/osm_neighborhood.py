@@ -267,7 +267,11 @@ def extend_way(cut, refs, coords, nodes, references, bounds, project, lon_scale)
 
 
 def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
-                 center_only=False, complete_edges=False):
+                 center_only=False, complete_edges=False, road_types=None):
+    selected = HIGHWAYS if road_types is None else set(road_types)
+    if not selected or not selected <= HIGHWAYS:
+        raise ValueError('请至少选择一种支持的道路等级。')
+    type_counts = Counter()
     if len(elements) > MAX_ELEMENTS:
         raise ValueError('文件元素超过 30 万，请先裁剪到城区范围。')
     w, s, e, n = bounds
@@ -297,7 +301,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
     if complete_edges:
         for way in ways:
             refs = way.get('nodes', [])
-            if isinstance(refs, list) and way.get('tags', {}).get('highway') in HIGHWAYS:
+            if isinstance(refs, list) and way.get('tags', {}).get('highway') in selected:
                 references.update({ref for ref in refs if type(ref) is int})
     touches = Counter()
     seen_ways = set()
@@ -338,6 +342,11 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
         if not signs or any(('oneway' in key or 'access' in key or 'motorcar' in key or 'vehicle' in key)
                             and key.endswith(':conditional') for key in tags):
             note('road', way_id, '可变或有条件通行方向需要人工确认。', start_point)
+            continue
+        # Count each eligible OSM way once, before splitting it into directed segments.
+        # Excluded ways must not create junctions or affect the connected component.
+        type_counts[tags['highway']] += 1
+        if tags['highway'] not in selected:
             continue
         if any(point is None for point in coords):
             note('road', way_id, '部分节点缺少坐标，缺口两侧保持断开。', start_point)
@@ -591,6 +600,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                     movement.update(enabled=False, reason='同一入口有多个同类方向，试跑只能接入其中一个。')
 
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
+                road_types=sorted(selected), road_type_counts=dict(type_counts),
                 reference_size=project((e, n)),
                 reference_paths=[[points[node] for node in run] for _, _, _, run in pieces],
                 issues=issues, attribution='© OpenStreetMap contributors', center_only=center_only,
