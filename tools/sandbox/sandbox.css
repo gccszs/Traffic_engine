@@ -224,7 +224,7 @@ aside { display: grid; gap: 12px; }
 #district-box span::before { content:""; position:absolute; inset:var(--hit-pad,-13px); }
 #district-box span:hover { background:#56d6ff; box-shadow:0 0 0 5px #0078b944; }
 #district-duboce, #district-expand { padding:4px 7px; font-size:12px; }
-body:has(#district-studio[open]) { overflow:hidden; }
+body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 #district-studio { position:fixed; inset:0; width:100%; max-width:none; height:100dvh; max-height:none;
   padding:0; margin:0; border:0; background:#0d1825; color:#e1edf7; }
 #district-studio[open] { display:grid; grid-template-columns:minmax(0,1fr) clamp(300px,28vw,390px);
@@ -232,17 +232,45 @@ body:has(#district-studio[open]) { overflow:hidden; }
 #district-studio > header { grid-column:1/-1; display:flex; align-items:center; gap:18px; padding:12px 20px;
   background:#162538; border-bottom:1px solid var(--line); }
 #district-studio h2 { font-size:18px; margin:0; }
-#district-studio header span, #district-studio kbd { font-size:13px; color:var(--muted); }
-#district-collapse { margin-left:auto; }
-#district-studio #district-stage { padding:0 16px; display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+#district-studio header span { font-size:13px; color:var(--muted); }
+.district-window-actions { display:flex; align-items:center; gap:5px; margin-left:auto; }
+#district-studio .district-window-actions button, #district-float { padding:5px 8px; min-height:32px; font-size:13px; }
+#district-studio #district-close { font-size:20px; line-height:1; min-width:32px; }
+#district-studio:not(.tool-wide) {
+  inset:auto; margin:0; width:min(700px,calc(100vw - 24px)); height:min(560px,calc(100dvh - 24px));
+  grid-template-columns:minmax(0,1fr) 272px; border-radius:12px; border:1px solid #47627e;
+  z-index:32; box-shadow:0 12px 35px #0009; overflow:hidden;
+}
+#district-studio[data-front=true] { z-index:34; }
+#district-studio:not(.tool-wide) header { padding:9px 12px; gap:6px; }
+#district-studio:not(.tool-wide) header span { display:none; }
+#district-studio:not(.tool-wide) h2 { font-size:16px; }
+#district-studio:not(.tool-wide) h2::before { content:"⠿"; color:#8ab5d8; margin-right:8px; }
+#district-studio:not(.tool-wide) .district-import { padding:10px; }
+#district-studio:not(.tool-wide) #district-stage { padding:0 10px; }
+#district-studio .district-heading h3 { margin:0; font-size:16px; }
+#district-studio .district-files { margin:8px 0; }
+#district-studio .district-import input:not([type=checkbox]) { max-width:100%; min-width:0; }
+#district-studio .district-map-foot p { margin:0; }
+#district-studio .district-window-actions { flex-shrink:0; }
+#district-studio .district-map-foot a { white-space:nowrap; }
+#district-studio .district-heading .district-window-actions { display:none; }
+
+#district-studio #district-stage { min-height:0; padding:0 16px; display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
 #district-studio #district-map { height:100%; min-height:0; }
-#district-studio .district-import { overflow:auto; padding:16px; margin:0; background:#142233; border-left:1px solid var(--line); }
-#district-studio #district-expand { display:none; }
+#district-studio .district-import { container-type:inline-size; min-width:0; font-size:13px; overflow-wrap:anywhere;
+  overflow:auto; padding:16px; margin:0; background:#142233; border-left:1px solid var(--line); }
+
 #district-studio .district-sources { display:grid; grid-template-columns:minmax(0,1fr); }
 #district-studio #district-form { border-top:1px solid var(--line); margin-top:16px; padding-top:16px; }
 #district-studio .district-map-foot { padding:3px 0; }
 @media (max-width:700px) {
-  #district-studio[open] { grid-template-columns:minmax(0,1fr); grid-template-rows:auto 52dvh minmax(0,1fr); }
+  #district-studio[open], #district-studio[open]:not(.tool-wide) {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:auto 52% minmax(0,1fr);
+  }
+  #district-studio:not(.tool-wide) { height:min(690px,calc(100dvh - 24px)); }
+  #district-studio > header { flex-wrap:wrap; }
+  #district-studio .district-map-foot { margin:2px 0; }
   #district-studio > header { padding:8px 12px; gap:4px; }
   #district-studio header span, #district-studio #district-map-help { display:none; }
   #district-studio #district-stage { padding:0 8px; }
@@ -563,7 +591,7 @@ body.map-fullscreen > .masthead,
 #map-drawer .district-import .muted { line-height:1.5; margin-block:5px; }
 @container (max-width:244px) {
   #map-drawer .district-map { height:210px; }
-  #map-drawer .district-heading button { width:100%; padding-inline:3px; }
+  #map-drawer .district-heading button { padding-inline:4px; }
   #district-form .district-actions button { flex:1 1 80px; padding-inline:4px; font-size:13px; }
   #district-quick:not(:only-child) { overflow-wrap:anywhere; }
 }

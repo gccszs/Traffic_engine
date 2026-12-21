@@ -30,29 +30,63 @@
     if (screenshot) paintMap();
     else fitView();
   }
-  $('expand').onclick = () => {
-    drawerScroll = drawer.querySelector('.drawer-content').scrollTop;
-    studio.append(stage, panel);
-    studio.showModal();
+  // The non-modal dialog must not inherit the drawer's clipping or hidden state.
+  const dock = document.createComment('district-import');
+  panel.before(dock);
+  document.body.append(studio);
+  const bringToFront = setupFloatingPanel(studio);
+  let opener;
+  function showStudio(wide) {
+    if (!studio.open) {
+      drawerScroll = drawer.querySelector('.drawer-content').scrollTop;
+      opener = wide ? $('expand') : $('float');
+      studio.append(stage, panel);
+      setDrawer('map', false);
+    } else {
+      studio.close();
+    }
+    studio.classList.toggle('tool-wide', wide);
+    studio.style.left = studio.style.top = '';
+    $('wide').textContent = wide ? '返回悬浮' : '展开大视图';
+    $('wide').setAttribute('aria-pressed', String(wide));
+    if (wide) studio.showModal();
+    else {
+      studio.show();
+      floatPlacement(studio);
+      bringToFront();
+    }
     refitView();
-    $('collapse').focus({preventScroll:true});
-  };
+    $('wide').focus({preventScroll:true});
+  }
   function leaveStudio() {
     if (!studio.open) return;
     studio.close();
-    studio.after(panel);
+    dock.after(panel);
     slot.after(stage);
+    needsFit = true;
+  }
+  function returnToDrawer() {
+    leaveStudio();
+    setDrawer('map', true);
     refitView();
     drawer.querySelector('.drawer-content').scrollTop = drawerScroll;
-    $('expand').focus({preventScroll:true});
+    opener.focus({preventScroll:true});
   }
-  $('collapse').onclick = leaveStudio;
-  studio.oncancel = event => { event.preventDefault(); leaveStudio(); };
+  $('expand').onclick = () => showStudio(true);
+  $('float').onclick = () => showStudio(false);
+  $('wide').onclick = () => showStudio(!studio.classList.contains('tool-wide'));
+  $('collapse').onclick = returnToDrawer;
+  $('close').onclick = () => {
+    leaveStudio();
+    document.getElementById('map-drawer-toggle').focus({preventScroll:true});
+  };
+  studio.addEventListener('dock', leaveStudio);
+  studio.oncancel = event => { event.preventDefault(); returnToDrawer(); };
   studio.onkeydown = event => {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      leaveStudio();
+      returnToDrawer();
     }
   };
   $('fit').onclick = refitView;

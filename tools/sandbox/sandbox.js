@@ -504,11 +504,13 @@ function setupFloatingPanel(panel) {
     if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) panel.floatPosition = saved;
   } catch {}
   let dragWindow;
-  panel.addEventListener('pointerdown', () => {
+  const bringToFront = () => {
     if (floatedFront) delete floatedFront.dataset.front;
     floatedFront = panel;
     panel.dataset.front = 'true';
-  });
+  };
+  panel.addEventListener('pointerdown', bringToFront);
+  panel.addEventListener('focusin', bringToFront);
   handle.addEventListener('pointerdown', event => {
     if (event.button !== 0 || event.target.closest('button') || panel.classList.contains('tool-wide')) return;
     const rect = panel.getBoundingClientRect();
@@ -528,6 +530,7 @@ function setupFloatingPanel(panel) {
     try { localStorage.setItem(`simengpi.tool.position.${panel.id}`,JSON.stringify(panel.floatPosition)); } catch {}
   });
   addEventListener('resize', () => floatPlacement(panel));
+  return bringToFront;
 }
 
 function setSignalSize(wide) {
@@ -1530,6 +1533,7 @@ function renderWatch() {
 
 function setDrawer(which, open) {
   if (which === 'map' && replayFrames) return;
+  if (which === 'map' && open && element('district-studio')?.open) element('district-studio').dispatchEvent(new Event('dock'));
   element(`${which}-drawer`).hidden = !open;
   element(`${which}-drawer-toggle`).setAttribute('aria-expanded', String(open));
 }
