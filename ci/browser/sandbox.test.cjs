@@ -49,7 +49,10 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await page.goto(url);
     const click = selector => page.locator(selector).click();
     const state = () => page.evaluate(() => ({run: frame.run_id, step: frame.state.step, viewport}));
-    await page.waitForFunction(() => !document.querySelector('#step').disabled);
+    // The button is initially enabled in HTML, before the first state request finishes.
+    const waitForLiveFrame = () => page.waitForFunction(() =>
+      typeof frame !== 'undefined' && frame?.state && document.querySelector('#step:enabled') !== null);
+    await waitForLiveFrame();
     await click('#zoom-in');
     const starting = await state();
     await click('#run');
@@ -64,7 +67,7 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.deepEqual(paused.viewport, starting.viewport);
     assert.ok(paused.step > starting.step);
     await page.reload();
-    await page.waitForFunction(() => !document.querySelector('#step').disabled);
+    await waitForLiveFrame();
     assert.equal(await page.locator('html').getAttribute('data-skin'), 'day');
 
     await click('#map-drawer-toggle');
@@ -146,7 +149,7 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('button[data-skin="iris"]');
     await page.keyboard.press('Escape');
     await click('#replay-return-direct');
-    await page.waitForFunction(() => !document.querySelector('#step').disabled);
+    await waitForLiveFrame();
     assert.deepEqual((await state()).run, live.run);
     assert.equal((await state()).step, live.step);
     assert.deepEqual(pageErrors, []);
