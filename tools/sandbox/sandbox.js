@@ -38,10 +38,46 @@ let historyVehicleSamples = 0;
 const MAX_HISTORY_VEHICLE_SAMPLES = 18000;
 const watched = new Map(), watchRows = new Map();
 let followVehicle;
-const watchColor=item=>compareColors[item.number-1]??('hsl('+((item.number*137)%360)+' 80% 73%)');
+const watchColor=item=>compareColors[item.number-1] ??
+  ('hsl('+((item.number*137)%360)+' 80% '+(document.documentElement.dataset.skin==='day'?'34%':'73%')+')');
 const WATCH_OBJECT_LIMIT = 100;
 const greenWatchSteps = 5;
-const compareColors = ['#7bd0ff','#ffd075','#bcadff','#7ee4ae'];
+const skinChoices = [...element('skins').querySelectorAll('[data-skin]')];
+const skinKey = 'simengpi.sandbox.skin';
+let paintColors, compareColors;
+
+function setSkin(id) {
+  const choice = skinChoices.find(button => button.dataset.skin === id) ?? skinChoices[0];
+  const root = document.documentElement;
+  root.dataset.skin = choice.dataset.skin;
+  for (const button of skinChoices) button.setAttribute('aria-pressed', String(button === choice));
+  element('skin-toggle').title = '切换沙盘主题 · ' + choice.textContent;
+  // Resolve CSS tokens once per switch, never in the per-vehicle draw loop.
+  const style = getComputedStyle(root);
+  const keys = ['map-bg','dot','road','edge','lane','selected','highlight','grid','line','muted','text','info','warning'];
+  paintColors = Object.fromEntries(keys.map(key => [key,style.getPropertyValue('--'+key).trim()]));
+  compareColors = root.dataset.skin === 'day' ? ['#0062a6','#975100','#7349ab','#02745a'] :
+    ['#7bd0ff','#ffd075','#bcadff','#7ee4ae'];
+}
+let initialSkin;
+try { initialSkin = localStorage.getItem(skinKey); } catch {}
+setSkin(initialSkin);
+for (const button of skinChoices) {
+  button.onclick = () => {
+    setSkin(button.dataset.skin);
+    try { localStorage.setItem(skinKey,button.dataset.skin); }
+    catch { element('skin-note').textContent = '浏览器禁止存储，主题只在本页生效。'; }
+    drawMap();
+    drawTrend();
+    if (frame?.state) {
+      for (const [key,row] of watchRows) {
+        const item = watched.get(key);
+        if (item) row.row.style.setProperty('--object-color',watchColor(item));
+      }
+      renderWatch();
+    }
+  };
+}
 let thumbnailCamera, gridVisible = false;
 let speedView, speedScaleKey, speedScaleMax = 0;
 let observationDownloading = false;
@@ -598,10 +634,10 @@ function phaseDiagram(phase,geometry,ySign) {
     if(incoming===undefined)continue;
     sides.add(dirs[(Math.round(incoming*4/Math.PI)+8)%8]);
     const outgoing=bearing(lines.get(a.exit_link_id),false);
-    const color='#7ee4ce';
+    const color='var(--accent)';
     if(outgoing===undefined){
       incomplete=true;
-      path('M'+point(incoming,27)+' L'+point(incoming,5)+' M'+point(incoming,11,4)+' L'+point(incoming,5)+' L'+point(incoming,11,-4),'#8cb6d7');
+      path('M'+point(incoming,27)+' L'+point(incoming,5)+' M'+point(incoming,11,4)+' L'+point(incoming,5)+' L'+point(incoming,11,-4),'var(--info)');
     }else{
       path('M'+point(incoming,27,-3)+' L'+point(incoming,9,-3)+' Q0 0 '+point(outgoing,9,3)+' L'+point(outgoing,25,3)+' M'+point(outgoing,19,-1)+' L'+point(outgoing,25,3)+' L'+point(outgoing,19,7),color);
     }
@@ -1347,7 +1383,7 @@ function renderWatchCard(row,item,key,readings,vehicle,departed) {
     previous=step;
   }
   chart.stroke();
-  chart.fillStyle='#bacdda';chart.font='19px sans-serif';
+  chart.fillStyle=paintColors.muted;chart.font='19px sans-serif';
   chart.fillText(start+'–'+last.step+' 步',4,64);
   row.spark.title='速度范围 0–'+peak.toFixed(1)+' '+unit.label+' · 仿真步 '+start+'–'+last.step;
   row.spark.setAttribute('aria-label',row.spark.title);
@@ -1932,25 +1968,25 @@ function coachChart(svg, samples, step, field, title, unit) {
   const cap = Math.max(1, Math.ceil(Math.max(0,...valid.map(s=>s[field]))));
   const x = t=>38+(t-lo)/(hi-lo)*301;
   const y = v=>84-v/cap*57;
-  const text = (a,b,s) => put('text',{x:a,y:b,fill:'#c4d7e8','font-size':10},s);
+  const text = (a,b,s) => put('text',{x:a,y:b,fill:'var(--muted)','font-size':10},s);
   text(9,15,`${title}（${unit}）`);
   for (const tick of [0,cap/2,cap]) {
-    put('line',{x1:38,y1:y(tick),x2:339,y2:y(tick),stroke:'#324c62'});
+    put('line',{x1:38,y1:y(tick),x2:339,y2:y(tick),stroke:'var(--line)'});
     text(8,y(tick)+4,`${tick}`);
   }
   text(37,103,`${lo}`);
   text(307,103,`${hi} 步`);
   const cursor = x(step);
-  put('line',{x1:cursor,x2:cursor,y1:23,y2:86,stroke:'#ffcf71','stroke-dasharray':'3 3'});
+  put('line',{x1:cursor,x2:cursor,y1:23,y2:86,stroke:'var(--warning)','stroke-dasharray':'3 3'});
   if (!valid.length) { text(106,62,'这辆车暂无有效采样'); return; }
   let path='', previous;
   for (const sample of valid) {
     const a=x(sample.step), b=y(sample[field]);
     path += `${previous===sample.step-1?'L':'M'}${a},${b} `;
-    if (previous!==sample.step-1) put('circle',{cx:a,cy:b,r:1.4,fill:'#72cffb'});
+    if (previous!==sample.step-1) put('circle',{cx:a,cy:b,r:1.4,fill:'var(--info)'});
     previous=sample.step;
   }
-  put('path',{d:path,fill:'none',stroke:'#72cffb','stroke-width':1.8});
+  put('path',{d:path,fill:'none',stroke:'var(--info)','stroke-width':1.8});
 }
 
 function renderCoachObservation() {
@@ -2081,12 +2117,12 @@ function drawTrend() {
     trendCtx.beginPath();
     trendCtx.moveTo(left, y);
     trendCtx.lineTo(right, y);
-    trendCtx.strokeStyle = '#304256';
+    trendCtx.strokeStyle = paintColors.line;
     trendCtx.stroke();
-    trendCtx.fillStyle = '#a2b7ca';
+    trendCtx.fillStyle = paintColors.muted;
     trendCtx.fillText(String(line * maximum / 4), left - 6, y);
   }
-  trendCtx.fillStyle = '#a2b7ca';
+  trendCtx.fillStyle = paintColors.muted;
   const divisions = Math.min(last - first, Math.max(1, Math.floor((right-left)/90)));
   for (let i = 0; i <= divisions; i++) {
     const step = first + Math.round((last-first)*i / Math.max(1,divisions));
@@ -2094,7 +2130,7 @@ function drawTrend() {
     trendCtx.textAlign = i === divisions ? 'right' : i ? 'center' : 'left';
     trendCtx.fillText(String(step), x, bottom+13);
   }
-  for (const [key, color] of [['active', '#6bc4ff'], ['stationary', '#ffd070']]) {
+  for (const [key, color] of [['active', paintColors.info], ['stationary', paintColors.warning]]) {
     const points = observations.map(sample => [
       left + (sample.step - first) * (right - left) / Math.max(last - first, 1),
       bottom - (sample[key] ?? 0) * (bottom - top) / maximum,
@@ -2295,12 +2331,12 @@ function drawCoordinateGrid(width,height,scale,ySign) {
     if (isX) { ctx.moveTo(px,0); ctx.lineTo(px,height); }
     else { ctx.moveTo(0,py); ctx.lineTo(width,py); }
     ctx.lineWidth = value===0 ? 1.5 : 1;
-    ctx.strokeStyle = value===0 ? 'rgba(134,221,255,.67)' : 'rgba(119,198,247,.32)';
+    ctx.strokeStyle = paintColors.grid + (value===0 ? 'b0' : '54');
     ctx.stroke();
     const label = String(value);
     if ((isX && px>30 && px+ctx.measureText(label).width+4<width) || (!isX && py>=24 && py<height-24)) {
       const x=isX?px+3:4, y=isX?13:py-3;
-      ctx.strokeStyle='#112434'; ctx.lineWidth=3;
+      ctx.strokeStyle=paintColors['map-bg']; ctx.lineWidth=3;
       ctx.strokeText(label,x,y);
       ctx.fillText(label,x,y);
     }
@@ -2308,7 +2344,7 @@ function drawCoordinateGrid(width,height,scale,ySign) {
   ctx.save();
   ctx.setLineDash([]);
   ctx.font='11px "Segoe UI", sans-serif';
-  ctx.fillStyle='#d2efff';
+  ctx.fillStyle=paintColors.text;
   const lead = start => Math.ceil(start/gap)*gap;
   for(let x=lead(x0);x<=x1;x+=gap)paint(mapToScreen(x/factor,0)[0],0,x,true);
   for(let y=lead(Math.min(y0,y1));y<=Math.max(y0,y1);y+=gap)paint(0,mapToScreen(0,y/factor)[1],y,false);
@@ -2350,9 +2386,9 @@ function drawWatchBadges(roads,at,width,height) {
     const text=String(item.number),half=Math.max(8,ctx.measureText(text).width/2+3);
     ctx.beginPath();
     ctx.roundRect(x-half,y-7,half*2,14,4);
-    ctx.fillStyle='#18394f'; ctx.fill();
+    ctx.fillStyle=paintColors['map-bg']; ctx.fill();
     ctx.strokeStyle=watchColor(item); ctx.lineWidth=2; ctx.stroke();
-    ctx.fillStyle='#edfbff'; ctx.fillText(text,x,y);
+    ctx.fillStyle=paintColors.text; ctx.fillText(text,x,y);
   }
   ctx.restore();
 }
@@ -2441,7 +2477,7 @@ function drawCropFrame(context, project, size) {
   context.save();
   context.setLineDash([6,5]);
   context.lineWidth = 1.2;
-  context.strokeStyle = '#91bbdcaa';
+  context.strokeStyle = paintColors.grid + 'aa';
   context.strokeRect(x,y,right-x,top-y);
   context.restore();
 }
@@ -2455,7 +2491,7 @@ function drawMap() {
   element('map-grid-note').hidden = true;
   if (!gridVisible) {
     for (let x = 20; x < width; x += 24) {
-      for (let y = 20; y < height; y += 24) circle(x, y, .8, '#2a4053');
+      for (let y = 20; y < height; y += 24) circle(x, y, .8, paintColors.dot);
     }
   }
   const geometry = frame?.geometry;
@@ -2526,8 +2562,8 @@ function drawMap() {
   for (const junction of geometry.junctions) {
     const center = at(junction.x, junction.y);
     const edges = junctionEdges.get(junction.id);
-    if (edges?.length >= 3) fillPolygon(convexHull([...edges, center]), selected('junction', junction.id) ? '#53758a' : '#344453');
-    else if (junction.radius > 0) circle(...center, junction.radius * scale, '#344453');
+    if (edges?.length >= 3) fillPolygon(convexHull([...edges, center]), selected('junction', junction.id) ? paintColors.selected : paintColors.road);
+    else if (junction.radius > 0) circle(...center, junction.radius * scale, paintColors.road);
     hitTargets.push({kind: 'junction', id: junction.id, center,
       radius: Math.max(5, ...((edges ?? []).map(p => Math.hypot(p[0] - center[0], p[1] - center[1]))))});
   }
@@ -2535,9 +2571,9 @@ function drawMap() {
   for (const {link, line, edge} of layerOrder) {
     const active = selected('link', link.id);
     const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
-    fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? '#215e80' : '#344453'));
-    stroke(line, active ? 2.6 : .75, active ? '#79d4ff' : border ?? '#9eabac');
-    stroke(edge, active ? 2.6 : .75, active ? '#79d4ff' : border ?? '#788d9e');
+    fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : paintColors.road));
+    stroke(line, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
+    stroke(edge, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
     if (link.truncated) {
       for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
         if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
@@ -2545,7 +2581,7 @@ function drawMap() {
     }
     if (lanePixels >= 2.5) {
       for (let lane = 1; lane < link.lanes; lane++) {
-        stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, '#8496a6', [lanePixels * 1.6, lanePixels * 1.3]);
+        stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, paintColors.lane, [lanePixels * 1.6, lanePixels * 1.3]);
       }
     }
     if (geometry.directed_import && link.end_junction != null) stroke([line.at(-1), edge.at(-1)], 1, '#d9e8ed');
