@@ -6,6 +6,7 @@
   <title>交通仿真沙盘</title>
   <link rel="stylesheet" href="/sandbox.css">
   <script src="/scene3d.js" defer></script>
+  <script src="/spatial.js" defer></script>
   <script src="/sandbox.js" defer></script>
   <script src="/neighborhood.js" defer></script>
 </head>
@@ -160,7 +161,8 @@
           <div class="crop-key"><button type="button" id="map-completed" class="is-complete" hidden></button><button type="button" id="map-truncated" class="is-cut" hidden></button></div><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
           <div class="view-mode" role="group" aria-label="路网视角">
             <button id="view-2d" type="button" aria-pressed="true" title="平面视图，可拖动车辆">2D</button>
-            <button id="view-3d" type="button" aria-pressed="false" title="分层展示高架，标记俯视时被遮住的车辆">2.5D</button>
+            <button id="view-25d" type="button" aria-pressed="false" title="分层展示高架，标记俯视时被遮住的车辆">2.5D</button>
+            <button id="view-3d" type="button" aria-pressed="false" title="旋转三维路网查看桥面上下的车辆">3D</button>
           </div>
           <button type="button" id="full-map" aria-pressed="false" title="全屏显示沙盘，Esc 返回">全屏沙盘</button>
           <button type="button" id="full-watch">跟踪</button>
@@ -185,8 +187,13 @@
         </details>
         <div class="map"><canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
           <div id="scene-hint" hidden>
-            <button type="button" id="bridge-locate" title="逐辆定位在 2D 或 2.5D 视角下被上层道路遮住的车">桥下车辆 <span id="bridge-count">0</span></button>
+            <button type="button" id="bridge-locate" title="逐辆定位在平面或当前视角下被上层道路遮住的车">桥下车辆 <span id="bridge-count">0</span></button>
             <span>圆点指向下层车辆 · 层高示意</span>
+          </div>
+          <div id="camera-tools" hidden role="group" aria-label="三维相机">
+            <button id="orbit-mode" type="button" aria-pressed="true" title="横向拖动旋转，上下拖动调整俯仰">旋转</button>
+            <button id="pan-mode" type="button" aria-pressed="false" title="拖动平移，也可按住 Shift 拖动">平移</button>
+            <span id="camera-angle" title="俯视角度"></span>
           </div>
           <div class="map-corner-notes">
             <div id="map-selection-note" class="map-selection-note" aria-label="地图选中对象" hidden>

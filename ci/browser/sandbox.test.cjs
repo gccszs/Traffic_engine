@@ -127,6 +127,73 @@ async function checkLayerOcclusion(page) {
     tunnel:true, junction:true, onDeck:true});
 }
 
+// The camera must change the visible surface, but never the simulated coordinates.
+async function checkSpatialView(page) {
+  await page.locator('#view-3d').click();
+  const result=await page.evaluate(()=>{
+    const saved={frame,viewport,mapFitScale,selection,vehiclePoses};
+    const lower={id:701,link_id:1,x:0,y:0,speed:0,display_vehicle_type:'car'};
+    const upper={...lower,id:702,link_id:2,y:-22};
+    const links=[{id:1,lanes:10,points:[[-180,50],[180,50]]},
+      {id:2,lanes:1,layer:1,points:[[-5,-180],[-5,180]]}];
+    try {
+      if (!spatialView) return {unavailable:true};
+      selection=undefined;
+      orbit.yaw=0;
+      orbit.pitch=45;
+      viewport={x:0,y:0,zoom:1};
+      frame={geometry:{links,junctions:[],directed_import:true,lane_width:10},state:{vehicles:[]},signals:[]};
+      drawMap();
+      viewport.zoom=2/mapFitScale;
+      drawMap();
+      const [x,y]=mapToScreen(0,0);
+      const pixel=()=>ctx.getImageData(x*devicePixelRatio,y*devicePixelRatio,1,1).data.join(',');
+      const base=pixel();
+      const set=vehicles=>{
+        frame.state={vehicles};
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      set([lower]);
+      const hidden=base===pixel() && orbit.pick(x,y)?.id===2 && bridgeVehicles[0]?.id===701;
+      set([upper,lower]);
+      const above=pixel()!==base && orbit.pick(x,y-1)?.id===702;
+      const snapshot=JSON.stringify(frame);
+      orbit.yaw=90;
+      drawMap();
+      const revealed=orbit.pick(x,y-1)?.id===701 && bridgeMarkers.some(m=>m.id===701);
+      const point=mapProjection(...mapToScreen(21,39));
+      const inverse=Math.hypot(point[0]-21,point[1]-39)<1e-6;
+      return {hidden,above,revealed,inverse,unchanged:snapshot===JSON.stringify(frame)};
+    } finally {
+      ({frame,viewport,mapFitScale,selection,vehiclePoses}=saved);
+      orbit.reset();
+      drawMap();
+    }
+  });
+  assert.deepEqual(result,{hidden:true,above:true,revealed:true,inverse:true,unchanged:true});
+  const box=await page.locator('#map').boundingBox();
+  const drag=async()=>{
+    await page.mouse.move(box.x+box.width*.45,box.y+box.height*.55);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width*.45+60,box.y+box.height*.55-30,{steps:3});
+    await page.mouse.up();
+  };
+  await drag();
+  const angles=await page.evaluate(()=>[orbit.yaw,orbit.pitch]);
+  assert.ok(angles[0]!==-24 && angles[1]!==36);
+  await page.locator('#pan-mode').click();
+  await drag();
+  assert.deepEqual(await page.evaluate(()=>[orbit.yaw,orbit.pitch]),angles);
+  assert.ok(await page.evaluate(()=>Math.abs(viewport.x)>1));
+  await page.locator('#fit-map').click();
+  assert.deepEqual(await page.evaluate(()=>[orbit.yaw,orbit.pitch,orbit.pan,viewport.zoom]),[-24,36,false,1]);
+  await page.locator('#view-25d').click();
+  assert.ok(await page.evaluate(()=>layeredView && !spatialView));
+  await page.locator('#view-2d').click();
+  assert.ok(await page.evaluate(()=>!layeredView && !spatialView));
+}
+
 async function checkResponsiveMap(page) {
   const click = selector => page.locator(selector).click();
   const fitted = () => page.waitForFunction(() => {
@@ -334,9 +401,11 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     const live = await state();
     await checkResponsiveMap(page);
     await checkLayerOcclusion(page);
+    await checkSpatialView(page);
     await page.goto(url + 'api/replay.html');
     await page.waitForFunction(() => document.querySelector('#replay-return-direct').offsetWidth > 0);
     await checkLayerOcclusion(page);
+    await checkSpatialView(page);
     await click('#full-map');
     await page.waitForFunction(() => document.body.classList.contains('map-fullscreen'));
     const replayMap = await page.locator('#map').boundingBox();

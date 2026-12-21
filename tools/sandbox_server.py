@@ -57,6 +57,7 @@ STATIC = {
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
     "/scene3d.js": ("scene3d.js", "text/javascript; charset=utf-8"),
+    "/spatial.js": ("spatial.js", "text/javascript; charset=utf-8"),
     "/neighborhood.js": ("neighborhood.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
        for name in VEHICLE_ASSET_NAMES},

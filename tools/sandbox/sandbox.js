@@ -101,18 +101,48 @@ let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
 let mapFitScale;
-let layeredView = new URLSearchParams(location.search).get('view') === '2.5d';
+const initialView = new URLSearchParams(location.search).get('view');
+let layeredView = false, spatialView = false;
 let bridgeVehicles = [], bridgeMarkers = [], objectToScreen;
-function switchView(layered) {
-  layeredView = layered;
-  element('view-2d').setAttribute('aria-pressed', String(!layered));
-  element('view-3d').setAttribute('aria-pressed', String(layered));
-  element('scene-hint').hidden = !layered;
-  element('vehicle-drag-hint').hidden = layered || Boolean(replayFrames);
+function switchView(layered, spatial=false) {
+  if (spatial) {
+    orbit.renderer ??= createSpatialRenderer();
+    if (!orbit.renderer) return spatialFallback();
+  }
+  spatialView = spatial;
+  layeredView = layered || spatial;
+  element('view-2d').setAttribute('aria-pressed', String(!layeredView));
+  element('view-25d').setAttribute('aria-pressed', String(layeredView && !spatial));
+  element('view-3d').setAttribute('aria-pressed', String(spatial));
+  element('scene-hint').hidden = !layeredView;
+  element('camera-tools').hidden = !spatial;
+  element('vehicle-drag-hint').hidden = layeredView || Boolean(replayFrames);
 }
-switchView(layeredView);
-element('view-2d').onclick = () => { switchView(false); drawMap(); };
-element('view-3d').onclick = () => { switchView(true); drawMap(); };
+function spatialFallback() {
+  switchView(true);
+  element('map-edit-status').textContent='3D 需要 WebGL，已切换到 2.5D。';
+  if (frame) drawMap();
+}
+function changeMapView(layered,spatial=false) {
+  const anchor = mapProjection?.(map.clientWidth/2,map.clientHeight/2);
+  element('map-edit-status').textContent='';
+  switchView(layered,spatial);
+  if (anchor && spatialView) orbit.focus=anchor;
+  drawMap();
+  if (anchor && !spatialView && mapToScreen && followVehicle===undefined) {
+    const [x,y]=mapToScreen(...anchor);
+    viewport.x+=map.clientWidth/2-x;
+    viewport.y+=map.clientHeight/2-y;
+    drawMap();
+  }
+}
+orbit.reset();
+switchView(initialView==='2.5d',initialView==='3d');
+element('view-2d').onclick = () => changeMapView(false);
+element('view-25d').onclick = () => changeMapView(true);
+element('view-3d').onclick = () => changeMapView(true,true);
+element('orbit-mode').onclick = () => orbit.setPan(false);
+element('pan-mode').onclick = () => orbit.setPan(true);
 element('bridge-locate').onclick = () => {
   if (!bridgeVehicles.length) return;
   const i = bridgeVehicles.findIndex(v => selection?.kind === 'vehicle' && v.id === selection.id);
@@ -283,7 +313,7 @@ function updateVehiclePoses(value) {
     const heading = vehicle.in_cross
       ? (moved ? Math.atan2(dy, dx) : previous?.heading ?? direction)
       : (direction ?? (moved ? Math.atan2(dy, dx) : previous?.heading));
-    next.set(vehicle.id, {x: vehicle.x, y: vehicle.y, heading: heading ?? 0});
+    next.set(vehicle.id, {x: vehicle.x, y: vehicle.y, heading});
   }
   vehiclePoses = next;
 }
@@ -2643,16 +2673,21 @@ function drawMap() {
   hitTargets = [];
   bridgeMarkers = [];
   bridgeVehicles = [];
+  orbit.pick = null;
   mapProjection = undefined;
   mapToScreen = undefined;
   element('map-grid-note').hidden = true;
-  if (!gridVisible) {
+  if (!gridVisible && !spatialView) {
     for (let x = 20; x < width; x += 24) {
       for (let y = 20; y < height; y += 24) circle(x, y, .8, paintColors.dot);
     }
   }
   const ySign = frame?.berlin_trial ? 1 : -1;
   const scene = layeredView && frame?.geometry?.links.length ? bridgeScene(frame.geometry,ySign) : null;
+  if (spatialView && scene && frame.state && width && height) {
+    drawSpatialMap(scene,width,height);
+    return;
+  }
   const geometry = scene?.geometry ?? frame?.geometry;
   const fleet = scene && frame.state ? scene.fleet(frame.state.vehicles) : frame?.state?.vehicles;
   if (layeredView) {
@@ -2890,9 +2925,9 @@ map.addEventListener('click', event => {
       closest = distance;
     }
   }
-  const target = marker ?? vehicleAt([x,y], surface) ?? surface ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
+  const target = marker ?? (spatialView ? orbit.pick?.(x,y) : vehicleAt([x,y], surface) ?? surface ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
-    target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
+    target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius)));
   if(!target||target.kind!=='vehicle'||target.id!==followVehicle){followVehicle=undefined;renderWatch();}
   inspectObject(target);
 });
@@ -2920,14 +2955,18 @@ function vehicleAt(point, surface = surfaceAt(point)) {
   return nearest;
 }
 
+map.addEventListener('contextmenu',event=>{if (spatialView) event.preventDefault();});
 map.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || !event.isPrimary || drag) return;
+  if ((event.button !== 0 && !(spatialView && event.button===2)) || !event.isPrimary || drag) return;
   suppressClick = false;
   const vehicle = !layeredView && !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
     ? vehicleAt(pointOnMap(event)) : undefined;
   drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
           mapX: viewport.x, mapY: viewport.y, vehicle, scenario: frame?.scenario,
           boundary: frame?.mode === 'paused' ? frame : undefined};
+  if (spatialView && mapProjection && event.button===0 && !event.shiftKey && !orbit.pan) {
+    drag.orbit={yaw:orbit.yaw,pitch:orbit.pitch,anchor:orbit.anchor,scale:mapFitScale*viewport.zoom,zoomed:viewport.zoom>1.05};
+  }
   map.setPointerCapture(event.pointerId);
 });
 map.addEventListener('pointermove', event => {
@@ -2935,7 +2974,11 @@ map.addEventListener('pointermove', event => {
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
   if (Math.hypot(dx, dy) < 4 && !suppressClick) return;
   suppressClick = true;
-  if (drag.vehicle) {
+  if (drag.orbit) {
+    orbit.yaw=(drag.orbit.yaw+dx*.38)%360;
+    orbit.pitch=Math.min(82,Math.max(14,drag.orbit.pitch+dy*.28));
+    orbit.focus=drag.orbit.anchor;
+  } else if (drag.vehicle) {
     const active = drag;
     active.preview = pointOnMap(event);
     if (!active.boundary && !active.paused) {
@@ -3010,7 +3053,7 @@ new ResizeObserver(()=>{
     drawWatchComparison([...watched.values()].filter(item=>item.kind==='link'&&item.compare),trackSamples());
   }
 }).observe(element('watch-chart'));
-element('fit-map').onclick = () => { followVehicle=undefined;renderWatch();viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
+element('fit-map').onclick = () => { followVehicle=undefined;renderWatch();viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; orbit.reset(); drawMap(); };
 element('coach-open').onclick = () => {
   const panel = element('coach-config');
   panel.hidden = !panel.hidden;

@@ -131,17 +131,21 @@ function bridgeScene(geometry, ySign) {
     }
     const elevated = [], deckEdge = [], heights = [], stations = [...knots].sort((a,b)=>a-b);
     const mix = (a,b,t) => [a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])];
+    const sections = [];
     let i = 1;
     for (const d of stations) {
       while (distances[i] < d) i++;
       const t = (d-distances[i-1])/(distances[i]-distances[i-1]), z = height(d);
       // Lift both original edges. Offsetting an already inclined line rotates
       // the lane out from underneath its cars and leaves gaps at junctions.
-      elevated.push(project(...mix(points[i-1],points[i],t),z));
-      deckEdge.push(project(...mix(edge[i-1],edge[i],t),z));
+      const a = mix(points[i-1],points[i],t), b = mix(edge[i-1],edge[i],t);
+      sections.push([a,b,z]);
+      elevated.push(project(...a,z));
+      deckEdge.push(project(...b,z));
       heights.push(z);
     }
-    profile.at = (x,y) => {
+    profile.sections = sections;
+    profile.heightAt = (x,y) => {
       // Resolve the longitudinal position within this link's own carriageway.
       // At a bend the inner and outer edges can have very different lengths.
       let best = Infinity, along = 0;
@@ -162,11 +166,12 @@ function bridgeScene(geometry, ySign) {
       let k = 1;
       while (k<stations.length-1 && stations[k]<along) k++;
       const t = (along-stations[k-1])/(stations[k]-stations[k-1]);
-      return project(x,y,heights[k-1]+t*(heights[k]-heights[k-1]));
+      return heights[k-1]+t*(heights[k]-heights[k-1]);
     };
     return {...link, points:elevated, deckEdge, heights};
   });
-  const onRoad = (id,x,y) => profiles.get(id)?.at?.(x,y) ?? [x,y];
+  const roadHeight = (id,x,y) => profiles.get(id)?.heightAt?.(x,y) ?? 0;
+  const onRoad = (id,x,y) => project(x,y,roadHeight(id,x,y));
   const onJunction = (id,x,y) => project(x,y,nodes.get(id)?.z);
   const byId = new Map(links.map(link => [link.id,link]));
   // Lifting the deck can reveal one lane and cover a different one. Keep the
@@ -216,7 +221,14 @@ function bridgeScene(geometry, ySign) {
     previous = vehicles;
     return projected;
   }
-  lastBridgeScene = {source:geometry, geometry:{...geometry,links,junctions}, ySign, onRoad, onJunction, fleet};
+  // The orbit camera uses the same longitudinal stations before oblique projection.
+  const sections = id => {
+    const profile = profiles.get(id);
+    if (!profile) return [];
+    return profile.sections ??= profile.points.map((a,i) => [a,profile.edge[i],0]);
+  };
+  lastBridgeScene = {source:geometry, geometry:{...geometry,links,junctions}, ySign, onRoad, onJunction, fleet,
+    sections, roadHeight, nodes, inPlan};
   return lastBridgeScene;
 }
 

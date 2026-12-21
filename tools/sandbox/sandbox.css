@@ -129,6 +129,15 @@ canvas { display: block; width: 100%; height: 100%; }
 #bridge-locate::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:#44f5d2;
   border:1px solid #125758; margin-right:6px; }
 #bridge-locate:enabled::after { content:' ›'; color:var(--info); }
+#camera-tools { position:absolute; top:8px; right:8px; display:flex; align-items:center;
+  background:var(--bar); border:1px solid var(--control-line); border-radius:7px; padding:2px; gap:2px; }
+#camera-tools button { min-height:26px; font-size:.76rem; padding:3px 9px; border:0; background:transparent; }
+#camera-tools button[aria-pressed=true] { color:var(--accent); background:var(--active-bg); }
+#camera-angle { font-size:.74rem; padding:0 6px; color:var(--muted); font-variant-numeric:tabular-nums; }
+@container (max-width: 510px) {
+  #scene-hint span:not(#bridge-count) { display:none; }
+}
+@container (max-width: 326px) { #camera-angle { display:none; } }
 #map:active { cursor: grabbing; }
 #map-message { position: absolute; inset: 45% 0 auto; text-align: center; color: var(--text); pointer-events: none; }
 .dashboard { margin-bottom: 14px; }
