@@ -43,6 +43,7 @@ CPhase::CPhase(int phase_id, int green_percent, int direction, int cycle_time, i
 void CPhase::Set_Green_Percent(int New_Green_Percent)
 {
 	Green_Percent = New_Green_Percent;
+	Green_Duration_Steps = -1;
 }
 
 
@@ -58,32 +59,28 @@ void CPhase::Set_Green_Start_Time(char New_Green_Start_Time_Percent)
 }
 
 
+void CPhase::Set_Fixed_Window(int cycle, int start, int duration)
+{
+    Cycle_Time = cycle;
+    Green_Start_Time = start;
+    Green_Duration_Steps = duration;
+    Green_Percent = cycle > 0 ? int(100LL * duration / cycle) : 0;
+    Phase_Last_Refresh_Time = 0;
+}
+
+int CPhase::Green_Window_Elapsed() const
+{
+    if (Cycle_Time <= 0) return 0;
+    const auto elapsed = (static_cast<long long>(simu_time) - Phase_Last_Refresh_Time - Green_Start_Time) % Cycle_Time;
+    return int((elapsed + Cycle_Time) % Cycle_Time);
+}
+
 char CPhase::Get_Current_Color()
 {
-	if (external_signal_ && external_signal_->enabled()) return external_signal_->color(external_phase_slot_, simu_time);
-	if (Cycle_Time <= 0) return 'R';
-	char Current_Color = '0';
-	int Green_Time;
-	int Time_in_Phase;
-
-	Time_in_Phase = (simu_time - Phase_Last_Refresh_Time) % Cycle_Time;
-	Green_Time = int(Green_Percent * Cycle_Time / 100);
-
-
-	if (Time_in_Phase < Green_Start_Time)    //绿灯开始之前是红灯
-	{
-		Current_Color = 'R';
-	}
-	if (Green_Start_Time <= Time_in_Phase && Time_in_Phase < Green_Start_Time + Green_Time)
-	{
-		Current_Color = 'G';
-	}
-	if (Green_Start_Time + Green_Time <= Time_in_Phase)
-	{
-		Current_Color = 'R';
-	}
-
-	return Current_Color;
+    if (external_signal_ && external_signal_->enabled()) return external_signal_->color(external_phase_slot_, simu_time);
+    if (Cycle_Time <= 0) return 'R';
+    const int green = Green_Duration_Steps >= 0 ? Green_Duration_Steps : int(1LL * Green_Percent * Cycle_Time / 100);
+    return Green_Window_Elapsed() < green ? 'G' : 'R';
 }
 
 int CPhase::Get_Left_Time()
@@ -97,30 +94,10 @@ int CPhase::Get_Left_Time()
         if (state.stage == "yellow") return green_start - SafeSignalControl::kAllRed - simu_time;
         return green_start - simu_time;
 	}
-	if (Cycle_Time <= 0) return 0;
-	int Left_Time = -1;
-	int Green_Time;
-	int Current_Color;
-	int Time_in_Phase;
-
-	Time_in_Phase = (simu_time - Phase_Last_Refresh_Time) % Cycle_Time;
-	Green_Time = int(Green_Percent * Cycle_Time / 100);
-	Current_Color = Get_Current_Color();
-
-	if (Time_in_Phase < Green_Start_Time)    //绿灯开始之前是红灯
-	{
-		Left_Time = Green_Start_Time - Time_in_Phase;
-	}
-	if (Green_Start_Time <= Time_in_Phase && Time_in_Phase < Green_Start_Time + Green_Time)
-	{
-		Left_Time = Green_Start_Time + Green_Time - Time_in_Phase;
-	}
-	if (Green_Start_Time + Green_Time <= Time_in_Phase && Time_in_Phase < Cycle_Time)   //Time_in_Phase 属于[0, Cycle_Time-1]
-	{
-		Left_Time = Cycle_Time - Time_in_Phase;
-	}
-
-	return Left_Time;
+    if (Cycle_Time <= 0) return 0;
+    const int elapsed = Green_Window_Elapsed();
+    const int green = Green_Duration_Steps >= 0 ? Green_Duration_Steps : int(1LL * Green_Percent * Cycle_Time / 100);
+    return elapsed < green ? green - elapsed : Cycle_Time - elapsed;
 }
 
 

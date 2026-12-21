@@ -26,7 +26,7 @@ public:
     bool MergeConnectorOccupied() const;
     double MergeApproachSpeed(int link, int lane, int cell, double proposed) const;
     bool MergeOutletRoom(int link, int lane, int from_cross);
-    bool RoadFootprintRoom(int link, int lane, int cell) const;
+    bool RoadFootprintRoom(int link, int lane, int cell, double clearance = 2.5) const;
 	int Driver_Type;
 	double Rely_param;
 	int Current_Route_Array[MAX_ROUTE_LENGTH];	//route composed of link id, -1 means no link.

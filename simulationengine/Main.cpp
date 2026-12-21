@@ -394,7 +394,12 @@ std::string HandleOpe(std::string msg, std::string addition)
                 item["last_tail_block_step"] = v->last_tail_block_step;
             }
             item["speed"] = v->Cur_Spd;
-            if (calibrated) item["speed_mps"] = v->Cur_Spd * (v->is_in_cross ? cross_cell_m : Meter_Per_Cell);
+            if (calibrated) {
+                const double pitch = v->is_in_cross ?
+                    Cross_Lane_Array[v->cross_id][v->cross_lane_id]->Cell_Length_Coordinate * meters_per_coordinate :
+                    Meter_Per_Cell;
+                item["speed_mps"] = v->Cur_Spd * pitch;
+            }
             item["in_cross"] = v->is_in_cross;
             item["link_id"] = v->Link_Loc;
             item["destination_link_id"] = v->End_Link_ID;
@@ -597,9 +602,11 @@ std::string HandleOpe(std::string msg, std::string addition)
             (SimPlugin::GetPluginTakeOverState() && SimPlugin::GetMainPlugin(SimPlugin::PLUGININFO::kProduceVeh)))
             throw std::invalid_argument("Demand can only edit a builtin boundary origin");
         auto* origin = link->Origin_Array[0];
-        origin->Set_Vihecle_Gen_Model(VehicleGenModel::from(0, static_cast<double>(rate), 0));
-        origin->Demand = static_cast<int>(rate);
-        origin->Next_Vehicle_Epoch = simu_time;
+        if (origin->Demand != rate) {
+            origin->Set_Vihecle_Gen_Model(VehicleGenModel::from(0, static_cast<double>(rate), 0));
+            origin->Demand = static_cast<int>(rate);
+            origin->Next_Vehicle_Epoch = simu_time;
+        }
         boost::json::object receipt{{"result", "command_applied"}, {"command_id", g_next_command_id++},
             {"version", ++g_state_version}, {"effective_step", simu_time},
             {"link_id", link_id}, {"vehicles_per_minute", rate}};

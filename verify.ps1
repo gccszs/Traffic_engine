@@ -66,6 +66,7 @@ try {
     Invoke-Check 'legacy-roadnet' @((Join-Path $root 'tests\roadnet\test_legacy_roadnet.py'))
     Invoke-Check 'native-profiles' @((Join-Path $root 'tests\roadnet\test_profiles.py'))
     Invoke-Check 'roadnet-engine' @((Join-Path $root 'tests\roadnet\run_engine.py'), '--exe', $exe)
+    Invoke-Check 'issue-24-p1' @((Join-Path $root 'tests\runtime\test_issue24_p1.py'))
     Invoke-Check 'sandbox-http-handler' @((Join-Path $root 'tests\runtime\test_sandbox.py'))
     if ($SandboxTcp) {
         Invoke-Check 'sandbox-tcp' @((Join-Path $root 'tests\runtime\test_sandbox.py'), '--tcp')

@@ -135,28 +135,24 @@ bool Yellow_Intersection = true;
 */
 void CacSignalGreen(int crossID, int cycleTime, int ewStraight, int ewLeft, int snStraight, int snLeft)
 {
-	// 数值应大于2*cycleTime/100
-	// 小于94*cycleTime/100
-	ewStraight = ewStraight * 100 / cycleTime;
-	ewLeft = ewLeft * 100 / cycleTime;
-	snStraight = snStraight * 100 / cycleTime;
-	snLeft = 100 - ewStraight - ewLeft - snStraight;
-	int increment = crossID % 4;
-	//计算所有相位的持续时间和开始时间
-	newPhaseInfo[0].greenPercent = snStraight;
-	newPhaseInfo[0].greenStartPercent = ewLeft * increment + 0;
-	newPhaseInfo[1].greenPercent = snLeft;
-	newPhaseInfo[1].greenStartPercent = (ewLeft * increment + snStraight) % 100;
-	newPhaseInfo[2].greenPercent = newPhaseInfo[0].greenPercent;
-	newPhaseInfo[2].greenStartPercent = newPhaseInfo[0].greenStartPercent;
-
-	newPhaseInfo[3].greenPercent = ewStraight;
-	newPhaseInfo[3].greenStartPercent = (ewLeft * increment + snStraight + snLeft) % 100;
-	newPhaseInfo[4].greenPercent = ewLeft;
-	newPhaseInfo[4].greenStartPercent = (ewLeft * increment + snStraight + snLeft + ewStraight) % 100;
-	newPhaseInfo[5].greenPercent = newPhaseInfo[3].greenPercent;
-	newPhaseInfo[5].greenStartPercent = newPhaseInfo[3].greenStartPercent;
+    if (cycleTime <= 0 || ewStraight < 0 || ewLeft < 0 || snStraight < 0 || snLeft < 0 ||
+        1LL * ewStraight + ewLeft + snStraight + snLeft > cycleTime)
+        throw std::invalid_argument("Configured green durations exceed the signal cycle");
+    const int green[] = {snStraight, snLeft, snStraight, ewStraight, ewLeft, ewStraight};
+    // Stagger adjacent intersections by one east-west left duration per slot.
+    const long long offset = 1LL * ewLeft * (crossID % 4);
+    const long long starts[] = {offset, offset + snStraight, offset,
+        offset + snStraight + snLeft, offset + snStraight + snLeft + ewStraight,
+        offset + snStraight + snLeft};
+    for (int slot = 0; slot < MAX_PHASE_NUMBER; ++slot) {
+        newPhaseInfo[slot].greenDurationSteps = green[slot];
+        const auto start = starts[slot] % cycleTime;
+        newPhaseInfo[slot].greenStartStep = int((start + cycleTime) % cycleTime);
+        newPhaseInfo[slot].greenPercent = int(100LL * newPhaseInfo[slot].greenDurationSteps / cycleTime);
+        newPhaseInfo[slot].greenStartPercent = int(100LL * newPhaseInfo[slot].greenStartStep / cycleTime);
+    }
 }
+
 double Point_Distance(Cpoint a1, Cpoint a2)
 {
 	double distance = sqrt(fabs((a1.y - a2.y) * (a1.y - a2.y) + (a1.x - a2.x) * (a1.x - a2.x)));

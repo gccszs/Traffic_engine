@@ -18,6 +18,8 @@ void NewSignalPlan(int crossID, int cycleTime, int ewStraight, int ewLeft, int s
 	{
 		Cross_Array[crossID]->Controller->Init_Control_Info.Phase_Info_Array[j].Green_Percent = newPhaseInfo[j].greenPercent;
 		Cross_Array[crossID]->Controller->Init_Control_Info.Phase_Info_Array[j].Green_Start_Time_Percent = newPhaseInfo[j].greenStartPercent;
+		Cross_Array[crossID]->Controller->Init_Control_Info.Phase_Info_Array[j].Green_Duration_Steps = newPhaseInfo[j].greenDurationSteps;
+		Cross_Array[crossID]->Controller->Init_Control_Info.Phase_Info_Array[j].Green_Start_Step = newPhaseInfo[j].greenStartStep;
 	}
 
 	//改变信号控制方案标志为：true

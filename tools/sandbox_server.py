@@ -334,6 +334,18 @@ class Sandbox:
         if changed:
             self._refresh()
 
+    def _validate_signal_takeover(self):
+        for controller in self.signals:
+            if 'cycle_seconds' in controller:
+                continue
+            allowed = set(controller['configurable_phases'])
+            phases = [p for p in controller['phases'] if p['approaches']]
+            missing = [p['id'] for p in phases if p['id'] not in allowed]
+            # A continuing automatic policy must be able to reach every movement group.
+            if missing or len(phases) == 1:
+                ids = ', '.join(str(phase) for phase in (missing or [phases[0]['id']]))
+                raise ValueError(f"路口 {controller['cross_id']} 无法安全接管全部放行组，相位 {ids} 不可轮转。")
+
     def _apply_policy(self):
         self._update_imported_cycles()
         for controller in self.signals:
@@ -341,11 +353,12 @@ class Sandbox:
             cross = controller['cross_id']
             override = self.signal_overrides.get(cross)
             if override:
-                if controller['stage'] != 'green' or controller['current_phase'] != override['phase_id']:
-                    continue
-                if step < max(override['requested_step'], controller['earliest_switch_time'] -
-                              controller['min_green']) + override['hold_steps']:
-                    continue
+                if controller['target_phase'] == override['phase_id']:
+                    if controller['stage'] != 'green':
+                        continue
+                    opened = controller['earliest_switch_time'] - controller['min_green']
+                    if step < max(override['requested_step'], opened) + override['hold_steps']:
+                        continue
                 del self.signal_overrides[cross]
                 self._record('phase_resume', step=step, receipt={'cross_id': cross})
             reason = self.policy
@@ -969,6 +982,8 @@ class Sandbox:
                 raise ValueError('Jev is not configured')
             if policy not in (*STRATEGIES, 'jev'):
                 raise ValueError('Unknown signal policy')
+            if policy != 'fixed':
+                self._validate_signal_takeover()
             self.policy = policy
             self.signal_formula = None
             self.model_params.pop('signal', None)
@@ -1003,6 +1018,7 @@ class Sandbox:
                 kind = request['kind']
                 expr, params = compile_formula(kind, request['source'])
                 if kind == 'signal':
+                    self._validate_signal_takeover()
                     self.signal_formula, self.policy = expr, 'custom'
                     self._update_imported_cycles()
                 else:
@@ -1104,8 +1120,10 @@ class Sandbox:
             else:
                 if self.mode != "paused":
                     raise EngineError("Pause before requesting a signal phase")
-                receipt = self.engine.request_phase(request["cross_id"], request["phase_id"],
-                                                    request["expected_step"])
+                cross = request["cross_id"]
+                receipt = self.engine.request_phase(cross, request["phase_id"], request["expected_step"])
+                if self.signal_overrides.pop(cross, None) is not None:
+                    self._record('phase_resume', step=self.state['step'], receipt={'cross_id': cross})
                 self._refresh()
                 return receipt
         return None

@@ -237,15 +237,15 @@ bool CVeh::MergeTailInCross(int cross) const
         Cell_Loc >= 0 && Cell_Loc * Meter_Per_Cell < BodyLengthM();
 }
 
-bool CVeh::RoadFootprintRoom(int link, int lane_id, int cell) const
+bool CVeh::RoadFootprintRoom(int link, int lane_id, int cell, double clearance) const
 {
     const auto* lane = Lane_Array[link][lane_id];
-    const int span = 20; // max 14 m body + 2.5 m clearance on the 1 m fixture
+    const int span = int(std::ceil((std::max(14.0, BodyLengthM()) + clearance)/Meter_Per_Cell));
     for (int i=std::max(0,cell-span); i<std::min(lane->Cell_Number,cell+span+1); ++i) {
         const auto* other = lane->Lane_Cell[i]->GetVehFromCell();
         if (!other || other==this) continue;
         const double leader_body = i>=cell ? other->BodyLengthM() : BodyLengthM();
-        if (std::abs(i-cell)*Meter_Per_Cell < leader_body+2.5) return false;
+        if (std::abs(i-cell)*Meter_Per_Cell < leader_body+clearance) return false;
     }
     return true;
 }
@@ -1102,6 +1102,29 @@ bool CVeh::Veh_Run_on_Link(int Start_Link_ID, int Start_Lane_ID, int Start_Cell_
             return false;
         }
     }
+    if (!coach_trial.enabled && Start_Link_ID == End_Link_ID && Meter_Per_Cell > 0) {
+        const int proposed = End_Cell_ID;
+        const auto* lane = Lane_Array[End_Link_ID][End_Lane_ID];
+        const bool changing = Start_Lane_ID != End_Lane_ID;
+        if (changing && (End_Cell_ID < Start_Cell_ID || End_Cell_ID >= lane->Cell_Number)) return false;
+        const int first = std::max(0, Start_Cell_ID - int(std::ceil(BodyLengthM()/Meter_Per_Cell)));
+        const int last = std::min(lane->Cell_Number, std::max(Start_Cell_ID, End_Cell_ID) +
+            int(std::ceil(std::max(14.0, BodyLengthM())/Meter_Per_Cell)) + 1);
+        for (int i = first; i < last; ++i) {
+            const auto* other = lane->Lane_Cell[i]->GetVehFromCell();
+            if (!other || other == this) continue;
+            if (i < Start_Cell_ID) {
+                if (changing && (End_Cell_ID-i)*Meter_Per_Cell < BodyLengthM()) return false;
+            } else {
+                const int limit = i - int(std::ceil(other->BodyLengthM()/Meter_Per_Cell));
+                if (changing && End_Cell_ID > limit) return false;
+                End_Cell_ID = std::min(End_Cell_ID, limit);
+            }
+        }
+        if (proposed >= Start_Cell_ID) End_Cell_ID = std::max(Start_Cell_ID, End_Cell_ID);
+        if (changing || End_Cell_ID != proposed)
+            New_Speed = End_Cell_ID - Start_Cell_ID;
+    }
     auto* source = Lane_Array[Start_Link_ID][Start_Lane_ID]->Lane_Cell[Start_Cell_ID];
     if (source->GetVehFromCell() != this) return false;
     source->PutVehInCell(nullptr);
@@ -1217,17 +1240,11 @@ int CVeh::Get_Turn_Direction(int Current_Link_ID, int Next_Link_ID)
 
 int CVeh::Get_Veh_Number_In_Checking_Region(int Link_ID, int Lane_ID, int Region)
 {
-	int Veh_Number_In_Checking_Region = 0;
-
-	for (int i = 0; i < Region; i++)
-	{
-		if (NULL == Lane_Array[Link_ID][Lane_ID]->Lane_Cell[i]) {
-			continue;
-			if (Lane_Array[Link_ID][Lane_ID]->Lane_Cell[i]->IsVehInCell())
-				Veh_Number_In_Checking_Region++;
-		}
-	}
-	return Veh_Number_In_Checking_Region;
+    const auto* lane = Lane_Array[Link_ID][Lane_ID];
+    int occupied = 0;
+    for (int i = 0; i < std::min(Region, lane->Cell_Number); ++i)
+        if (lane->Lane_Cell[i] && lane->Lane_Cell[i]->IsVehInCell()) ++occupied;
+    return occupied;
 }
 
 void CVeh::Clear_Dest_Lane_Array()
@@ -1311,8 +1328,7 @@ void CVeh::Enter_Link(int Cross_id, int Cell_ID, int Cross_Lane_ID)
 
 	next_link = Cross_Lane_Array[Cross_id][Cross_Lane_ID]->End_Link_ID;
 	next_line = Cross_Lane_Array[Cross_id][Cross_Lane_ID]->End_Lane_ID;
-	if (MergeOutletRoom(next_link,next_line,Cross_id) &&
-        Lane_Array[next_link][next_line]->Lane_Cell[0]->IsVehInCell() == false)
+	if (MergeOutletRoom(next_link,next_line,Cross_id) && RoadFootprintRoom(next_link,next_line,0,0))
 	{
 		//move vehicle to the j th cell in the lane of next link.
 		p = Delete_Current_Cross_Cell_Veh(Cross_id, Cross_Lane_ID, Cell_ID);
@@ -1326,7 +1342,8 @@ void CVeh::Enter_Link(int Cross_id, int Cell_ID, int Cross_Lane_ID)
 		Veh_State = 0;  //enter link, then change the state into 0
 		Current_Link_Index++;
 		Receive_Guidance = -1;
-		Cur_Spd = ((double)CELL_LENGTH_IN_CROSS) / Pixel_Per_Cell;
+		Cur_Spd = std::min({double(Max_Speed), double(Link_Array[next_link]->Limited_Speed),
+            Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cell_Length_Coordinate / Pixel_Per_Cell});
 		Re_Route_Flag = false;
 	}
 	else
@@ -1343,7 +1360,7 @@ void CVeh::Enter_Link(int Current_Link, int Current_Lane, int Current_Cell, int 
 	int Next_Cell;
 	Next_Cell = 0;
 
-	if (!Lane_Array[Next_Link][Next_Lane]->Lane_Cell[0]->IsVehInCell())
+	if (RoadFootprintRoom(Next_Link,Next_Lane,0,0))
 	{
 		if (!Veh_Run_on_Link(Current_Link, Current_Lane, Current_Cell, Next_Link, Next_Lane, Next_Cell, 1, 1)) return;
 
@@ -1354,7 +1371,7 @@ void CVeh::Enter_Link(int Current_Link, int Current_Lane, int Current_Cell, int 
 		Veh_State = 0;
 		Current_Link_Index++;
 		Receive_Guidance = -1;
-		Cur_Spd = ((double)CELL_LENGTH_IN_CROSS) / Pixel_Per_Cell;    //take the speed in intersection as the initial speed on the link.  speed in intersection is 1 cell of intersection
+		Cur_Spd = std::min({double(Max_Speed), double(Link_Array[Next_Link]->Limited_Speed), 1.0});
 		Re_Route_Flag = false;
 	}
 	else
@@ -1788,7 +1805,7 @@ int CVeh::Change_Lane(int Link_ID, int Lane_ID, int Cell_ID, int Cur_Location, d
 				if (Have_Space_In_Target_Lane(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc))
 				{
 					double New_Speed = Change_Lane_Model(Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc, Cur_Location, Speed_Before_Proc);
-					Lane_Changed_Or_Not = Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, Change_Desitnate_Lane, Cell_ID_Before_Proc, New_Speed, 0) ? 1 : 0;
+					Lane_Changed_Or_Not = Veh_Run_on_Link(Link_ID, Lane_ID, Cell_ID, Link_ID, Change_Desitnate_Lane, Cur_Location, New_Speed, 0) ? 1 : 0;
 				}
 				else    //if driver wants to change lane, but there is not enough space, then he decelerate a little (return 0).
 				{

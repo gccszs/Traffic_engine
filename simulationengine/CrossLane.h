@@ -11,6 +11,7 @@ public:
 	int End_Link_ID;
 	int End_Lane_ID;
 	int Cell_Number;
+	double Cell_Length_Coordinate = CELL_LENGTH_IN_CROSS;
 	int Cross_Lane_ID;
 	int Turn_Direction;             //0 left turn; 1 through traffic; 2 right turn; 3 u turn
 	CCell* Cross_Lane_Cell[MAX_CROSS_LANE_CELL_NUMBER];

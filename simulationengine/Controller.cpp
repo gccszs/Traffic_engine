@@ -251,7 +251,13 @@ void CController::Update_Phase()
 			{
 				char a = Current_Control_Type;
 			}
-			Phase_ID = Current_Control_Info.Phase_Info_Array[i].Phase_ID;
+			const auto& plan = Current_Control_Info.Phase_Info_Array[i];
+			Phase_ID = plan.Phase_ID;
+			if (Current_Control_Type == 'P' && plan.Green_Duration_Steps >= 0) {
+				Phase_Array[i]->Set_Fixed_Window(Current_Control_Info.Cycle_Time, plan.Green_Start_Step,
+					plan.Green_Duration_Steps);
+				continue;
+			}
 			Set_Phases_Cycle_Time(Phase_ID, Current_Control_Info.Cycle_Time);
 			Set_Phases_Green_Percent(Phase_ID, Current_Control_Info.Phase_Info_Array[i].Green_Percent);
 			Set_Phases_Green_Start_Time(Phase_ID, Current_Control_Info.Phase_Info_Array[i].Green_Start_Time_Percent);
@@ -668,13 +674,17 @@ bool CController::Request_External_Phase(int phase_id, int now, std::string& rea
             green |= 1u << i;
             long long elapsed = static_cast<long long>(now) - Start_Time;
             if (Current_Control_Type != 'N' && phase->Cycle_Time > 0) {
-                elapsed = (static_cast<long long>(now) - phase->Phase_Last_Refresh_Time) % phase->Cycle_Time - phase->Green_Start_Time;
+                elapsed = phase->Green_Window_Elapsed();
             }
             const int remaining = elapsed <= 0 ? SafeSignalControl::kMinGreen :
                 (elapsed < SafeSignalControl::kMinGreen ? SafeSignalControl::kMinGreen - static_cast<int>(elapsed) : 0);
             if (remaining > hold) hold = remaining;
         }
     }
+    // Legacy compatibility allows paired straight/right phases in the same time window.
+    // If another competing slot is already green, begin takeover without extending it.
+    if (green && (green & (green - 1u)) && green != ((1u<<0)|(1u<<2)) && green != ((1u<<3)|(1u<<5)))
+        hold = 0;
     return external_signal_.request(slot, now, green, hold, reason);
 }
 

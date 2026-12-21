@@ -2005,6 +2005,7 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 					try
 					{
 						CPhase* Phase = new CPhase(Phase_ID, ALL_GREEN, Direction, INIT_CONTROL_CYCLE, START_TIME_ALL_GREEN, Link_ID_Array); //Leaking Memory--3
+						Phase->Set_Fixed_Window(Cycle_Time, newPhaseInfo[j].greenStartStep, newPhaseInfo[j].greenDurationSteps);
 						Phase_Array[j] = Phase;
 					}
 					catch (std::bad_alloc& a)
@@ -2018,6 +2019,8 @@ int CSimuFun::Get_XML_Controller(xmlDocPtr doc)
 					Control_Info.Phase_Info_Array[j].Green_Percent = Green_Percent;
 					Control_Info.Phase_Info_Array[j].Green_Start_Time_Percent = Green_Start_Time_Percent;
 					Control_Info.Phase_Info_Array[j].Phase_ID = Phase_ID;
+					Control_Info.Phase_Info_Array[j].Green_Duration_Steps = newPhaseInfo[j].greenDurationSteps;
+					Control_Info.Phase_Info_Array[j].Green_Start_Step = newPhaseInfo[j].greenStartStep;
 					j++;
 				}
 			}
@@ -2641,6 +2644,7 @@ void CSimuFun::Add_Cross_Lane(int Cross_ID, int Cross_Lane_ID, int Enter_Link_ID
 		connector->Cell_Number = (std::max)(1, static_cast<int>(std::hypot(dx, dy) / Pixel_Per_Cell));
 		if (connector->Cell_Number > MAX_CROSS_LANE_CELL_NUMBER)
 			throw std::runtime_error("Explicit movement connector exceeds cell capacity");
+		connector->Cell_Length_Coordinate = std::hypot(dx, dy) / connector->Cell_Number;
 		connector->Turn_Direction = Cross_Lane_Type == 'L' ? 0 : Cross_Lane_Type == 'S' ? 1 : 2;
 		for (int cell = 0; cell < connector->Cell_Number; ++cell)
 		{
@@ -3406,8 +3410,8 @@ void CSimuFun::Set_OD_On_Link()
 				if (Link_Array[D_Link_ID]->End_Object->Object_Type == 'M')
 					Cell = Lane_Array[D_Link_ID][0]->Cell_Number - 1;
 				else {
-					int Rightest_Lane_ID = Link_Array[Link_ID]->Lane_Number - 1;
-					int Number_Of_Cell = Lane_Array[Link_ID][Rightest_Lane_ID]->Cell_Number;
+					int Rightest_Lane_ID = Link_Array[D_Link_ID]->Lane_Number - 1;
+					int Number_Of_Cell = Lane_Array[D_Link_ID][Rightest_Lane_ID]->Cell_Number;
 					Cell = int(Number_Of_Cell / 2);
 				}
 				CDest* An_Dest = new CDest(D_Link_ID, Cell);
