@@ -12,6 +12,7 @@ from neighborhood_compile import connected_center
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_ELEMENTS = 300_000
+DEFAULT_ALLOW_UNMARKED_LEFT = True
 HIGHWAYS = set(DRIVABLE.split('|')) | {'service', 'road'}
 DENIED = {'no', 'private'}
 DIRECTION = {
@@ -360,7 +361,7 @@ def marked_crossings(nodes, ways, bounds, lon_scale):
     return result
 
 
-def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
+def neighborhood(elements, bounds, *, allow_left=DEFAULT_ALLOW_UNMARKED_LEFT, source='OpenStreetMap',
                  center_only=False, complete_edges=False, road_types=None):
     selected = HIGHWAYS if road_types is None else set(road_types)
     if not selected or not selected <= HIGHWAYS:
@@ -792,7 +793,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 elif not eligible:
                     reason = '原始车道转向标签未开放此转向。'
                 elif turn == 'left' and not explicit and not allow_left:
-                    reason = '未标左转，试跑默认禁用。'
+                    reason = '本次选区已关闭缺标左转。'
                 movement = dict(node=key, source=start['id'], target=end['id'], turn=turn, lanes=eligible,
                                 lane_rule='osm' if marked else 'keep_right' if eligible else None,
                                 provenance='原始数据' if prohibited or explicit else

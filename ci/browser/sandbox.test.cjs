@@ -586,6 +586,9 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await page.locator('#import-panel #osm-form').count(), 1);
     assert.equal(await page.locator('#import-panel #import-form').count(), 1);
     await click('#district-float');
+    const allowLeft = page.locator('#district-left');
+    assert.ok(await allowLeft.isChecked());
+    await allowLeft.uncheck();
     await click('#district-duboce');
     await page.locator('#district-types[open]').waitFor();
     assert.equal(await page.locator('#district-types-roads input').count(), 7);
@@ -629,7 +632,8 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types input[value="tertiary"]');
     await click('#district-types-preview');
     await page.locator('#district-summary').filter({hasText: '13 段道路'}).waitFor();
-    await click('#district-left');
+    assert.equal(await allowLeft.isChecked(), false);
+    await allowLeft.check();
     await page.locator('#district-result').waitFor({state:'visible'});
     await click('#district-edit-types');
     assert.equal(await page.locator('#district-types input:checked').count(), 2);

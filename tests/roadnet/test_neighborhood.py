@@ -145,14 +145,14 @@ class NeighborhoodTests(unittest.TestCase):
     def preview(self, **kwargs):
         return prepare_gates(neighborhood(self.elements, BOUNDS, **kwargs))
 
-    def approach(self, tags, *relations, allow_left=True):
+    def approach(self, tags, *relations, **options):
         nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(
             [(-.006, 0), (0, 0), (0, .006), (.006, 0), (0, -.006)], 1)]
         ways = [dict(type='way', id=i, nodes=refs, tags={'highway': 'primary', 'oneway': 'yes'})
                 for i, refs in enumerate(([1, 2], [2, 3], [2, 4], [2, 5]), 10)]
         ways[0]['tags'].update(tags)
         return neighborhood(nodes + ways + list(relations), (-.002, -.002, .002, .002),
-                            complete_edges=True, allow_left=allow_left)
+                            complete_edges=True, **options)
 
     def junction_fixture(self, pairs, nodes=None, ways=None, signal=False, rate=30):
         points = nodes or [(-110,0),(0,0),(110,0),(0,-110),(0,110)]
@@ -268,6 +268,8 @@ class NeighborhoodTests(unittest.TestCase):
 
         self.assertEqual(turns({'lanes':'4'}), {'left':[0], 'through':[0,1,2,3], 'right':[3]})
         self.assertEqual(turns({'lanes':'1'}), {'left':[0], 'through':[0], 'right':[0]})
+        self.assertEqual(turns({'lanes':'3', 'motor_vehicle:lanes':'no|yes|yes'})['left'], [1])
+        self.assertNotIn('left', turns({'lanes':'4'}, allow_left=False))
         marked = {'lanes':'4', 'turn:lanes':'left | through | through; right | right'}
         self.assertEqual(turns(marked, allow_left=False), {'left':[0], 'through':[1,2], 'right':[2,3]})
         self.assertEqual(turns({'turn:lanes':'left||through'}), {'left':[0], 'through':[2]})
@@ -386,7 +388,8 @@ class NeighborhoodTests(unittest.TestCase):
         with TemporaryDirectory() as temp, closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
             with patch('sandbox_server.fetch_ways', return_value=self.elements) as fetch:
                 full = sandbox.preview_neighborhood(dict(selection=','.join(map(str, BOUNDS)),
-                                                          complete_edges=True, allow_left=True))
+                                                          complete_edges=True))
+                self.assertTrue(full['allow_unmarked_left'])
                 selected = ['secondary', 'tertiary']
                 filtered = sandbox.preview_neighborhood(dict(preview_id=full['preview_id'], road_types=selected))
                 self.assertTrue(filtered['allow_unmarked_left'])
@@ -400,6 +403,7 @@ class NeighborhoodTests(unittest.TestCase):
                 self.assertTrue(all(e['id'] in kept for e in adjusted['boundaries']['entries']))
                 restored = sandbox.preview_neighborhood(dict(preview_id=adjusted['preview_id'],
                                                               road_types=sorted(HIGHWAYS)))
+                self.assertFalse(restored['allow_unmarked_left'])
                 self.assertEqual(restored['roads'], full['roads'])
                 fetch.assert_called_once()
 
@@ -492,10 +496,11 @@ class NeighborhoodTests(unittest.TestCase):
                     self.assertEqual(edge['sign'], 1 if road['tags']['oneway'] == 'yes' else -1)
                 self.assertGreaterEqual(len(edge['gates']), 2)
         self.assertTrue(preview['issues'])
-        adjusted = self.preview(allow_left=True)['movements']
-        allowed = {(m['source'], m['target']) for m in adjusted if m['enabled']}
-        self.assertTrue(any((m['source'], m['target']) in allowed for m in preview['movements']
-                            if m['reason'] == '未标左转，试跑默认禁用。'))
+        self.assertEqual(preview, self.preview(allow_left=True))
+        allowed = {(m['source'], m['target']) for m in preview['movements'] if m['enabled']}
+        disabled = self.preview(allow_left=False)['movements']
+        self.assertTrue(any((m['source'], m['target']) in allowed for m in disabled
+                            if m['turn'] == 'left' and not m['enabled']))
         self.assertTrue(all((m['source'], m['target']) not in allowed for m in original))
 
     def test_online_and_file_share_preview(self):
@@ -553,7 +558,7 @@ class NeighborhoodTests(unittest.TestCase):
             request = {'selection': ','.join(map(str, BOUNDS)), 'preset': 'duboce', 'center_only': False}
             full = sandbox.preview_neighborhood(request)
             self.assertTrue(any(p.startswith('cut:') for r in full['roads'] for p in r['endpoints']))
-            updated = sandbox.preview_neighborhood({'preview_id': full['preview_id'], 'allow_left': True})
+            updated = sandbox.preview_neighborhood({'preview_id': full['preview_id'], 'allow_left': False})
             self.assertFalse(updated['center_only'])
             self.assertEqual(updated['roads'], full['roads'])
             with self.assertRaises(ValueError):
@@ -609,7 +614,7 @@ class NeighborhoodTests(unittest.TestCase):
             outbound, inbound = far['edges']
             self.assertIn(outbound['id'], {e['id'] for e in preview['boundaries']['exits']})
             self.assertIn(inbound['id'], {e['id'] for e in preview['boundaries']['entries'] if e['reachable']})
-            updated = sandbox.preview_neighborhood({'preview_id':preview['preview_id'], 'allow_left':True})
+            updated = sandbox.preview_neighborhood({'preview_id':preview['preview_id'], 'allow_left':False})
             self.assertTrue(updated['complete_edges'])
             self.assertEqual(updated['roads'], preview['roads'])
             for data in (dict(request, center_only=True), dict(request, complete_edges=1)):
@@ -970,9 +975,9 @@ class NeighborhoodTests(unittest.TestCase):
             preview = sandbox.screenshot_neighborhood(request)
             self.assertTrue(preview['boundaries']['internal'])
             left = [m for m in preview['movements'] if m['turn']=='left']
-            self.assertTrue(left and all(not m['enabled'] for m in left))
-            allowed = sandbox.screenshot_neighborhood(dict(request,allow_left=True))
-            self.assertTrue(any(m['enabled'] and m['turn']=='left' for m in allowed['movements']))
+            self.assertTrue(any(m['enabled'] for m in left))
+            disabled = sandbox.screenshot_neighborhood(dict(request, allow_left=False))
+            self.assertFalse(any(m['enabled'] and m['turn']=='left' for m in disabled['movements']))
             entry, = preview['boundaries']['entries']
             target = entry['reachable'][0]
             payload = {'preview_id':preview['preview_id'], 'seed':723}
