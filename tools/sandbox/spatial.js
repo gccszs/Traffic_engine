@@ -532,7 +532,7 @@ function drawSpatialMap(scene,width,height) {
     const {v,dx,dy,z,native,target,pin}=car;
     const selected=chosen('vehicle',v.id);
     // Give queued symbols some separation at very shallow camera angles.
-    const ratio=car.fit*(native ? 1 : Math.min(1,.71+sin*.65));
+    const ratio=car.fit*(native ? 1 : Math.min(1,.5+sin));
     const length=car.length*ratio, breadth=car.breadth*ratio;
     const roof=breadth*(v.display_vehicle_type==='car' ? .71 : .86);
     let grade=0, bank=0, baseZ=z;

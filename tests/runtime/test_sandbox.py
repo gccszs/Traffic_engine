@@ -108,6 +108,17 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(code, status, result)
         return json.loads(result)
 
+    def test_cancelled_preview_does_not_send_a_second_response(self):
+        request = (f"GET /api/scenario-preview?scenario=straight HTTP/1.1\r\n"
+                   f"Host: 127.0.0.1:{self.server.server_port}\r\n\r\n").encode()
+        for error in (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            connection = MemoryConnection(request)
+            with patch.object(connection, 'sendall', side_effect=[None, error()]) as send:
+                Handler(connection, ("127.0.0.1", 0), self.server)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn(b'200 OK', send.call_args_list[0].args[0])
+        self.assertEqual(json.loads(self.read('/api/state'))['state']['step'], 0)
+
     def test_docker_public_port(self):
         self.server.public_port = 8766
         host = '127.0.0.1:8766'

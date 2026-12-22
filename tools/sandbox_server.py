@@ -1283,8 +1283,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Switching previews cancels the previous request. A second
+            # error response on that same socket would fail as well.
+            self.close_connection = True
 
     def send_json(self, status, value):
         self.send_payload(status, json.dumps(value, allow_nan=False).encode(), "application/json")
@@ -1464,7 +1469,7 @@ class Handler(BaseHTTPRequestHandler):
                     output.seek(0)
                     output.truncate(0)
             self.wfile.write(output.getvalue().encode('utf-8'))
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         finally:
             rows.close()
