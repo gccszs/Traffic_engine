@@ -10,6 +10,516 @@ const { chromium } = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const evidence = path.join(root, 'build', 'verification', 'browser');
 
+// Sample the real canvas on both sides of a deck edge, independent of the theme or car artwork.
+async function checkLayerOcclusion(page) {
+  const result = await page.evaluate(() => {
+    const saved = {frame, viewport, mapFitScale, selection, vehiclePoses, layeredView};
+    const lower = {id: 101, link_id: 1, speed: 0, x: 0, y: 0};
+    const upper = {...lower, id: 102, link_id: 2};
+    const pixel = x => {
+      const [px, py] = mapToScreen(x, 0);
+      const ratio = window.devicePixelRatio;
+      return ctx.getImageData(px * ratio, py * ratio, 1, 1).data.join(',');
+    };
+    const pick = x => vehicleAt(mapToScreen(x, 0))?.id ?? null;
+    try {
+      switchView(false);
+      const ground = {id: 1, lanes: 1, points: [[-50, 5], [50, 5]]};
+      const bridge = {id: 2, layer: '2', lanes: 1, points: [[-5, -50], [-5, 50]]};
+      const render = (vehicles, links = [bridge, ground], junctions = []) => {
+        frame = {state: {vehicles}, signals: [], geometry: {directed_import: true, lane_width: 10, links, junctions}};
+        viewport = {zoom: 1, x: 0, y: 0};
+        vehiclePoses = new Map();
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      selection = {kind: 'vehicle', id: lower.id};
+      render([]);
+      const deck = pixel(0), inside = pixel(-4), outside = pixel(-6);
+      render([lower]);
+      const hidden = pixel(0) === deck && pick(0) === null && surfaceAt(mapToScreen(0, 0)).id === bridge.id;
+      viewport.zoom = .2 / mapFitScale;
+      drawMap();
+      const noHiddenHit = pick(-10) === null; // Two CSS pixels from the center, just outside the deck.
+      render([{...lower, x: -5}]);
+      const partial = pixel(-4) === inside && pixel(-6) !== outside && pick(-4) === null && pick(-6) === lower.id;
+      render([upper, lower]);
+      const visible = pixel(0) !== deck && pick(0) === upper.id;
+      // A layered view lifts the deck and its traffic together, preserving the ground vehicle.
+      const snapshot = JSON.stringify(frame);
+      switchView(true);
+      drawMap();
+      const [x,y] = mapToScreen(0,0);
+      const elevated = objectToScreen({kind:'vehicle',id:upper.id}, 0, 0);
+      const layered = bridgeMarkers.length === 1 && bridgeMarkers[0].id === lower.id &&
+        bridgeMarkers[0].center[0] === x && bridgeMarkers[0].center[1] === y &&
+        elevated[1] < y && vehicleAt(elevated)?.id === upper.id &&
+        surfaceAt(elevated)?.id === bridge.id && JSON.stringify(frame) === snapshot;
+      render([{...lower, x: 20}]);
+      const cleared = bridgeMarkers.length === 0 && document.querySelector('#bridge-locate').disabled;
+      // A long elevated span crosses a wide road. The lifted deck covers a
+      // different lane from the plan view. Neither a sprite nor its selection
+      // outline may bleed through it, even when only the nose is covered.
+      const crossing = [{...bridge, points:[[-5,-250],[-5,250]]},
+        {...ground, lanes:8, points:[[-250,45],[250,45]]}];
+      const underLift = {...lower, x:-15};
+      render([], crossing);
+      viewport.zoom = 3/mapFitScale;
+      drawMap();
+      const solid = pixel(-15), inner = pixel(-19), outer = pixel(-21), fascia = pixel(-9.5);
+      const scene = bridgeScene(frame.geometry,-1);
+      const localLift = scene.onRoad(2,0,0)[1] > 0 && scene.onRoad(2,0,240)[1] === 240;
+      const redraw = vehicles => {
+        frame.state = {vehicles};
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      redraw([underLift]);
+      const opaque = pixel(-15) === solid && pick(-15) === null &&
+        surfaceAt(mapToScreen(-15,0))?.id === bridge.id && bridgeMarkers[0]?.id === lower.id;
+      redraw([{...lower,x:-20}]);
+      const edge = pixel(-19) === inner && pixel(-21) !== outer && pick(-19) === null && pick(-21) === lower.id;
+      redraw([{...lower,x:-9.5}]);
+      const side = pixel(-9.5) === fascia && pick(-9.5) === null;
+      redraw([{...upper,y:-30},underLift]);
+      const stacked = pixel(-15) !== solid && pick(-15) === upper.id && bridgeMarkers[0]?.id === lower.id;
+      const parallel = {...bridge, points:[[-100,3],[100,3]]};
+      render([lower], [ground,parallel]);
+      const parallelLift = bridgeScene(frame.geometry,-1).onRoad(2,0,0)[1] > 0;
+      render([lower], [ground,{...bridge,points:[[70,-50],[70,50]]}]);
+      const isolated = !bridgeScene(frame.geometry,-1).geometry.links[1].heights;
+      // Cars on the outer lane of a rising curve must share its original
+      // cross-sections, even when the projection changes the road direction.
+      const ramp = {...bridge,lanes:3,points:[[-15,-240],[-15,20],[75,185]]};
+      const traffic = [-130,-95,-60,-30,0].map((y,i) => ({...upper,id:201+i,x:13,y,lane_id:2}));
+      render(traffic,[ramp,ground]);
+      const lifted = bridgeScene(frame.geometry,-1);
+      const deckRoad = lifted.geometry.links[0];
+      const lane = new Path2D();
+      for (const [i,[x,y]] of deckRoad.points.entries()) {
+        const [a,b] = deckRoad.deckEdge[i];
+        lane.lineTo(x+(a-x)*2/3,y+(b-y)*2/3);
+      }
+      for (const p of deckRoad.deckEdge.slice().reverse()) lane.lineTo(...p);
+      lane.closePath();
+      const test = document.createElement('canvas').getContext('2d');
+      const onLane = lifted.fleet(traffic).every(v => test.isPointInPath(lane,v.x,v.y));
+      switchView(false);
+      render([lower], [ground, {...bridge, layer: '-1'}]);
+      const tunnel = pick(0) === lower.id && pixel(0) !== deck;
+      const split = [ground, {...bridge, points: [[-5,-50], [-5,-6]], end_junction: 7},
+        {...bridge, id: 3, points: [[-5,6], [-5,50]], start_junction: 7}];
+      const junctions = [{id: 7, x: 0, y: 0}];
+      render([lower], split, junctions);
+      const junction = pixel(0) === deck && pick(0) === null;
+      render([{...upper, in_cross: true, link_id: -1, cross_id: 7}, lower], split, junctions);
+      const onDeck = pixel(0) !== deck && pick(0) === upper.id;
+      return {hidden, noHiddenHit, partial, visible, layered, cleared, localLift, opaque, edge, side,
+        stacked, parallelLift, isolated, onLane, tunnel, junction, onDeck};
+    } finally {
+      switchView(saved.layeredView);
+      ({frame, viewport, mapFitScale, selection, vehiclePoses} = saved);
+      drawMap();
+    }
+  });
+  assert.deepEqual(result, {hidden:true, noHiddenHit:true, partial:true, visible:true, layered:true, cleared:true,
+    localLift:true, opaque:true, edge:true, side:true, stacked:true, parallelLift:true, isolated:true, onLane:true,
+    tunnel:true, junction:true, onDeck:true});
+}
+
+async function checkMapSignals(page) {
+  const result=await page.evaluate(()=>{
+    const saved={frame,viewport,mapFitScale,selection,layeredView,spatialView};
+    const a={link_id:1,lane_id:0,x:4.5,y:-5};
+    const phase={id:0,approaches:[a],color:'R'};
+    const signal={cross_id:2,stage:'fixed',cycle_seconds:12,enabled:false,phases:[phase]};
+    const links=[{id:1,lanes:1,points:[[-45,0],[5,0]],end_junction:2},
+      {id:2,lanes:1,points:[[15,0],[65,0]],start_junction:2}];
+    try {
+      const samples=[], multiLane=[];
+      selection=undefined;
+      for (const view of [0,1,2]) {
+        switchView(view>0,view===2);
+        orbit.reset();
+        frame={geometry:{links,junctions:[{id:2,x:10,y:0}],directed_import:true,lane_width:10},
+          state:{vehicles:[]},signals:[]};
+        viewport={x:0,y:0,zoom:1};
+        drawMap();
+        viewport.zoom=3/mapFitScale;
+        const sample=()=>{
+          drawMap();
+          const [x,y]=mapToScreen(5,-5), dpr=ctx.getTransform().a;
+          const data=ctx.getImageData((x-9)*dpr,(y-9)*dpr,18*dpr,18*dpr).data;
+          const found=new Set();
+          for (let i=0;i<data.length;i+=4) {
+            const [r,g,b]=[data[i],data[i+1],data[i+2]];
+            if (r>220 && g<145 && b<145) found.add('R');
+            if (r>220 && g>165 && b<120) found.add('Y');
+            if (r<125 && g>210 && b<180) found.add('G');
+          }
+          return [...found].join('');
+        };
+        const values=[sample()];
+        frame.signals=[signal];
+        for (phase.color of ['R','G','Y','R']) values.push(sample());
+        frame.signals=[{...signal,stage:'legacy',native_cycle:42}];
+        values.push(sample());
+        frame.signals=[{...signal,stage:'legacy',cycle_seconds:undefined}];
+        values.push(sample());
+        frame.signals=[{...signal,enabled:true,stage:'green',cycle_seconds:undefined}];
+        values.push(sample());
+        samples.push(values);
+
+        // One housing at the midpoint of the three lanes. A colored stop bar
+        // would also light up the outer lanes and fail the side samples.
+        frame.geometry={...frame.geometry,links:[{...links[0],lanes:3},links[1]]};
+        frame.signals=[{...signal,phases:[{...phase,color:'R',
+          approaches:[2,0,1].map(lane_id=>({...a,lane_id}))}]}];
+        drawMap();
+        viewport.zoom=4/mapFitScale;
+        drawMap();
+        const redAt=(offset)=>{
+          const [x,y]=mapToScreen(5,offset), k=ctx.getTransform().a;
+          const data=ctx.getImageData((x-13)*k,(y-6)*k,26*k,12*k).data;
+          for (let i=0;i<data.length;i+=4) {
+            if (data[i]>220 && data[i+1]<145 && data[i+2]<145) return true;
+          }
+          return false;
+        };
+        multiLane.push([-4,-15,-26].map(redAt));
+      }
+      const twin={...a,lane_id:1};
+      const grouped=mapSignals([{...signal,phases:[{...phase,approaches:[a,twin,a]}]}]);
+      const split=mapSignals([{...signal,phases:[phase,{...phase,id:1,approaches:[twin]}]}]);
+      frame.signals=[signal];
+      return {samples,multiLane,heads:grouped.map(a=>a.head),centers:split.map(a=>a.centerLane),light:approachLight(1,0),opposite:approachLight(2,0)};
+    } finally {
+      ({frame,viewport,mapFitScale,selection}=saved);
+      switchView(saved.layeredView,saved.spatialView);
+      drawMap();
+    }
+  });
+  for (const row of result.samples) assert.deepEqual(row,['','R','G','Y','R','R','','R']);
+  for (const row of result.multiLane) assert.deepEqual(row,[false,true,false]);
+  assert.deepEqual(result.heads,[false,true]);
+  assert.deepEqual(result.centers,[.5,1.5]);
+  assert.equal(result.opposite,null);
+  assert.equal(result.light.text,'红灯 · 路口 2 · 仿真周期 12 秒');
+}
+
+async function checkRoadPaint(page) {
+  const result=await page.evaluate(()=>{
+    const base={lane_width:3.5,directed_import:true,junctions:[],links:[
+      {id:1,lanes:2,points:[[-30,0],[0,0],[30,0]],segment_id:1,osm:{lane_markings:'yes'}},
+      {id:2,lanes:2,points:[[30,0],[0,0],[-30,0]],segment_id:1,osm:{lane_markings:'no'}},
+      {id:3,lanes:1,points:[[0,-25],[0,25]],layer:1}
+    ]};
+    const anchor={node:117,point:[-6.25,0],axis:[0,12],links:[1,2]};
+    const inspect=(crossings,view)=>{
+      const g={...base,crossings}, s=bridgeScene(g,-1);
+      const visible=view==='2.5d'?s.geometry:g;
+      const mesh=view==='3d'?spatialMesh(s):planMesh(visible);
+      const stripes=streetPaint(visible,mesh);
+      const zebra=id=>stripes.get(id).filter(m=>m.ink==='zebra');
+      const bars=[...zebra(1),...zebra(2)];
+      return {count:bars.length,upper:zebra(3).length,
+        anchored:bars.every(m=>m.node===117 && m.points.every(([x])=>Math.abs(x+6.25)<=3.5*.46+1e-6)),
+        both:zebra(1).length>0 && zebra(2).length>0,
+        dividers:stripes.get(1).some(m=>m.ink==='white') && !stripes.get(2).some(m=>m.ink==='white')};
+    };
+    return ['2d','2.5d','3d'].map(view=>[inspect([],view),inspect([anchor],view),inspect([anchor,anchor],view)]);
+  });
+  for (const [empty,actual,duplicate] of result) {
+    assert.equal(empty.count,0);
+    assert.ok(actual.count>0 && actual.upper===0 && actual.anchored && actual.both && actual.dividers);
+    assert.deepEqual(duplicate,actual);
+  }
+  const directions=await page.evaluate(()=>{
+    const moves=[{turn:'through',lanes:[0,1,2,3],rule:'keep_right'},{turn:'right',lanes:[3],rule:'keep_right'}];
+    const approach={id:1,lanes:4,points:[[-60,0],[0,0]],end_junction:1,movements:moves};
+    function inspect(turns, view) {
+      const link={...approach,osm:{turns}};
+      const g={lane_width:3.5,directed_import:true,junctions:[{id:1,x:5,y:0}],links:[link,
+        {id:2,lanes:1,points:[[10,0],[40,0]],start_junction:1}]};
+      const scene=bridgeScene(g,-1), visible=view==='2.5d'?scene.geometry:g;
+      const mesh=view==='3d'?spatialMesh(scene):planMesh(visible);
+      const marks=streetPaint(visible,mesh).get(1);
+      const tips=marks.filter(m=>m.ink==='arrow' && m.points.length===3).map(m=>{
+        const [,y]=m.points[2], f=-y/3.5, lane=Math.floor(f);
+        return [lane,f-lane<.25?'left':f-lane>.75?'right':'through'];
+      });
+      return {tips,other:marks.filter(m=>m.ink!=='arrow').length};
+    }
+    return ['2d','2.5d','3d'].map(view=>[
+      inspect([],view),inspect([['through'],['right']],view),
+      inspect([['left'],['through'],['none'],['through','right']],view),
+      [0,3].map(lane=>laneRuleText({...approach,osm:{turns:[]}},lane))
+    ]);
+  });
+  for (const [empty,mismatch,marked,labels] of directions) {
+    assert.deepEqual(empty,{tips:[],other:0});
+    assert.deepEqual(mismatch,empty);
+    assert.deepEqual(marked,{tips:[[0,'left'],[1,'through'],[3,'through'],[3,'right']],other:0});
+    assert.deepEqual(labels,['OSM 未标 · 仿真规则 直行','OSM 未标 · 仿真规则 直行＋右转']);
+  }
+}
+
+async function checkViaductRendering(page) {
+  const result=await page.evaluate(()=>{
+    const deck=(id,points,start,end,layer=2,lanes=4)=>({
+      id,points,lanes,segment_id:id,osm:{bridge:true,way:layer===2?300:id},layer,
+      start_junction:start,end_junction:end,movements:[]
+    });
+    const approach=deck(1,[[-320,0],[-20,0]],null,7);
+    const span=deck(2,[[20,0],[64,0]],7,8);
+    const beyond=deck(3,[[104,0],[420,0]],8,null);
+    const ramp=deck(4,[[-285,-56],[-80,-30],[-20,-21]],9,7,1,1);
+    const exit=deck(5,[[104,-21],[171,-32],[360,-56]],8,10,1,1);
+    const ground={id:6,lanes:1,points:[[-340,-56],[-300,-56]],end_junction:9};
+    const outlet={id:7,lanes:1,points:[[375,-56],[450,-56]],start_junction:10};
+    const below={id:8,lanes:2,points:[[-180,-180],[-180,180]]};
+    approach.movements=[{target:2,lanes:[0,1,2,3],turn:'through'}];
+    ramp.movements=[{target:2,lanes:[0],turn:'through'}];
+    const geometry={directed_import:true,lane_width:10,links:[approach,span,beyond,ramp,exit,ground,outlet,below],
+      junctions:[{id:7,x:0,y:0},{id:8,x:84,y:0},{id:9,x:-293,y:-56},{id:10,x:370,y:-56}]};
+    const snapshot=JSON.stringify(geometry);
+    const layout=deckLayout(geometry), scene=bridgeScene(layout.geometry,-1), mesh=spatialMesh(scene);
+    const feet=mesh.piers.flatMap(p=>p.legs.map(w=>p.point(w,0)));
+    const level=id=>scene.sections(id).map(s=>s[2]);
+    const vehicles=layout.fleet([{link_id:2,x:43,y:-5},{in_cross:true,cross_id:7,cross_lane_id:0,x:0,y:-5}]);
+    const grouped={...geometry,links:[approach,{...approach,id:100,points:approach.points.slice().reverse()}]};
+    const blocked={...geometry,links:[...geometry.links,{id:9,lanes:12,points:[[-450,40],[500,40]]}]};
+    const palette=[-1,0,1,2,3].map(z=>pavementColor(null,'#344453',z));
+    return {
+      levelDeck:[1,2,3].every(id=>level(id).every(h=>h===2)),
+      ramps:[4,5].every(id=>{
+        const profile=level(id);
+        if (id===5) profile.reverse();
+        return profile[0]===0 && profile.at(-1)===2 && profile.every((z,i)=>!i || z>=profile[i-1]);
+      }),
+      centered:vehicles.every(v=>v.y===15 && mesh.contains({...v,lane_id:0},v.x,v.y)),
+      drag:layout.translate(2,43,15,true)[1]===-5,
+      paired:deckLayout(grouped).geometry===grouped,
+      supports:mesh.piers.some(p=>p.legs.length===2) && mesh.piers.some(p=>p.legs.length===1),
+      clear:feet.every(([x])=>x<-180 || x>-160) &&
+        !spatialMesh(bridgeScene(deckLayout(blocked).geometry,-1)).piers.length,
+      onlySpatial:!planMesh(scene.geometry).piers.length && !planMesh(scene.plan).piers.length,
+      colors:new Set(palette).size===5 && palette[3]===pavementColor(ramp,'#344453',2),
+      unchanged:snapshot===JSON.stringify(geometry)
+    };
+  });
+  for (const [key,value] of Object.entries(result)) assert.equal(value,true,key);
+}
+
+// A ramp may start above another road before the OSM bridge tag begins.
+// Verify the actual mesh, including the walls and the space between cars.
+async function checkSpatialJoints(page) {
+  const result=await page.evaluate(()=>{
+    const network=(links,junctions)=>({links,junctions,lane_width:10,directed_import:true});
+    const approach={id:1,lanes:1,points:[[-150,0],[-25,0]],end_junction:1};
+    const deck={id:2,lanes:3,points:[[0,0],[170,0]],start_junction:1,layer:1};
+    const lower={id:3,lanes:1,points:[[-80,-19],[140,-19]]};
+    const joint={id:1,x:-12,y:0};
+    const checks=[];
+    for (const layer of [1,-1]) {
+      const g=network([approach,{...deck,layer},lower],[joint]);
+      const snapshot=JSON.stringify(g);
+      const scene=bridgeScene(g,-1), mesh=spatialMesh(scene);
+      const entry=mesh.strips.get(1), span=mesh.strips.get(2);
+      checks.push(entry[0][2]===0 && entry.at(-1)[2]===layer &&
+        span[0][2]===layer && scene.nodes.get(1).z===layer);
+      checks.push(scene.roadHeight(2,1,-24)===layer && scene.roadHeight(3,1,-24)===0);
+      const rim=mesh.outlines.filter(e=>e.kind==='junction');
+      checks.push(rim.length===2 && rim.every(({a,b})=>a[0]!==b[0] && a[2]===layer && b[2]===layer));
+      checks.push(JSON.stringify(g)===snapshot);
+    }
+    const fork=bridgeScene(network([approach,
+      {id:2,lanes:1,points:[[0,0],[80,30]],start_junction:1,layer:1},
+      {id:3,lanes:1,points:[[0,1],[80,-29]],start_junction:1,layer:1},
+      {...lower,id:4,points:[[10,-100],[10,100]]}],[joint]),-1);
+    const mesh=spatialMesh(fork);
+    // Each branch has two exposed edges. The inner ones start at their
+    // intersection, not at the mouth of the incoming carriageway.
+    const forkEdges=mesh.outlines.filter(e=>e.kind==='link' && (e.id===2 || e.id===3));
+    const inner=forkEdges.flatMap(e=>[e.a,e.b]).filter(([x])=>x>5 && x<24);
+    checks.push(inner.some(a=>inner.some(b=>a!==b && Math.hypot(a[0]-b[0],a[1]-b[1])<1e-4)));
+    const bend=[[0,0],[10,0],[14,6],[0,6]];
+    checks.push(Math.abs(sectionHeight(bend,0,1,7,3)-.5)<1e-9 &&
+      Math.abs(sectionHeight(bend,0,1,12,3)-1)<1e-9);
+    const car=(x,z)=>({v:{x,y:0},z,dx:1,dy:0,length:12,breadth:4,fit:1});
+    const pair=fitTrafficBodies([car(0,0),car(8,0),car(0,22)],10);
+    checks.push((pair[0].fit+pair[1].fit)*6<8 && pair[2].fit===1);
+    // Two approaches can converge to the same coordinates. They must
+    // remain separately visible without modifying the original records.
+    const parallel=spatialMesh(bridgeScene(network([1,2].map(id=>({
+      id,lanes:1,points:[[-100,5],[100,5]]
+    })),[]),-1));
+    const records=[1,2].map(link_id=>Object.freeze({x:0,y:0,link_id,lane_id:0}));
+    const close=fitTrafficBodies(records.map(v=>({...car(0,0),v})),10,parallel);
+    checks.push(close.every((c,i)=>c.source===records[i] && c.fit>.5 &&
+      Math.abs(c.v.y)<=2 && parallel.contains(c.v,c.v.x,c.v.y)));
+    checks.push(Math.abs(close[0].v.y-close[1].v.y)>2*(close[0].fit+close[1].fit));
+    // A very short last segment may reverse the inner edge of a wide
+    // approach. The middle of the gate must still be free of sidewalls.
+    const elbow=spatialMesh(bridgeScene({
+      ...network([{id:1,lanes:3,points:[[0,0],[4,7],[5,8]],end_junction:1},
+        {id:2,lanes:3,points:[[20,23],[50,53]],start_junction:1}],
+        [{id:1,x:13,y:16}]),lane_width:3.5
+    },-1));
+    const [a,b]=elbow.strips.get(1).at(-1);
+    const mid=a.map((n,i)=>(n+b[i])/2);
+    checks.push(elbow.rails.junction.get(1).every(e=>segmentDistance(...mid,e.a,e.b)>.1));
+    const cut=bridgeScene(network([
+      {...deck,end_junction:null,completed:[{side:1,at_crop:true}]},
+      {...lower,points:[[-10,-19],[20,-19]]}
+    ],[joint]),-1);
+    checks.push(spatialMesh(cut).strips.get(2).at(-1)[2]===1);
+    const gateCar=car(0,0);
+    Object.assign(gateCar.v,{in_cross:true,cross_id:5});
+    const rail={a:[4,-10],b:[4,10]};
+    fitTrafficBodies([gateCar],10,{rails:{junction:new Map([[5,[rail]]])}});
+    checks.push(gateCar.fit>0 && gateCar.fit*6<4);
+    return checks;
+  });
+  assert.deepEqual(result,Array(16).fill(true));
+}
+
+// The camera must change the visible surface, but never the simulated coordinates.
+async function checkSpatialView(page) {
+  await checkMapSignals(page);
+  await checkRoadPaint(page);
+  await checkSpatialJoints(page);
+  await checkViaductRendering(page);
+  const controls=async()=>page.evaluate(()=>['bridge-locate','orbit-mode','pan-mode'].map(id=>{
+    const button=document.getElementById(id), box=button.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    return button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  }));
+  await page.locator('#view-3d').click();
+  assert.deepEqual(await controls(),[true,true,true]);
+  const result=await page.evaluate(()=>{
+    const saved={frame,viewport,mapFitScale,selection,vehiclePoses};
+    const lower={id:701,link_id:1,x:0,y:0,speed:0,display_vehicle_type:'car'};
+    const upper={...lower,id:702,link_id:2,y:-22};
+    const links=[{id:1,lanes:10,points:[[-180,50],[180,50]]},
+      {id:2,lanes:1,layer:1,points:[[-5,-180],[-5,180]]}];
+    try {
+      if (!spatialView) return {unavailable:true};
+      selection=undefined;
+      orbit.yaw=0;
+      orbit.pitch=45;
+      viewport={x:0,y:0,zoom:1};
+      frame={geometry:{links,junctions:[],directed_import:true,lane_width:10},state:{vehicles:[]},signals:[]};
+      drawMap();
+      viewport.zoom=2/mapFitScale;
+      drawMap();
+      const [x,y]=mapToScreen(0,0);
+      const pixel=()=>ctx.getImageData(x*devicePixelRatio,y*devicePixelRatio,1,1).data.join(',');
+      const base=pixel();
+      const set=vehicles=>{
+        frame.state={vehicles};
+        updateVehiclePoses(frame);
+        drawMap();
+      };
+      set([lower]);
+      const hidden=base===pixel() && orbit.pick(x,y)?.id===2 && bridgeVehicles[0]?.id===701;
+      set([upper,lower]);
+      const above=pixel()!==base && orbit.pick(x,y-1)?.id===702;
+      const snapshot=JSON.stringify(frame);
+      orbit.yaw=90;
+      drawMap();
+      const revealed=orbit.pick(x,y-1)?.id===701 && bridgeMarkers.some(m=>m.id===701);
+      const point=mapProjection(...mapToScreen(21,39));
+      const inverse=Math.hypot(point[0]-21,point[1]-39)<1e-6;
+      return {hidden,above,revealed,inverse,unchanged:snapshot===JSON.stringify(frame)};
+    } finally {
+      ({frame,viewport,mapFitScale,selection,vehiclePoses}=saved);
+      orbit.reset();
+      drawMap();
+    }
+  });
+  assert.deepEqual(result,{hidden:true,above:true,revealed:true,inverse:true,unchanged:true});
+  const box=await page.locator('#map').boundingBox();
+  const drag=async()=>{
+    await page.mouse.move(box.x+box.width*.45,box.y+box.height*.55);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width*.45+60,box.y+box.height*.55-30,{steps:3});
+    await page.mouse.up();
+  };
+  await drag();
+  const angles=await page.evaluate(()=>[orbit.yaw,orbit.pitch]);
+  assert.ok(angles[0]!==-24 && angles[1]!==36);
+  await page.locator('#pan-mode').click();
+  await drag();
+  assert.deepEqual(await page.evaluate(()=>[orbit.yaw,orbit.pitch]),angles);
+  assert.ok(await page.evaluate(()=>Math.abs(viewport.x)>1));
+  await page.locator('#fit-map').click();
+  assert.deepEqual(await page.evaluate(()=>[orbit.yaw,orbit.pitch,orbit.pan,viewport.zoom]),[-24,36,false,1]);
+  await page.locator('#view-25d').click();
+  assert.ok(await page.evaluate(()=>layeredView && !spatialView));
+  assert.deepEqual(await controls(),[true,false,false]);
+  await page.locator('#view-2d').click();
+  assert.ok(await page.evaluate(()=>!layeredView && !spatialView));
+  assert.deepEqual(await controls(),[false,false,false]);
+}
+
+async function checkResponsiveMap(page) {
+  const click = selector => page.locator(selector).click();
+  const fitted = () => page.waitForFunction(() => {
+    if (!mapToScreen) return false;
+    const {width, height, bottom} = map.getBoundingClientRect();
+    const {minX, minY, maxX, maxY} = roadBounds(frame.geometry);
+    const corners = [mapToScreen(minX, minY), mapToScreen(maxX, maxY)];
+    return height >= 200 && bottom <= map.closest('.map-panel').getBoundingClientRect().bottom &&
+      corners.every(([x, y]) => x >= 0 && x <= width && y >= 0 && y <= height);
+  });
+  await click('#detail-drawer-toggle');
+  const [origin, exits] = await page.evaluate(() =>
+    Object.entries(frame.geometry.boundary_routes).find(([, ids]) => Array.isArray(ids) && ids.length > 1));
+  await page.selectOption('#origin', origin);
+  assert.ok((await page.locator('#origin option:checked').innerText()).includes(exits.length + ' 个出口'));
+  await click('#origin-exits summary');
+  assert.equal(await page.locator('#origin-exits p').innerText(), exits.map(id => 'R' + id).join('、'));
+  await click('#map-drawer-toggle');
+  for (const [width, height] of [[1024, 625], [700, 640], [390, 720]]) {
+    await page.setViewportSize({width, height});
+    await fitted();
+    assert.ok(await page.locator('#detail-drawer .drawer-content').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await page.locator('#demand-form').evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.setViewportSize({width: 1100, height: 850});
+  await click('#map-drawer-toggle');
+  await click('#detail-drawer-toggle');
+  await click('#fit-map');
+  const normalScale = await page.evaluate(() => mapFitScale);
+  await click('#full-map');
+  await page.waitForFunction(scale => mapFitScale > scale, normalScale);
+  await fitted();
+  const controls = await page.locator('#live-controls').boundingBox();
+  const fullMap = await page.locator('#map').boundingBox();
+  assert.ok(fullMap.y + fullMap.height <= controls.y);
+  await click('#full-map');
+  await page.waitForFunction(() => !document.body.classList.contains('map-fullscreen'));
+  await fitted();
+
+  const center = () => page.evaluate(() => {
+    const {width, height} = map.getBoundingClientRect();
+    return mapProjection(width / 2, height / 2);
+  });
+  await page.locator('#map').hover({position: {x: 40, y: 50}});
+  await page.mouse.wheel(0, -300);
+  await page.waitForFunction(() => viewport.zoom > 1);
+  const before = await center();
+  const camera = await page.evaluate(() => ({zoom: viewport.zoom, scale: mapFitScale}));
+  await page.setViewportSize({width: 800, height: 620});
+  await page.waitForFunction(scale => mapFitScale < scale, camera.scale);
+  assert.equal(await page.evaluate(() => viewport.zoom), camera.zoom);
+  assert.ok((await center()).every((n, i) => Math.abs(n - before[i]) < 1e-6));
+  await click('#fit-map');
+  await fitted();
+  await page.setViewportSize({width: 1100, height: 850});
+}
+
 test('sandbox browser workflow', {timeout: 150_000}, async () => {
   await mkdir(evidence, {recursive: true});
   const replayDir = await mkdtemp(path.join(os.tmpdir(), 'simengpi-browser-'));
@@ -76,6 +586,9 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await page.locator('#import-panel #osm-form').count(), 1);
     assert.equal(await page.locator('#import-panel #import-form').count(), 1);
     await click('#district-float');
+    const allowLeft = page.locator('#district-left');
+    assert.ok(await allowLeft.isChecked());
+    await allowLeft.uncheck();
     await click('#district-duboce');
     await page.locator('#district-types[open]').waitFor();
     assert.equal(await page.locator('#district-types-roads input').count(), 7);
@@ -86,6 +599,21 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types-preview');
     await page.locator('#district-result').waitFor({state: 'visible'});
     assert.match(await page.locator('#district-summary').innerText(), /47 段道路/u);
+    assert.equal(await page.locator('#district-completed').innerText(), '原路补全 13');
+    assert.ok(await page.locator('#district-truncated').isHidden());
+    const row = page.locator('#district-routes > div').filter({hasText: '入 R4 ·'}).first();
+    await row.locator('summary').click();
+    const choices = row.getByRole('checkbox');
+    assert.equal(await choices.count(), 4);
+    assert.ok(await choices.first().isChecked());
+    await choices.first().uncheck();
+    assert.ok(await row.getByRole('spinbutton').isDisabled());
+    await choices.nth(1).check();
+    await choices.nth(2).check();
+    assert.match(await row.locator('summary').innerText(), /2\/3/u);
+    assert.equal(await row.getByRole('spinbutton').inputValue(), '6');
+    await choices.first().check();
+    await row.locator('summary').click();
     const bounds = () => page.locator('#district-bounds').inputValue();
     const before = await bounds();
     const box = await page.locator('#district-studio').boundingBox();
@@ -104,7 +632,8 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types input[value="tertiary"]');
     await click('#district-types-preview');
     await page.locator('#district-summary').filter({hasText: '13 段道路'}).waitFor();
-    await click('#district-left');
+    assert.equal(await allowLeft.isChecked(), false);
+    await allowLeft.check();
     await page.locator('#district-result').waitFor({state:'visible'});
     await click('#district-edit-types');
     assert.equal(await page.locator('#district-types input:checked').count(), 2);
@@ -143,8 +672,20 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#pause');
     await page.waitForFunction(() => !pending && frame.mode === 'paused');
     const live = await state();
+    await checkResponsiveMap(page);
+    await checkLayerOcclusion(page);
+    await checkSpatialView(page);
     await page.goto(url + 'api/replay.html');
     await page.waitForFunction(() => document.querySelector('#replay-return-direct').offsetWidth > 0);
+    await checkLayerOcclusion(page);
+    await checkSpatialView(page);
+    await click('#full-map');
+    await page.waitForFunction(() => document.body.classList.contains('map-fullscreen'));
+    const replayMap = await page.locator('#map').boundingBox();
+    const replayControls = await page.locator('#replay-controls').boundingBox();
+    assert.ok(replayMap.y + replayMap.height <= replayControls.y);
+    await click('#full-map');
+    await page.waitForFunction(() => !document.body.classList.contains('map-fullscreen'));
     await click('#skin-toggle');
     await click('button[data-skin="iris"]');
     await page.keyboard.press('Escape');
@@ -155,6 +696,12 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.deepEqual(pageErrors, []);
   } catch (error) {
     if (page) {
+      console.error('Camera controls',await page.evaluate(()=>['view-3d','camera-tools','pan-mode'].map(id=>{
+        const el=document.getElementById(id);
+        if (!el) return {id,missing:true};
+        return {id,pressed:el.getAttribute('aria-pressed'),hidden:el.hidden,display:getComputedStyle(el).display,
+          rect:el.getBoundingClientRect().toJSON(),parent:el.parentElement.className};
+      })).catch(()=>null),pageErrors);
       await page.screenshot({path: path.join(evidence, 'failure.png'), fullPage: true, timeout: 5000})
         .catch(screenshotError => console.error(screenshotError));
     }

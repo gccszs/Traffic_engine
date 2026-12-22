@@ -30,7 +30,8 @@ from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
-from osm_neighborhood import HIGHWAYS, MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
+from osm_neighborhood import (DEFAULT_ALLOW_UNMARKED_LEFT, HIGHWAYS, MAX_UPLOAD_BYTES, apply_change,
+                              extract_extent, extract_overview, neighborhood, read_extract)
 from neighborhood_compile import prepare_gates, configure_signals
 from model_formula import compile_formula, green_seconds
 from uuid import uuid4
@@ -56,6 +57,9 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
+    "/scene3d.js": ("scene3d.js", "text/javascript; charset=utf-8"),
+    "/road_paint.js": ("road_paint.js", "text/javascript; charset=utf-8"),
+    "/spatial.js": ("spatial.js", "text/javascript; charset=utf-8"),
     "/neighborhood.js": ("neighborhood.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
        for name in VEHICLE_ASSET_NAMES},
@@ -600,7 +604,7 @@ class Sandbox:
     def screenshot_neighborhood(self, request):
         if (not isinstance(request, dict) or 'data_base64' not in request
                 or set(request) - {'data_base64', 'crop', 'auto_connect', 'center_only', 'allow_left'}
-                or type(request.get('allow_left', False)) is not bool
+                or ('allow_left' in request and type(request['allow_left']) is not bool)
                 or type(request.get('center_only', True)) is not bool
                 or not isinstance(request['data_base64'], str)
                 or type(request.get('auto_connect', False)) is not bool
@@ -614,11 +618,11 @@ class Sandbox:
                                      center_only=request.get('center_only', True))
         initial = deepcopy(preview) if preview.get('automatic') else review_screenshot(preview, [], [])
         if initial.get('automatic'):
-            initial['allow_unmarked_left'] = request.get('allow_left', False)
+            initial['allow_unmarked_left'] = request.get('allow_left', DEFAULT_ALLOW_UNMARKED_LEFT)
             if not initial['allow_unmarked_left']:
                 for movement in initial['movements']:
                     if movement['turn'] == 'left' and movement['enabled']:
-                        movement.update(enabled=False, reason='截图未标注左转，试跑默认禁用。')
+                        movement.update(enabled=False, reason='本次选区已关闭缺标左转。')
         return self.save_neighborhood_preview(None, preview, preview['source'], initial)
 
     def review_neighborhood_screenshot(self, request):
@@ -640,7 +644,7 @@ class Sandbox:
                 or type(request.get('complete_edges', False)) is not bool
                 or (request.get('complete_edges') and request.get('center_only'))
                 or type(request.get('center_only', True)) is not bool
-                or type(request.get('allow_left', False)) is not bool
+                or ('allow_left' in request and type(request['allow_left']) is not bool)
                 or ('preset' in request and request['preset'] != 'duboce')
                 or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
@@ -650,7 +654,7 @@ class Sandbox:
                 or any(not isinstance(t, str) or t not in HIGHWAYS for t in road_types)
                 or len(set(road_types)) != len(road_types)):
             raise ValueError('请选择至少一种有效的道路等级，不可重复。')
-        allow_left = request.get('allow_left', False)
+        allow_left = request.get('allow_left', DEFAULT_ALLOW_UNMARKED_LEFT)
         complete_edges = request.get('complete_edges', False)
         center_only = request.get('center_only', not complete_edges)
         if 'preview_id' in request:
@@ -1171,12 +1175,33 @@ class Sandbox:
                         'screenshot':bool(provenance.get('image_size')),
                         'automatic':provenance.get('automatic', False),
                     }
-                geometry['boundary_routes'] = {compiled['edge_ids'][origin]:compiled['edge_ids'][dest]
-                                               for origin,dest in compiled['destinations'].items()}
-                roads_by_link = {compiled['edge_ids'][edge['id']]: (i, road)
+                ids = compiled['edge_ids']
+                geometry['boundary_routes'] = {
+                    ids[origin]: [ids[key] for key in dest] if isinstance(dest, list) else ids[dest]
+                    for origin, dest in compiled['destinations'].items()}
+                roads_by_link = {ids[edge['id']]: (i, road, edge)
                                  for i, road in enumerate(provenance['roads']) for edge in road['edges']}
+                # Routing permissions include simulation defaults. Never use
+                # these as the source of physical turn markings.
+                moves = {link['id']: [] for link in geometry['links']}
+                for move in provenance['movements']:
+                    if move['enabled']:
+                        moves[ids[move['source']]].append(dict(target=ids[move['target']], turn=move['turn'],
+                            lanes=move['lanes'], rule=move.get('lane_rule')))
+                crossings = {}
                 for link in geometry['links']:
-                    link['segment_id'], road = roads_by_link[link['id']]
+                    link['segment_id'], road, edge = roads_by_link[link['id']]
+                    tags = road.get('tags', {})
+                    if tags.get('highway') and not provenance.get('image_size'):
+                        link['osm'] = dict(way=road['way_id'], surface=tags.get('surface'),
+                                           bridge=tags.get('bridge') not in (None, 'no'),
+                                           tunnel=tags.get('tunnel') not in (None, 'no'),
+                                           lane_source=edge.get('lane_source'), lane_markings=tags.get('lane_markings'),
+                                           turns=edge.get('lane_turns', []))
+                        link['movements'] = moves[link['id']]
+                    for marking in road.get('crossings', []):
+                        crossing = crossings.setdefault(marking['node'], {**marking, 'links': []})
+                        crossing['links'].append(link['id'])
                     link['layer'] = road['layer']
                     link['truncated'] = bool(road.get('truncated'))
                     link['road_name'] = road['name']
@@ -1184,6 +1209,7 @@ class Sandbox:
                         link['cut_reason'] = road.get('cut_reason') or '截图选区边缘截断'
                     if road.get('completed'):
                         link['completed'] = road['completed']
+                geometry['crossings'] = list(crossings.values())
             trial, coach_observer = None, None
             if coach:
                 edge = compiled['edge_ids']
@@ -1279,8 +1305,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Switching previews cancels the previous request. A second
+            # error response on that same socket would fail as well.
+            self.close_connection = True
 
     def send_json(self, status, value):
         self.send_payload(status, json.dumps(value, allow_nan=False).encode(), "application/json")
@@ -1460,7 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
                     output.seek(0)
                     output.truncate(0)
             self.wfile.write(output.getvalue().encode('utf-8'))
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         finally:
             rows.close()

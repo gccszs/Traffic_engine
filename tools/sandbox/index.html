@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>交通仿真沙盘</title>
   <link rel="stylesheet" href="/sandbox.css">
+  <script src="/scene3d.js" defer></script>
+  <script src="/road_paint.js" defer></script>
+  <script src="/spatial.js" defer></script>
   <script src="/sandbox.js" defer></script>
   <script src="/neighborhood.js" defer></script>
 </head>
@@ -157,6 +160,11 @@
       <section class="panel map-panel" aria-labelledby="map-title">
         <div class="panel-head"><h2 id="map-title">路网视图 <small id="map-count"></small></h2>
           <div class="crop-key"><button type="button" id="map-completed" class="is-complete" hidden></button><button type="button" id="map-truncated" class="is-cut" hidden></button></div><div class="map-tools"><div class="legend"><i></i>行驶 <i></i>静止</div><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><span id="zoom-level" aria-label="相对全图缩放倍率">100%</span><button id="zoom-in" type="button" aria-label="放大地图">+</button></div><button id="fit-map">复位视图</button>
+          <div class="view-mode" role="group" aria-label="路网视角">
+            <button id="view-2d" type="button" aria-pressed="true" title="平面视图，可拖动车辆">2D</button>
+            <button id="view-25d" type="button" aria-pressed="false" title="分层展示高架，标记俯视时被遮住的车辆">2.5D</button>
+            <button id="view-3d" type="button" aria-pressed="false" title="旋转三维路网查看桥面上下的车辆">3D</button>
+          </div>
           <button type="button" id="full-map" aria-pressed="false" title="全屏显示沙盘，Esc 返回">全屏沙盘</button>
           <button type="button" id="full-watch">跟踪</button>
           <span id="full-progress"></span>
@@ -172,12 +180,25 @@
         <p id="district-live" class="fleet-note" hidden></p>
         <details class="map-notes" id="map-notes">
           <summary id="map-notes-title">车型与路网说明</summary>
+          <p id="district-note" class="fleet-note" hidden></p>
           <p id="fleet-note" class="fleet-note" hidden>混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格</p>
           <details id="junction-repair-note" class="junction-repair-note" hidden>
             <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
           </details>
         </details>
-        <div class="map"><canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
+        <div class="map">
+          <div class="scene-tools">
+            <div id="scene-hint">
+              <button type="button" id="bridge-locate" title="逐辆定位在平面或当前视角下被上层道路遮住的车">桥下车辆 <span id="bridge-count">0</span></button>
+              <span>圆点指向下层车辆 · 层高示意</span>
+            </div>
+            <div id="camera-tools" role="group" aria-label="三维相机">
+              <button id="orbit-mode" type="button" aria-pressed="true" title="横向拖动旋转，上下拖动调整俯仰">旋转</button>
+              <button id="pan-mode" type="button" aria-pressed="false" title="拖动平移，也可按住 Shift 拖动">平移</button>
+              <span id="camera-angle" title="俯视角度"></span>
+            </div>
+          </div>
+          <canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
           <div class="map-corner-notes">
             <div id="map-selection-note" class="map-selection-note" aria-label="地图选中对象" hidden>
               <strong id="map-selection-name"></strong>
@@ -345,6 +366,7 @@
           </details>
           <p id="flow-status" hidden></p><button type="button" id="flow-clear" hidden>撤销并恢复原流量</button>
           <form id="demand-form" hidden><label>入口<select id="origin"></select></label>
+            <details id="origin-exits" hidden><summary>查看出口编号</summary><p></p></details>
             <label>每分钟车辆<input id="demand-rate" type="number" min="0" max="60" required></label><button id="apply-demand">应用</button></form>
         </section>
         <section class="panel detail"><h2>信号控制</h2>
@@ -476,9 +498,9 @@
                 <option value="drop">丢弃截断段 · 保留中心路网</option>
                 <option value="keep">保留截断段 · 禁止发车</option>
               </select>
-              <span id="district-border-help">沿 OSM 道路寻找 150 m 内的共享节点或原始端点。补不全的路段标紫，禁止发车。</span>
+              <span id="district-border-help">沿原路查到共享节点或端点。框外超过 150 米或 128 个折点时，车辆在选框边缘进出。紫色表示无法核实的路段。</span>
             </label>
-            <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许未标注左转（试跑默认禁用）</label>
+            <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox" checked>允许缺标左转（仍遵守禁转限制）</label>
             <p class="muted" id="district-hint"><span id="district-type-hint">框选后可按道路等级筛选。</span>每个可用入口默认 6 辆/分。种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
@@ -489,7 +511,7 @@
               <label class="preview-confirm"><input id="district-overlay" type="checkbox" checked>对照原图与中心线</label>
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
             </div>
-            <p id="district-left-help" class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
+            <p id="district-left-help" class="muted">仿真规则在缺标时将左转分配到最左车道，右转分配到最右车道。路面只显示有来源的转向标注。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
             <p id="district-legend" class="muted">蓝线为保留的道路中心线，绿点已设灯，橙点未设灯。点击节点配置红绿灯，取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>

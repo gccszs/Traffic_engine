@@ -17,9 +17,11 @@ public:
 	CMultiDestOrigin* GetClassType(void) override;
 	int* Get_Veh_Link_Time() override;
 	void Set_Trial_Destinations(int straight, int left, int left_percent);
+    void Set_Round_Robin(const std::vector<distributionParm>& destinations);
 
 private:
 	std::map<int, float> End_Links;
+    std::vector<int> rotation;
 
 	int Get_End_Link();
 

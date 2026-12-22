@@ -11,6 +11,37 @@ TURNS = {'left': 'L', 'through': 'S', 'right': 'R'}
 LANE_WIDTH_M = 3.5
 
 
+def initialize_signals(preview):
+    """Simulation estimates for one phase per controlled incoming road."""
+    edges = {e['id']: e for road in preview['roads'] for e in road['edges']}
+    active = defaultdict(set)
+    for move in preview['movements']:
+        if move['enabled']:
+            active[move['node']].add(move['source'])
+    for junction in preview['junctions']:
+        signal = junction['signal']
+        incoming = active[junction['id']]
+        if 'approaches' in signal:
+            incoming.intersection_update(signal['approaches'])
+        if signal.get('source') == '手动配置':
+            continue
+        count = len(incoming)
+        width = max((edges[k]['lanes'] for k in incoming), default=1) * LANE_WIDTH_M
+        speed = max((edges[k].get('speed_mps', 14) for k in incoming), default=14)
+        yellow = 4 if speed >= 16 else 3
+        if count == 1:
+            # With just one slot the all-red interval is the entire stop phase.
+            green, all_red = 35, min(25, max(12, math.ceil(width / 1.2) + 3))
+        else:
+            all_red = min(4, max(2, math.ceil(width / 6)))
+            cycle = {2: 70, 3: 90}.get(count, 100)
+            green = max(15, cycle // max(count, 2) - yellow - all_red)
+        signal.update(green=green, yellow=yellow, all_red=all_red)
+        if signal['tagged']:
+            signal.update(policy=f'入口轮换（绿 {green} 秒、黄 {yellow} 秒、全红 {all_red} 秒）',
+                          reason='现场配时未知，按可通行入口数、车道宽度与限速初始化仿真配时。')
+
+
 def configure_signals(preview, overrides):
     """Keep OSM tags as provenance even when a user changes the simulation."""
     junctions = {j['id']: j for j in preview['junctions']}
@@ -33,7 +64,7 @@ def configure_signals(preview, overrides):
         signal = junctions[key]['signal']
         signal.update(enabled=row['enabled'], green=row['green'], yellow=row['yellow'],
                       all_red=row['all_red'], source='手动配置', reason=None,
-                      policy='入口轮换' if row['enabled'] else '单车依次通过')
+                      policy='入口轮换' if row['enabled'] else '按等待顺序避让冲突')
 
 
 def connected_center(roads, center, issues):
@@ -87,6 +118,7 @@ def trim(points, start, end):
 
 
 def prepare_gates(preview):
+    initialize_signals(preview)
     preview['lane_width'] = LANE_WIDTH_M
     crosses = {junction['id']: junction for junction in preview['junctions']}
     widest = defaultdict(int)
@@ -110,9 +142,56 @@ def prepare_gates(preview):
     return preview
 
 
+def signal_slots(crosses, moves_at, edges, edge_ids):
+    """Coordinate equal fixed cycles across short, low-storage links."""
+    slots, periods = {}, {}
+    for key, junction in crosses.items():
+        signal = junction['signal']
+        if not signal.get('enabled', signal['tagged']):
+            continue
+        incoming = {move['source'] for move in moves_at[key]}
+        if 'approaches' in signal:
+            incoming.intersection_update(signal['approaches'])
+        slots[key] = {source: i for i, source in enumerate(sorted(incoming, key=edge_ids.get))}
+        if signal.get('source') != '手动配置' and len(incoming) > 1:
+            periods[key] = (len(incoming), signal['green'], signal['yellow'], signal['all_red'])
+
+    # Prefer feeds from wider roads, then through movements. Do not undo a
+    # previously coordinated pair while following a chain in either direction.
+    pairs = []
+    for node in periods:
+        for move in moves_at[node]:
+            source, target = move['source'], move['target']
+            other = edges[target]['target']
+            if (periods[node] != periods.get(other) or other == node or
+                    source not in slots[node] or target not in slots[other]):
+                continue
+            line = edges[target]['gates']
+            length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
+            if length <= 25:
+                pairs.append((-edges[source]['lanes'], move['turn'] != 'through', length, source, target))
+
+    locked = set()
+    for _, _, _, source, target in sorted(pairs):
+        a, b = edges[source]['target'], edges[target]['target']
+        if slots[a][source] != slots[b][target]:
+            for node, edge, wanted in ((b, target, slots[a][source]), (a, source, slots[b][target])):
+                plan = slots[node]
+                displaced = next(k for k in plan if plan[k] == wanted)
+                if edge not in locked and displaced not in locked:
+                    plan[displaced], plan[edge] = plan[edge], wanted
+                    break
+            else:
+                continue
+        locked.update((source, target))
+    return slots
+
+
 def compile_neighborhood(preview, output):
     if any('gates' not in edge for road in preview['roads'] for edge in road['edges']):
         prepare_gates(preview)
+    elif any('green' not in j['signal'] for j in preview['junctions']):
+        initialize_signals(preview)
     edges = {edge['id']: edge for road in preview['roads'] for edge in road['edges']}
     crosses = {j['id']: j for j in preview['junctions']}
     positions = {key: point for edge in edges.values()
@@ -128,10 +207,11 @@ def compile_neighborhood(preview, output):
         if move['enabled']:
             moves_at[move['node']].append(move)
 
+    slots = signal_slots(crosses, moves_at, edges, edge_ids)
     options = boundary_options(preview)
     destinations, rates = select_routes(preview, options=options)
     trial_internal = options['internal']
-    trial_exits = set(destinations.values())
+    trial_exits = {target for targets in destinations.values() for target in targets}
 
     road, od = ET.Element('Data'), ET.Element('Data')
     for key, index in boundaries.items():
@@ -144,10 +224,9 @@ def compile_neighborhood(preview, output):
                     Cross_Radius=0, Connected_Segment_Number=junction['arms'], x=x, y=y)
         signal = junction['signal']
         if signal.get('enabled', signal['tagged']):
-            for field, default in [('green', 8), ('yellow', 2), ('all_red', 2)]:
-                cross.set(field, str(signal.get(field, default)))
-            approaches = sorted({move['source'] for move in moves_at[key]}, key=edge_ids.get)
-            for slot, source in enumerate(approaches):
+            for field in ('green', 'yellow', 'all_red'):
+                cross.set(field, str(signal[field]))
+            for source, slot in sorted(slots[key].items(), key=lambda pair: pair[1]):
                 ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
         for move in moves_at[key]:
             ET.SubElement(cross, 'Movement', source=str(edge_ids[move['source']]),
@@ -190,12 +269,18 @@ def compile_neighborhood(preview, output):
     matrix = ET.SubElement(od, 'OD')
     for key, index in edge_ids.items():
         origin = row(matrix, 'orgin', orginID=index)
-        dest = destinations.get(key, key)
-        row(origin, 'dist', dest=edge_ids[dest], percent=1)
+        targets = destinations.get(key, [key])
+        if len(targets) > 1:
+            origin.set('allocation', 'round_robin')
+        for target in targets:
+            row(origin, 'dist', dest=edge_ids[target], percent=1 / len(targets))
 
     manifest = {'profile': 'osm-neighborhood-v1', 'runtime_requirements': RUNTIME,
                 'junction_ids': junction_ids, 'edge_ids': edge_ids,
-                'junction_repair': repair, 'destinations': destinations,
+                'junction_repair': repair,
+                # Preserve the original manifest format for single-exit routes.
+                'destinations': {key: targets[0] if len(targets) == 1 else targets
+                                 for key, targets in destinations.items()},
                 'trial_internal_od': bool(trial_internal),
                 'provenance': preview}
     return write_compiled(output, road, od, manifest)

@@ -5,6 +5,8 @@
 #include "Detector.h"
 #include "Point.h"
 #include "MarginalPoint.h"
+#include <map>
+#include <vector>
 
 class COrigin;
 class CDest;
@@ -29,6 +31,12 @@ public:
 	double Lane_Width = LANE_WIDTH;
 	bool Explicit_Approach = false;
 	int Explicit_Signal_Slot = -1;
+    // Multiple exits may share a turn class but have different entry lanes.
+    struct Movement {
+        char turn;
+        std::vector<int> lanes;
+    };
+    std::map<int, Movement> Explicit_Movements; // keyed by target link
 	int Next_Left_Link;            //next link id, if turn left on this link
 	int Next_Straight_Link;
 	int Next_Right_Link;

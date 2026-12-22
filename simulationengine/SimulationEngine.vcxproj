@@ -230,6 +230,7 @@
     <ClInclude Include="TrafficSim.h" />
     <ClInclude Include="Utils.h" />
     <ClInclude Include="Veh.h" />
+    <ClInclude Include="JunctionFlow.h" />
     <ClInclude Include="VehicleGenerating.h" />
   </ItemGroup>
   <ItemGroup>
@@ -278,6 +279,7 @@
     <ClCompile Include="TrafficSim.cpp" />
     <ClCompile Include="Utils.cpp" />
     <ClCompile Include="Veh.cpp" />
+    <ClCompile Include="JunctionFlow.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\README.md" />

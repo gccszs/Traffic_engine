@@ -108,6 +108,17 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(code, status, result)
         return json.loads(result)
 
+    def test_cancelled_preview_does_not_send_a_second_response(self):
+        request = (f"GET /api/scenario-preview?scenario=straight HTTP/1.1\r\n"
+                   f"Host: 127.0.0.1:{self.server.server_port}\r\n\r\n").encode()
+        for error in (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            connection = MemoryConnection(request)
+            with patch.object(connection, 'sendall', side_effect=[None, error()]) as send:
+                Handler(connection, ("127.0.0.1", 0), self.server)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn(b'200 OK', send.call_args_list[0].args[0])
+        self.assertEqual(json.loads(self.read('/api/state'))['state']['step'], 0)
+
     def test_docker_public_port(self):
         self.server.public_port = 8766
         host = '127.0.0.1:8766'
@@ -526,7 +537,7 @@ class SandboxIntegration(unittest.TestCase):
 
     def test_live_client_stays_paired_with_server_after_checkout_changes(self):
         self.assertEqual(json.loads(self.read('/api/state'))['map_api_version'], 2)
-        paths = ['/', '/sandbox.js', '/neighborhood.js', '/sandbox.css']
+        paths = ['/', '/sandbox.js', '/scene3d.js', '/road_paint.js', '/spatial.js', '/neighborhood.js', '/sandbox.css']
         original = {path:self.read(path) for path in paths}
         with patch('sandbox_server.ROOT', ROOT / 'missing-checkout'):
             for path in paths:
@@ -810,7 +821,12 @@ class SandboxIntegration(unittest.TestCase):
         self.assertIn(91,[f['state']['step'] for f in page['frames']])
         self.assertEqual(change('delete',copy)[0],200)
         self.assertEqual(self.request('/api/replays/window?id='+copy)[0],400)
-        self.assertNotIn(b'src="/neighborhood.js"',self.read('/api/replay.html'))
+        replay = self.read('/api/replay.html')
+        self.assertNotIn(b'src="/neighborhood.js"', replay)
+        self.assertNotIn(b'src="/scene3d.js"', replay)
+        self.assertNotIn(b'src="/road_paint.js"', replay)
+        self.assertNotIn(b'src="/spatial.js"', replay)
+        self.assertIn(b'function bridgeScene(', replay)
         self.command('stop')
         root=self.server.sandbox.replay_root
         reopened=ReplayLibrary(root)
@@ -857,6 +873,32 @@ class SandboxIntegration(unittest.TestCase):
         state=self.command('step',count=30)['state']
         self.assertGreater(state['generated_vehicles'],0)
         self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
+
+    def test_multiple_exits_survive_neighborhood_load_and_demand_change(self):
+        sandbox = self.server.sandbox
+        preview = sandbox.preview_neighborhood(dict(selection='-122.4238,37.7675,-122.421,37.7704',
+                                                     preset='duboce', complete_edges=True))
+        entry = next(e for e in preview['boundaries']['entries'] if len(e['reachable']) >= 3)
+        exits = entry['reachable'][::2]
+        payload = dict(preview_id=preview['preview_id'], seed=723,
+                       assignments=[dict(entry=entry['id'], exits=exits, rate=11)])
+        status,body = self.request('/api/roadnet/neighborhood/compile',json.dumps(payload).encode())
+        self.assertEqual(status,200,body[:200])
+        job = json.loads(body)
+        frame = self.command('load_job', job_id=job['job_id'], seed=723)
+        targets = [job['provenance']['edge_ids'][key] for key in exits]
+        self.assertEqual(frame['geometry']['boundary_routes'], {str(entry['link_id']):targets})
+        self.assertEqual(frame['geometry']['district']['truncated_roads'], 0)
+        self.assertTrue(any(end['at_crop'] for link in frame['geometry']['links'] for end in link.get('completed', [])))
+        self.command('demand', link_id=entry['link_id'], vehicles_per_minute=15, expected_step=0)
+        observed = {}
+        for _ in range(30):
+            state = self.command('step', count=1)['state']
+            for vehicle in state['vehicles']:
+                observed[vehicle['id']] = vehicle['destination_link_id']
+        self.assertGreaterEqual(len(observed), len(targets))
+        self.assertEqual([observed[k] for k in sorted(observed)],
+                         [targets[i % len(targets)] for i in range(len(observed))])
 
     def test_place_lookup_validates_limits_and_caches(self):
         import osm_roadnet as osm

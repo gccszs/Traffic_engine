@@ -80,17 +80,20 @@ side and to the legacy engine's road and boundary counts.
 
 The preview shows road direction, lane count, level, turns, signal sources,
 and reasons an object or movement was excluded. Toggle the gate repair at the
-same zoom to compare entry markings. Missing left-turn markings default to
-disabled for the trial. The switch can be changed after testing and takes
-effect when loading a new trial. Existing OSM bans still apply.
+same zoom to compare entry markings. New map previews allow unmarked left turns by
+default, using the leftmost eligible motor vehicle lane. Clear the option to
+disable inferred left turns. OSM restrictions and lane markings still apply.
+Changing the option rebuilds the preview and can change the available exits.
 
-By default, OSM and screenshot crops keep complete road segments between interior junctions
-or visible endpoints. They discard fragments cut by the selection border.
-When clipping splits a network into disconnected groups, the importer keeps
-the group with the greatest street length weighted toward the crop center. If
-the crop leaves a road network without an entry-to-exit route, the trial can
-place its origin and destination on retained links. Check **保留道路至选框边缘**
-to include visible road fragments up to the boundary and separate components.
+The OSM editor defaults to **沿原路补全**. It follows a clipped way to the next
+shared node or way endpoint. Beyond 150 metres or 128 outside points, the
+verified entry or exit stays at the crop edge. The outside distance is excluded
+from travel time. Unverified fragments cannot generate traffic. The screenshot
+editor defaults to dropping fragments and keeping the central component.
+Each boundary origin defaults to all reachable exits. Multiple selections
+share one demand and rotate after each successful departure. Rebuild the native
+engine with the importer to support multiple branches of the same turn class
+and the `round_robin` allocation in `od.xml`.
 **对照原图与中心线** overlays the retained centerlines and connection nodes on
 the crop or original OSM geometry. Clear it to inspect the simulation lanes.
 New neighborhood exports use a nominal 3.5 m lane width and preserve short

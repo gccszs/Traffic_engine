@@ -14,7 +14,6 @@ const replayFrames = replayData?.frames;
 const localRecording=replayData?.recording;
 let replayOffset=0;
 const localIndex=()=>Number(element('timeline').value)-replayOffset;
-if (replayFrames) element('vehicle-drag-hint').hidden = true;
 function loadVehicleArt(name) {
   const source = replayData ? replayData.asset_urls?.[name] : `/assets/${name}.webp`;
   if (!source) return null;
@@ -102,6 +101,56 @@ let signalKey;
 let originKey;
 let viewport = {zoom: 1, x: 0, y: 0};
 let mapFitScale;
+const initialView = new URLSearchParams(location.search).get('view');
+let layeredView = false, spatialView = false;
+let bridgeVehicles = [], bridgeMarkers = [], objectToScreen;
+function switchView(layered, spatial=false) {
+  if (spatial) {
+    orbit.renderer ??= createSpatialRenderer();
+    if (!orbit.renderer) return spatialFallback();
+  }
+  spatialView = spatial;
+  layeredView = layered || spatial;
+  element('view-2d').setAttribute('aria-pressed', String(!layeredView));
+  element('view-25d').setAttribute('aria-pressed', String(layeredView && !spatial));
+  element('view-3d').setAttribute('aria-pressed', String(spatial));
+  element('vehicle-drag-hint').hidden = layeredView || Boolean(replayFrames);
+}
+function spatialFallback() {
+  switchView(true);
+  element('map-edit-status').textContent='3D 需要 WebGL，已切换到 2.5D。';
+  if (frame) drawMap();
+}
+function changeMapView(layered,spatial=false) {
+  const anchor = mapProjection?.(map.clientWidth/2,map.clientHeight/2);
+  element('map-edit-status').textContent='';
+  switchView(layered,spatial);
+  if (anchor && spatialView) orbit.focus=anchor;
+  drawMap();
+  if (anchor && !spatialView && mapToScreen && followVehicle===undefined) {
+    const [x,y]=mapToScreen(...anchor);
+    viewport.x+=map.clientWidth/2-x;
+    viewport.y+=map.clientHeight/2-y;
+    drawMap();
+  }
+}
+orbit.reset();
+switchView(initialView==='2.5d',initialView==='3d');
+element('view-2d').onclick = () => changeMapView(false);
+element('view-25d').onclick = () => changeMapView(true);
+element('view-3d').onclick = () => changeMapView(true,true);
+element('orbit-mode').onclick = () => orbit.setPan(false);
+element('pan-mode').onclick = () => orbit.setPan(true);
+element('bridge-locate').onclick = () => {
+  if (!bridgeVehicles.length) return;
+  const i = bridgeVehicles.findIndex(v => selection?.kind === 'vehicle' && v.id === selection.id);
+  const vehicle = bridgeVehicles[(i+1) % bridgeVehicles.length];
+  const lanePixels = mapFitScale * (frame.geometry.lane_width ?? 10);
+  if (!lanePixels) return;
+  const focusWidth = Math.max(12, Math.min(22, map.clientHeight / 20));
+  viewport.zoom = Math.max(viewport.zoom, focusWidth/lanePixels);
+  locateObject({kind:'vehicle', id:vehicle.id});
+};
 const networkBounds = new WeakMap();
 
 function roadBounds(geometry) {
@@ -251,8 +300,9 @@ function linkHeading(vehicle, links, ySign) {
 function updateVehiclePoses(value) {
   const next = new Map();
   const ySign = value.berlin_trial ? 1 : -1;
-  const links = new Map((value.geometry?.links ?? []).map(link => [link.id, link]));
-  for (const vehicle of value.state?.vehicles ?? []) {
+  const layout = value.geometry?.links && deckLayout(value.geometry);
+  const links = new Map((layout?.geometry.links ?? []).map(link => [link.id, link]));
+  for (const vehicle of layout?.fleet(value.state?.vehicles ?? []) ?? []) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
     const previous = vehiclePoses.get(vehicle.id);
     const dx = vehicle.x - previous?.x;
@@ -262,7 +312,7 @@ function updateVehiclePoses(value) {
     const heading = vehicle.in_cross
       ? (moved ? Math.atan2(dy, dx) : previous?.heading ?? direction)
       : (direction ?? (moved ? Math.atan2(dy, dx) : previous?.heading));
-    next.set(vehicle.id, {x: vehicle.x, y: vehicle.y, heading: heading ?? 0});
+    next.set(vehicle.id, {x: vehicle.x, y: vehicle.y, heading});
   }
   vehiclePoses = next;
 }
@@ -403,6 +453,10 @@ function setOriginRate() {
   const id = Number(element('origin').value);
   const origin = frame?.state?.editable_origins.find(item => item.link_id === id);
   element('demand-rate').value = origin?.vehicles_per_minute ?? '';
+  const exits = frame?.geometry?.boundary_routes?.[id];
+  const details = element('origin-exits');
+  details.hidden = !origin || !Array.isArray(exits) || exits.length < 2;
+  details.querySelector('p').textContent = details.hidden ? '' : exits.map(exit => 'R' + exit).join('、');
 }
 
 let flowPreview, flowKey, flowRevision=0;
@@ -520,7 +574,7 @@ function renderDemand() {
   element('demand-form').hidden = !origins.length;
   element('demand-hint').textContent = !origins.length ? '请载入含可编辑入口的场景。' :
     '暂停后可修改到达率，下一仿真步采用新值。';
-  const key = JSON.stringify([frame.scenario, origins]);
+  const key = JSON.stringify([frame.run_id, frame.scenario, origins]);
   if (key === originKey) return;
   originKey = key;
   element('flow-template').href='data:text/csv;charset=utf-8,'+encodeURIComponent(
@@ -528,9 +582,12 @@ function renderDemand() {
   const picker = element('origin');
   const selected = picker.value;
   picker.replaceChildren(...origins.map(origin => {
-    const label = frame.geometry.links.find(link => link.id === origin.link_id)?.label;
-    const exit=frame.geometry.boundary_routes?.[origin.link_id];
-    return new Option('R'+origin.link_id+(exit!=null?' → R'+exit:'')+(label?' · '+label:''), origin.link_id);
+    const link = frame.geometry.links.find(link => link.id === origin.link_id);
+    const label = link?.road_name || link?.label;
+    const exit = frame.geometry.boundary_routes?.[origin.link_id];
+    const exits = Array.isArray(exit) ? exit : exit == null ? [] : [exit];
+    const target = exits.length > 1 ? exits.length + ' 个出口' : exits.length ? 'R' + exits[0] : '';
+    return new Option('R' + origin.link_id + (target ? ' → ' + target : '') + (label ? ' · ' + label : ''), origin.link_id);
   }));
   if (origins.some(origin => String(origin.link_id) === selected)) picker.value = selected;
   setOriginRate();
@@ -680,6 +737,49 @@ function phaseDiagram(phase,geometry,ySign) {
   const direction=['左转','直行','右转'][phase.direction]??'入口放行';
   const name=[...sides].join('、');
   return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
+}
+
+// Keep separate phases stationary when they happen to show the same color.
+// The center is a fractional lane coordinate, measured from the left edge.
+function groupSignalLanes(lanes) {
+  const adjacent = (a,i) => lanes.get(`${a.link_id}/${i}`)?.phase === a.phase;
+  for (const a of lanes.values()) {
+    a.head = !adjacent(a,a.lane_id+1);
+    if (!a.head) continue;
+    let first = a.lane_id;
+    while (first>0 && adjacent(a,first-1)) first--;
+    a.centerLane = (first+a.lane_id+1)/2;
+  }
+}
+
+// "enabled" reports external control. Imported OSM cycles and native
+// fixed plans continue to gate traffic even without a manual controller.
+function mapSignals(signals) {
+  const lanes = new Map();
+  for (const j of signals ?? []) {
+    const cycle = j.stage === 'fixed' ? j.cycle_seconds : j.native_cycle;
+    if (j.enabled === false && !(cycle > 0)) continue;
+    for (const phase of j.phases) {
+      if (!Object.hasOwn(colors,phase.color)) continue;
+      for (const a of phase.approaches) {
+        const key = `${a.link_id}/${a.lane_id}`;
+        lanes.set(key,{...a, phase, color:phase.color, cross:j.cross_id, cycle});
+      }
+    }
+  }
+  groupSignalLanes(lanes);
+  return [...lanes.values()];
+}
+
+function approachLight(linkId,laneId) {
+  const lights = mapSignals(frame.signals).filter(a=>a.link_id===linkId &&
+    (laneId == null || a.lane_id===laneId));
+  if (!lights.length) return null;
+  const {cross,cycle,color} = lights[0];
+  const same = lights.every(a=>a.color===color);
+  const label = same ? colors[color] : lights.map(a=>`车道 ${a.lane_id} ${colors[a.color]}`).join('、');
+  return {color:same ? color : null,
+    text:`${label} · 路口 ${cross}` + (cycle>0 ? ` · 仿真周期 ${cycle} 秒` : '')};
 }
 
 function signalCountdown(c,step,policy) {
@@ -926,7 +1026,11 @@ function renderSignals() {
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
     state.textContent = preview || (startup && !junction.cycle_seconds) ? '未开始' : colors[phase.color] ?? phase.color;
-    if (phase.green != null) state.closest('.signal-phase-row').querySelector('.signal-duration').textContent = '绿灯 '+phase.green+' 秒';
+    if (phase.green != null) {
+      const red = junction.cycle_seconds - phase.green - junction.yellow;
+      state.closest('.signal-phase-row').querySelector('.signal-duration').textContent =
+        '绿灯 '+phase.green+' 秒'+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒' : '');
+    }
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
     if (button) button.dataset.reason = preview || startup ? '' : phaseBlockedReason(junction, phase.id, frame.state.step);
@@ -951,6 +1055,19 @@ function isApproachStop(vehicle) {
     vehicle.remaining_cells >= 0 && vehicle.remaining_cells < APPROACH_CELLS;
 }
 
+function laneRuleText(link, lane) {
+  if (!link?.osm || link.end_junction==null) return '';
+  const names={left:'左转',through:'直行',right:'右转',slight_right:'向右前方',slight_left:'向左前方',
+    sharp_left:'急左转',sharp_right:'急右转',reverse:'掉头'};
+  const tags=link.osm.turns;
+  const recorded=tags.length && tags.length!==link.lanes ? '车道数不匹配' :
+    tags[lane]?.filter(t=>t && t!=='none').map(t=>names[t]??t).join('＋') || '未标';
+  const moves=link.movements.filter(m=>m.lanes.includes(lane));
+  const actual=['left','through','right'].filter(t=>moves.some(m=>m.turn===t)).map(t=>names[t]);
+  const label=moves.some(m=>m.rule==='keep_right') ? '仿真规则' : '可通行';
+  return `OSM ${recorded} · ${label} ${actual.join('＋')||'无可用转向'}`;
+}
+
 function drawLaneBars(link, vehicles) {
   const counts = Array.from({length:link.lanes},()=>({total:0,queued:0}));
   for (const vehicle of vehicles) {
@@ -973,6 +1090,13 @@ function drawLaneBars(link, vehicles) {
     count.textContent = `${lane.total} 辆 · 停 ${lane.queued}`;
     count.setAttribute('aria-label',`${lane.total} 辆在道，${lane.queued} 辆在末端静止`);
     li.append(name,track,count);
+    const rules=laneRuleText(link,index);
+    if (rules) {
+      const note=document.createElement('span');
+      note.className='lane-rule';
+      note.textContent=rules;
+      li.append(note);
+    }
     return li;
   }));
 }
@@ -1171,18 +1295,33 @@ function renderSelection() {
     const [localX,localY] = localXY(vehicle.x,vehicle.y);
     const coordinates = Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ?
       `X ${localX.toFixed(1)} · Y ${localY.toFixed(1)}` : '暂无坐标';
+    const light = !vehicle.in_cross && approachLight(vehicle.link_id,vehicle.lane_id);
+    const held = vehicle.remaining_cells===0 && light && ['R','Y'].includes(light.color);
+    const waitReason = {
+      boundary_queue: '路网入口等待下游排队缓解',
+      downstream: '等候下游车道腾出空间',
+      conflict: '避让相交或合流车辆'
+    }[vehicle.junction_wait];
     metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
       objectMetric('当前位置',position,true),objectMetric(units?'路网坐标（m）':'路网坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
-        (vehicle.in_cross ? '路口内静止' : '停车，原因未判定') : (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : waitReason ?? '停车，原因未判定') :
+        (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+    if (light) metrics.append(objectMetric('前方进口信号',light.text,true));
+    const rules=!vehicle.in_cross && laneRuleText(frame.geometry.links.find(l=>l.id===vehicle.link_id),vehicle.lane_id);
+    if (rules) metrics.append(objectMetric('所在车道转向',rules,true));
     metrics.hidden = speedChart.hidden = false;
     drawObjectSpeed(series.map(sample=>({...sample,speed:sample.speed*display.factor})),'单车速度趋势',speedLabel);
   } else if (selection.kind === 'link') {
     const link = frame?.geometry?.links.find(item => item.id === selection.id);
     detail.textContent = link ? `道路 ${link.id} · ${link.road_name ?? link.label} · ${link.lanes} 条车道` : '道路已切换。';
     if (!link || !frame?.state) { mapSelectionNote(''); return; }
+    if (link.osm) {
+      const structure=link.osm.tunnel?'隧道':link.osm.bridge?'桥梁':Number(link.layer)?'道路':'地面道路';
+      detail.textContent += `（${link.osm.lane_source}） · ${structure} · 层级 ${link.layer} · OSM ${link.osm.way}`;
+    }
     const onLink = v=>!v.in_cross && v.link_id===link.id;
     const vehicles = frame.state.vehicles.filter(onLink);
     const description = cropDescription(link);
@@ -1194,6 +1333,12 @@ function renderSelection() {
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
       objectMetric('末端静止',`${vehicles.filter(isApproachStop).length} 辆`),
       objectMetric(`平均速度（${display.label}）`,formattedSpeed(average),true));
+    const outCount = frame.state.exits_by_link?.[link.id];
+    if (outCount != null) metrics.append(objectMetric('本出口累计驶离',outCount+' 辆',true));
+    const light=approachLight(link.id);
+    if (light) metrics.append(objectMetric('末端进口信号',light.text,true));
+    const anchors=frame.geometry.crossings?.filter(c=>c.links.includes(link.id));
+    if (anchors?.length) metrics.append(objectMetric('OSM 人行横道节点',anchors.map(c=>c.node).join('、'),true));
     metrics.hidden = laneChart.hidden = speedChart.hidden = false;
     drawLaneBars(link,vehicles);
     drawObjectSpeed(history.map(state=>({step:state.step,speed:mean(state.vehicles.filter(onLink))*display.factor})),
@@ -1661,7 +1806,7 @@ function locateObject(target) {
     if (![x,y,endX,endY].every(Number.isFinite)) return;
     drawMap();
     if (!mapToScreen) return;
-    const [px,py] = mapToScreen((x+endX)/2,(y+endY)/2);
+    const [px,py] = objectToScreen(target,(x+endX)/2,(y+endY)/2);
     viewport.x += map.clientWidth / 2 - px;
     viewport.y += map.clientHeight / 2 - py;
     drawMap();
@@ -1983,14 +2128,14 @@ function render() {
   if (reportKey !== repairReportKey) {
     repairReportKey = reportKey;
     element('junction-repair-summary').textContent = [
-      repaired ? `已自动整理 ${repaired} 个路口的车道端点和停止线（仿真推断）` : '',
+      repaired ? `已自动整理 ${repaired} 个路口的车道端点（仿真接缝）` : '',
       skipped ? (directedImport ? `${skipped} 处短路段缩小了退距` : `${skipped} 个路口未调整`) : '',
     ].filter(Boolean).join(' · ');
     const labels = {unsupported_topology:'不是受支持的四臂路口', unsupported_geometry:'曲线、共享基线或几何不明确',
       insufficient_approach_length:'车道长度不足'};
-    const items = [...repairedIds.map(id => `路口 ${id}：已根据相邻行车道宽度推算停止线位置`),
+    const items = [...repairedIds.map(id => `路口 ${id} 已按相邻车道宽度调整接缝`),
       ...(report?.skipped ?? []).map(item => directedImport
-        ? `节点 ${item.junction_id} 的路段 ${item.path_id} 较短，已缩小停止线退距`
+        ? `节点 ${item.junction_id} 的路段 ${item.path_id} 较短，已缩小接缝退距`
         : `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
     element('junction-repair-list').replaceChildren(...items.map(text => {
       const li = document.createElement('li');
@@ -2027,25 +2172,32 @@ function render() {
   const district = state && frame.geometry?.district;
   showCropKey('map', district?.completed_roads, district?.truncated_roads);
   element('district-live').hidden = !district;
+  element('district-note').hidden = !district;
   if (district) {
     const origins = state.editable_origins.filter(o=>o.vehicles_per_minute>0);
     const flow = origins.reduce((sum,o)=>sum+o.vehicles_per_minute,0);
     element('district-live').textContent = [
-      district.source, district.complete_edges ? '沿原路补全 · 虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
-      district.named ? district.named+' 个具名交会点' : '',
+      district.complete_edges ? '虚线为原选框' : district.center_only === true ? '中心路网' : district.center_only === false ? '保留至边缘' : '',
       district.internal ? '内部起终点（试跑推断）' : '启用 '+origins.length+'/'+district.entries+' 个入口',
-      flow+' 辆/分', '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
+      flow+' 辆/分',
       district.screenshot && (district.automatic ? '方向、连接和比例为图像推断' : '截图连接按人工核对'),
-      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用'), district.attribution
+      district.attribution
+    ].filter(Boolean).join(' · ');
+    element('district-note').textContent = [
+      district.source, district.complete_edges && '沿原路补全',
+      district.named ? district.named+' 个具名交会点' : '',
+      '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
+      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑禁用'),
+      !district.screenshot && '仿真规则在缺标时将左转分配到最左车道，右转分配到最右车道。点选道路可核对各车道。'
     ].filter(Boolean).join(' · ');
   }
   element('fleet-note').hidden = !frame.coach_trial && !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
   element('fleet-note').textContent = frame.coach_trial ?
     '实体车型对照 · 车头坐标来自引擎 · 黄框为合流等待 · 青色尾标表示车尾仍占合流口' :
     '混合车型演示 · 小客车 / 大客车 / 大货车 · 仅外观，不改变跟驰与占格';
-  element('map-notes').hidden = repairNote.hidden && element('fleet-note').hidden;
+  element('map-notes').hidden = !district && repairNote.hidden && element('fleet-note').hidden;
   element('map-notes-title').textContent = frame.coach_trial ? '实体车型 · 查看合流标记' :
-    [!element('fleet-note').hidden && '混合车型仅外观', repaired && ('自动整理 ' + repaired + ' 处'),
+    [district && '街区说明', !element('fleet-note').hidden && '混合车型仅外观', repaired && ('自动整理 ' + repaired + ' 处'),
       skipped && (skipped + (directedImport ? ' 处缩小退距' : ' 处未调整'))].filter(Boolean).join(' · ');
   if (frame.error) feedback(frame.error);
   renderSignals();
@@ -2320,12 +2472,13 @@ function convexHull(points) {
 
 function fillPolygon(points, color) {
   if (points.length < 3) return;
-  ctx.beginPath();
-  ctx.moveTo(...points[0]);
-  points.slice(1).forEach(point => ctx.lineTo(...point));
-  ctx.closePath();
+  const path = new Path2D();
+  path.moveTo(...points[0]);
+  for (let i = 1; i < points.length; i++) path.lineTo(...points[i]);
+  path.closePath();
   ctx.fillStyle = color;
-  ctx.fill();
+  ctx.fill(path);
+  return path;
 }
 
 function vehicleDimensions(lanePixels, type) {
@@ -2364,7 +2517,7 @@ function queueSpriteScale(vehicles, laneWidth) {
   return common;
 }
 
-function drawVehicle(vehicle, center, selected, lanePixels, preview = false, nativeLength = null) {
+function drawVehicle(vehicle, center, selected, lanePixels, level, preview = false, nativeLength = null) {
   const pose = vehiclePoses.get(vehicle.id);
   const index = Math.abs(Number(vehicle.id)) % vehicleArt.length;
   const type = vehicle.display_vehicle_type;
@@ -2389,7 +2542,7 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false, nat
   ctx.setLineDash([]);
   ctx.translate(...center);
   if (preview) ctx.globalAlpha = .75;
-  const heading = pose?.heading ?? 0;
+  const heading = vehicle.sceneHeading ?? pose?.heading ?? 0;
   ctx.rotate(heading);
   if (nativeLength) ctx.translate(-length/2,0);
   if (source) {
@@ -2415,21 +2568,66 @@ function drawVehicle(vehicle, center, selected, lanePixels, preview = false, nat
   }
   ctx.restore();
   const hitCenter = nativeLength ? [center[0]-Math.cos(heading)*length/2,center[1]-Math.sin(heading)*length/2] : center;
-  if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id,
-    center:hitCenter, heading, halfLength: Math.max(4, length / 2 + 1.5), halfWidth: Math.max(3, width / 2 + 1.5)});
+  if (!preview) hitTargets.push({kind: 'vehicle', id: vehicle.id, level,
+    center:hitCenter, heading, halfLength:length / 2, halfWidth:width / 2});
 }
 
-function signalBar(point, endpoint, previous, lanePixels) {
-  const dx = endpoint[0] - previous[0], dy = endpoint[1] - previous[1];
-  const length = Math.hypot(dx, dy);
-  if (!length) return null;
-  const ux = dx / length, uy = dy / length;
-  // The engine supplies the center of the last approach cell. Place the
-  // marker just across the stop line, clear of waiting vehicle bodies.
-  const gap = Math.min(4, lanePixels * .18);
-  const span = Math.min(7, lanePixels * .30);
-  const x = point[0] + ux * gap, y = point[1] + uy * gap;
-  return [[x - uy * span, y + ux * span], [x + uy * span, y - ux * span]];
+const lightColors = {R:'#ff615d',Y:'#ffcc43',G:'#49ef94'};
+
+// Anchor each housing to its lane group, with no leader or colored road stripe.
+// In crowded projections collapse the whole housing to a single lens in place.
+function drawSignalHeads(context,heads,pixels) {
+  if (!heads.length) return;
+  const radius = Math.min(3.75,1.65+pixels*.09);
+  const width = 8.4*radius, height = 3.55*radius;
+  const compact = new Set();
+  const overview = pixels < 8;
+  if (!overview) {
+    const ordered = heads.slice().sort((a,b)=>a.point[0]-b.point[0]);
+    for (let i=0; i<ordered.length; ++i) {
+      const a=ordered[i];
+      for (let j=i-1; j>=0; --j) {
+        const b=ordered[j];
+        if (a.point[0]-b.point[0] > width+3) break;
+        if (Math.abs(a.point[1]-b.point[1]) < height+3) {
+          compact.add(a.cross);
+          compact.add(b.cross);
+        }
+      }
+    }
+  }
+  context.save();
+  const disc=(x,y,r,ink)=>{
+    context.beginPath();
+    context.arc(x,y,r,0,2*Math.PI);
+    context.fillStyle=ink;
+    context.fill();
+  };
+  for (const head of heads) {
+    const {point:[x,y],color}=head;
+    const active=lightColors[color];
+    if (overview || compact.has(head.cross)) {
+      const r=Math.min(3.3,Math.max(1.6,pixels*.58));
+      disc(x,y,r+1.15,'#08131c');
+      disc(x,y,r,active??'#afc1cd');
+      continue;
+    }
+    context.beginPath();
+    context.roundRect(x-width/2,y-height/2,width,height,height*.44);
+    context.fillStyle='#0b151e';
+    context.fill();
+    context.strokeStyle='#97afbf';
+    context.lineWidth=1;
+    context.stroke();
+    for (const [i,lamp] of ['R','Y','G'].entries()) {
+      const cx=x+(i-1)*2.55*radius;
+      if (lamp===color) {
+        disc(cx,y,radius*1.28,active+'42');
+        disc(cx,y,radius,active);
+      } else disc(cx,y,radius*.87,active?'#354653':'#8298a6');
+    }
+  }
+  context.restore();
 }
 
 function drawCoordinateGrid(width,height,scale,ySign) {
@@ -2475,9 +2673,9 @@ function drawCoordinateGrid(width,height,scale,ySign) {
   if(note.textContent!==label)note.textContent=label;
 }
 
-function drawWatchBadges(roads,at,width,height) {
+function drawWatchBadges(roads,at,width,height,vehicleLevel,fleet) {
   if (!watched.size) return;
-  const vehicles = new Map(frame.state.vehicles.map(v=>[v.id,v]));
+  const vehicles = new Map(fleet.map(v=>[v.id,v]));
   ctx.save();
   ctx.setLineDash([]);
   ctx.font='bold 10px "Segoe UI", sans-serif';
@@ -2492,7 +2690,7 @@ function drawWatchBadges(roads,at,width,height) {
         (road.line[0][0]+road.line.at(-1)[0]+road.edge[0][0]+road.edge.at(-1)[0])/4,
         (road.line[0][1]+road.line.at(-1)[1]+road.edge[0][1]+road.edge.at(-1)[1])/4
       ] : null;
-    if (!anchor) continue;
+    if (!anchor || coveredAt(anchor, vehicle ? vehicleLevel(vehicle) : road.level)) continue;
     const [px,py]=anchor;
     const offset=[[12,-13],[12,14],[-14,-13],[-14,14],[0,-32],[0,32]].find(([dx,dy])=>
       px+dx>=12&&py+dy>=9&&px+dx<width-12&&py+dy<height-9&&
@@ -2555,7 +2753,8 @@ function cropFill(road) {
 function cropDescription(road) {
   if (road.truncated) return '截断路段 · 禁止发车，允许驶出。' + (road.cut_reason ? road.cut_reason + '。' : '');
   return (road.completed ?? []).map(end =>
-    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node + '。').join('');
+    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node +
+    (end.at_crop ? '，车辆在选框边缘进出，框外路段不计入行程。' : '。')).join('');
 }
 
 function showCropKey(prefix, completed, truncated) {
@@ -2566,7 +2765,7 @@ function showCropKey(prefix, completed, truncated) {
   const action = prefix === 'map' ? '点击逐段定位。' : '';
   if (completed) {
     complete.textContent = '原路补全 ' + completed;
-    complete.title = action + '按物理路段计数。虚线为原选框，绿色沿 OSM 道路补至框外节点。';
+    complete.title = action + '按物理路段计数。虚线为原选框，绿色表示已沿原路补全，较远的端点在框边收发车。';
   }
   if (truncated) {
     cut.textContent = '截断禁发 ' + truncated;
@@ -2605,33 +2804,62 @@ function drawMap() {
   syncCoordinateGrid();
   const {width, height} = prepareCanvas(map, ctx);
   hitTargets = [];
+  bridgeMarkers = [];
+  bridgeVehicles = [];
+  orbit.pick = null;
   mapProjection = undefined;
   mapToScreen = undefined;
   element('map-grid-note').hidden = true;
-  if (!gridVisible) {
+  if (!gridVisible && !spatialView) {
     for (let x = 20; x < width; x += 24) {
       for (let y = 20; y < height; y += 24) circle(x, y, .8, paintColors.dot);
     }
   }
-  const geometry = frame?.geometry;
+  const ySign = frame?.berlin_trial ? 1 : -1;
+  const layout = frame?.geometry?.links && deckLayout(frame.geometry);
+  const profile = layout?.geometry.links.length && (layeredView || layout.geometry.directed_import)
+    ? bridgeScene(layout.geometry,ySign) : null;
+  const scene = layeredView ? profile : null;
+  const cars = layout && frame.state ? layout.fleet(frame.state.vehicles) : [];
+  if (spatialView && scene && frame.state && width && height) {
+    drawSpatialMap(scene,width,height,layout,cars);
+    return;
+  }
+  const geometry = scene?.geometry ?? profile?.plan ?? layout?.geometry;
+  const fleet = scene ? scene.fleet(cars) : cars;
+  if (layeredView) {
+    bridgeVehicles = fleet?.filter(v => v.under) ?? [];
+    element('bridge-count').textContent = bridgeVehicles.length;
+    element('bridge-locate').disabled = !bridgeVehicles.length;
+  }
   if (!frame?.state || !geometry?.links.length) return;
   const links = geometry.links.filter(link => link.points.length >= 2);
   if (!links.length) return;
   const laneWidth = geometry.lane_width ?? 10;
   const margin = Math.max(...links.map(link => link.lanes)) * laneWidth;
-  const {minX,maxX,minY,maxY} = roadBounds(geometry);
+  const {minX,maxX,minY,maxY} = roadBounds(frame.geometry);
+  const projected = scene ? roadBounds(geometry) : null;
+  const extraX = projected ? Math.max(0, minX-projected.minX, projected.maxX-maxX) : 0;
+  const extraY = projected ? Math.max(0, minY-projected.minY, projected.maxY-maxY) : 0;
   if (!width || !height) return;
-  mapFitScale ??= Math.min(Math.max(1, width - 52) / (maxX - minX + 2 * margin),
-                           Math.max(1, height - 52) / (maxY - minY + 2 * margin));
+  const padding = Math.min(26, width * .05, height * .05);
+  const fitScale = Math.min((width - 2 * padding) / (maxX - minX + 2 * (margin+extraX)),
+                            (height - 2 * padding) / (maxY - minY + 2 * (margin+extraY)));
+  // Pan is stored in screen pixels. Keep the same network point at the center on resize.
+  if (mapFitScale && mapFitScale !== fitScale) {
+    const ratio = fitScale / mapFitScale;
+    viewport.x *= ratio;
+    viewport.y *= ratio;
+  }
+  mapFitScale = fitScale;
   const scale = viewport.zoom * mapFitScale;
   const lanePixels = scale * laneWidth;
   const zoomIndicator = element('zoom-level');
   zoomIndicator.textContent = `${Math.round(viewport.zoom * 100)}%`;
   zoomIndicator.title = `相对全图视角 · 每车道约 ${lanePixels.toFixed(1)} 屏幕像素`;
-  const ySign = frame.berlin_trial ? 1 : -1;
   const stripeSign = geometry.directed_import ? ySign : -ySign;
   if(followVehicle!==undefined && !drag){
-    const tracked=frame.state.vehicles.find(v=>v.id===followVehicle);
+    const tracked=fleet.find(v=>v.id===followVehicle);
     if(tracked){
       viewport.x=-(tracked.x-(minX+maxX)/2)*scale;
       viewport.y=-ySign*(tracked.y-(minY+maxY)/2)*scale;
@@ -2640,15 +2868,25 @@ function drawMap() {
   const at = (x, y) => [width / 2 + viewport.x + (x - (minX + maxX) / 2) * scale,
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
+  objectToScreen = (target,x,y) => {
+    if (target.kind==='link') [x,y]=layout.translate(target.id,x,y);
+    if (!scene && target.kind!=='vehicle') return at(x,y);
+    if (target.kind === 'link') return at(...scene.onRoad(target.id,x,y));
+    if (target.kind === 'junction') return at(...scene.onJunction(target.id,x,y));
+    const car = fleet.find(v=>v.id===target.id);
+    return car ? at(car.x,car.y) : mapToScreen(x,y);
+  };
   if (geometry.district?.complete_edges) drawCropFrame(ctx, ([x,y])=>at(x,y), geometry.district.reference_size);
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
-  const approaches = frame.signals.flatMap(junction => junction.phases.flatMap(phase =>
-    phase.approaches.map(approach => ({...approach, color: phase.color}))));
+  const approaches = mapSignals(frame.signals);
   const stopByLink = new Map(approaches.map(approach => [approach.link_id, [approach.x, approach.y]]));
-  const roads = new Map();
-  const junctionEdges = new Map();
+  const roads = new Map(), junctions = new Map(), layers = new Map();
+  function layerAt(level) {
+    if (!layers.has(level)) layers.set(level, {level, roads:[], junctions:[], vehicles:[], approaches:[], highlights:[]});
+    return layers.get(level);
+  }
   for (const link of links) {
     const points = link.points.filter((p, i, all) => !i || p[0] !== all[i - 1][0] || p[1] !== all[i - 1][1]);
     if (points.length < 2) continue;
@@ -2659,101 +2897,161 @@ function drawMap() {
         Math.hypot(stop[0] - points[0][0], stop[1] - points[0][1]) <
         Math.hypot(stop[0] - points.at(-1)[0], stop[1] - points.at(-1)[1])) points.reverse();
     const line = points.map(point => at(...point));
-    const edge = roadStripe(line, stripeSign * link.lanes * lanePixels);
-    roads.set(link.id, {link, line, edge});
-    for (const [junction, i] of [[link.start_junction, 0], [link.end_junction, line.length - 1]]) {
-      if (junction == null) continue;
-      if (!junctionEdges.has(junction)) junctionEdges.set(junction, []);
-      junctionEdges.get(junction).push(line[i], edge[i]);
+    const edge = link.deckEdge ? link.deckEdge.map(p => at(...p)) : roadStripe(line, stripeSign * link.lanes * lanePixels);
+    const stripe = lane => {
+      if (!link.deckEdge) return roadStripe(line, stripeSign * lane * lanePixels);
+      const f = lane / link.lanes;
+      return line.map(([x,y],i) => [x+(edge[i][0]-x)*f,y+(edge[i][1]-y)*f]);
+    };
+    const level = Number(link.layer) || 0;
+    const road = {link, line, edge, level, stripe};
+    roads.set(link.id, road);
+    layerAt(level).roads.push(road);
+    for (const [id, i] of [[link.start_junction, 0], [link.end_junction, line.length - 1]]) {
+      if (id == null) continue;
+      // Only actual shared endpoints form a deck. A crossing in XY cannot raise a ground junction.
+      if (!junctions.has(id)) junctions.set(id, {level, edges:[]});
+      const node = junctions.get(id);
+      node.level = Math.max(node.level, level);
+      node.edges.push(line[i], edge[i]);
     }
   }
+  for (const junction of geometry.junctions) {
+    const node = junctions.get(junction.id);
+    layerAt(node?.level ?? 0).junctions.push({junction, edges:node?.edges ?? []});
+  }
+  // Inside a junction the engine reports link_id = -1, including on elevated decks.
+  const vehicleLevel = v => scene ? v.level : profile ? profile.vehicleLevel(v) :
+    (v.in_cross ? junctions.get(v.cross_id) : roads.get(v.link_id))?.level ?? 0;
+  for (const v of fleet) layerAt(vehicleLevel(v)).vehicles.push(v);
+  for (const approach of approaches) {
+    const road = roads.get(approach.link_id);
+    if (road && approach.head && approach.lane_id<road.link.lanes) {
+      const point = road.stripe(approach.centerLane).at(-1);
+      if (point[0]>=-20 && point[0]<=width+20 && point[1]>=-10 && point[1]<=height+10)
+        layerAt(road.level).approaches.push({point,color:approach.color,cross:approach.cross});
+    }
+  }
+  function highlight(focus, fill, color) {
+    const road = roads.get(focus?.link_id), lane = focus?.lane_id;
+    if (road && Number.isInteger(lane) && lane >= 0 && lane < road.link.lanes) {
+      layerAt(road.level).highlights.push({road, lane, fill, color});
+    }
+  }
+  highlight(selection?.laneFocus, 'rgba(255,191,99,.24)', '#ffc071');
+  for (const approach of phaseFocus ?? []) highlight(approach, 'rgba(84,237,224,.31)', '#60e6de');
 
   ctx.lineJoin = 'round';
   ctx.lineCap = 'butt';
-  for (const junction of geometry.junctions) {
-    const center = at(junction.x, junction.y);
-    const edges = junctionEdges.get(junction.id);
-    if (edges?.length >= 3) fillPolygon(convexHull([...edges, center]), selected('junction', junction.id) ? paintColors.selected : paintColors.road);
-    else if (junction.radius > 0) circle(...center, junction.radius * scale, paintColors.road);
-    hitTargets.push({kind: 'junction', id: junction.id, center,
-      radius: Math.max(5, ...((edges ?? []).map(p => Math.hypot(p[0] - center[0], p[1] - center[1]))))});
-  }
-  const layerOrder = [...roads.values()].sort((a, b) => (+a.link.layer || 0) - (+b.link.layer || 0));
-  for (const {link, line, edge} of layerOrder) {
-    const active = selected('link', link.id);
-    const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
-    fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : paintColors.road));
-    stroke(line, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
-    stroke(edge, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
-    if (link.truncated) {
-      for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
-        if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
-      }
-    }
-    if (lanePixels >= 2.5) {
-      for (let lane = 1; lane < link.lanes; lane++) {
-        stroke(roadStripe(line, stripeSign * lane * lanePixels), .55, paintColors.lane, [lanePixels * 1.6, lanePixels * 1.3]);
-      }
-    }
-    if (geometry.directed_import && link.end_junction != null) stroke([line.at(-1), edge.at(-1)], 1, '#d9e8ed');
-    hitTargets.push({kind: 'link', id: link.id, line: roadStripe(line, stripeSign * link.lanes * lanePixels / 2),
-      radius: link.lanes * lanePixels / 2});
-  }
-
-  if (gridVisible) drawCoordinateGrid(width,height,scale,ySign);
-  const laneFocus=selection?.laneFocus, road=laneFocus && roads.get(laneFocus.link_id);
-  if (road && laneFocus.lane_id >= 0 && laneFocus.lane_id < road.link.lanes) {
-    const near=roadStripe(road.line,stripeSign*laneFocus.lane_id*lanePixels);
-    const far=roadStripe(road.line,stripeSign*(laneFocus.lane_id+1)*lanePixels);
-    fillPolygon([...near,...far.slice().reverse()],'rgba(255,191,99,.24)');
-    stroke(near,2,'#ffc071');
-    stroke(far,2,'#ffc071');
-  }
-  for(const approach of phaseFocus??[]){
-    const arm=roads.get(approach.link_id);
-    if(!arm)continue;
-    const lane=approach.lane_id;
-    if(!Number.isInteger(lane)||lane<0||lane>=arm.link.lanes)continue;
-    const a=roadStripe(arm.line,stripeSign*lane*lanePixels);
-    const b=roadStripe(arm.line,stripeSign*(lane+1)*lanePixels);
-    fillPolygon([...a,...b.slice().reverse()],'rgba(84,237,224,.31)');
-    stroke(a,2,'#60e6de');stroke(b,2,'#60e6de');
-  }
-  const coordinates = [];
-  // Apply a single scale to the fleet, never shrink just one long vehicle.
+  // Keep one fleet scale across levels, even as vehicles enter or leave a bridge.
   const vehicleLanePixels = lanePixels * queueSpriteScale(frame.state.vehicles, laneWidth);
   const spriteMargin = Math.max(9,vehicleLanePixels);
-  for (const vehicle of frame.state.vehicles) {
-    if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
-    const confirmed = at(vehicle.x, vehicle.y);
-    const inspected = selected('vehicle', vehicle.id);
-    const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
-    const center = moving ? drag.preview : confirmed;
-    if ((inspected || watched.has(`vehicle:${vehicle.id}`)) && confirmed[0]>=-5 && confirmed[0]<=width+5 &&
-        confirmed[1]>=-5 && confirmed[1]<=height+5) coordinates.push(confirmed);
-    if (center[0]<-spriteMargin || center[0]>width+spriteMargin ||
-        center[1]<-spriteMargin || center[1]>height+spriteMargin) continue;
-    const nativeLength = frame.coach_trial && frame.state.units && vehicle.body_length_m ?
-      vehicle.body_length_m / frame.state.units.meters_per_coordinate * scale : null;
-    const subject=frame.coach_trial && vehicle.id===frame.state.trial_vehicle_id;
-    drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
-      Boolean(moving), nativeLength);
+  const coordinates = [];
+  const ordered = [...layers.values()].sort((a,b) => a.level - b.level);
+  const mesh=planMesh(geometry);
+  const paint=lanePixels>=3?streetPaint(geometry,mesh):null;
+  const surface=color=>planAsphalt(color,lanePixels,at(0,0));
+  const marking=(points,ink)=>fillPolygon(points.map(p=>at(...p)),roadCSS[ink]);
+  const visibleRoad=(a,b,margin)=>Math.min(a[0],b[0])<=width+margin && Math.max(a[0],b[0])>=-margin &&
+    Math.min(a[1],b[1])<=height+margin && Math.max(a[1],b[1])>=-margin;
+  const rimLayer=rim=>(rim.kind==='link'?roads:junctions).get(rim.id)?.level??0;
+  const junctionPaths=new Map();
+  for (const layer of ordered) {
+    const {level} = layer;
+
+    if (level>0 && lanePixels>=3) for (const edge of mesh.borders) {
+      if (rimLayer(edge)===level && Math.max(edge.a[2],edge.b[2])>0 && visibleRoad(at(...edge.a),at(...edge.b),lanePixels)) deckShadow(edge,at,lanePixels);
+    }
+    if (scene && level > 0) drawBridgeSides(layer.roads, lanePixels);
+    // Paint the next deck over the whole lower scene, including partially covered vehicles.
+    for (const {junction, edges} of layer.junctions) {
+      const center = at(junction.x, junction.y);
+      const color=pavementColor(null,paintColors.road,junction.z??level);
+      const fill = surface(selected('junction', junction.id) ? paintColors.selected : color);
+      let path;
+      if (edges.length >= 3) path = fillPolygon(convexHull([...edges, center]), fill);
+      else if (junction.radius > 0) {
+        path = new Path2D();
+        path.arc(...center, junction.radius * scale, 0, 2 * Math.PI);
+        ctx.fillStyle = fill;
+        ctx.fill(path);
+      }
+      junctionPaths.set(junction.id,path);
+      hitTargets.push({kind:'junction', id:junction.id, level, path, center,
+        radius: Math.max(5, ...edges.map(p => Math.hypot(p[0] - center[0], p[1] - center[1])))});
+    }
+    for (const {link, line, edge, stripe} of layer.roads) {
+      const active = selected('link', link.id);
+      const solid=active?paintColors.selected:link.truncated?'#594f6e':null;
+      const gradient=solid ? null : roadGradient(link,line,edge,paintColors.road);
+      const roadFill=solid??pavementColor(link,paintColors.road,link.heights?.[0]);
+      const path=fillPolygon([...line,...edge.slice().reverse()],gradient??surface(roadFill));
+      if (link.truncated) {
+        for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
+          if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
+        }
+      }
+      hitTargets.push({kind: 'link', id: link.id, level, path, line: stripe(link.lanes / 2),
+        radius: link.lanes * lanePixels / 2});
+    }
+
+    if (level===0) for (const {id,pivot,arc} of mesh.corners) {
+      const center=at(...pivot);
+      if (!visibleRoad(center,center,lanePixels)) continue;
+      const path=fillPolygon([pivot,...arc].map(p=>at(...p)),surface(selected('junction',id)?paintColors.selected:paintColors.road));
+      // One hit target per junction, including the rounded approaches.
+      junctionPaths.get(id)?.addPath(path);
+    }
+    for (const rim of mesh.borders) {
+      if (rimLayer(rim)!==level) continue;
+      const a=at(...rim.a),b=at(...rim.b);
+      if (!visibleRoad(a,b,lanePixels)) continue;
+      const link=rim.kind==='link' ? roads.get(rim.id)?.link : null;
+      const active=selected(rim.kind,rim.id);
+      const ink=edgeInk(link,active,level>0);
+      if (lanePixels>=7) roadside(rim,laneWidth,lanePixels,ink,marking,true);
+      else stroke([a,b],active?2.6:Math.min(1.15,.58+.08*lanePixels),roadCSS[ink]);
+    }
+    if (paint) for (const road of layer.roads) {
+      const {line,link}=road;
+      if (!line.some((p,i)=>i && visibleRoad(line[i-1],p,(link.lanes+1)*lanePixels))) continue;
+      for (const stripe of paint.get(link.id)??[]) {
+        if (lanePixels>=stripe.min) marking(stripe.points,stripe.ink);
+      }
+    }
+
+    if (gridVisible && layer === ordered.at(-1)) drawCoordinateGrid(width,height,scale,ySign);
+    for (const {road, lane, fill, color} of layer.highlights) {
+      const near = road.stripe(lane);
+      const far = road.stripe(lane + 1);
+      fillPolygon([...near, ...far.slice().reverse()], fill);
+      stroke(near, 2, color);
+      stroke(far, 2, color);
+    }
+    for (const vehicle of layer.vehicles) {
+      if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
+      const confirmed = at(vehicle.x, vehicle.y);
+      const inspected = selected('vehicle', vehicle.id);
+      const moving = drag?.vehicle?.id === vehicle.id && drag.preview;
+      const center = moving ? drag.preview : confirmed;
+      if ((inspected || watched.has(`vehicle:${vehicle.id}`)) && confirmed[0]>=-5 && confirmed[0]<=width+5 &&
+          confirmed[1]>=-5 && confirmed[1]<=height+5) coordinates.push({point:confirmed, level});
+      if (center[0]<-spriteMargin || center[0]>width+spriteMargin ||
+          center[1]<-spriteMargin || center[1]>height+spriteMargin) continue;
+      const nativeLength = frame.coach_trial && frame.state.units && vehicle.body_length_m ?
+        vehicle.body_length_m / frame.state.units.meters_per_coordinate * scale : null;
+      const subject=frame.coach_trial && vehicle.id===frame.state.trial_vehicle_id;
+      drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
+        level, Boolean(moving), nativeLength);
+    }
+    drawSignalHeads(ctx,layer.approaches,lanePixels);
   }
-  const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
-  const marked = new Set();
-  for (const approach of approaches) {
-    const road = roads.get(approach.link_id);
-    const key = `${approach.link_id}:${approach.lane_id}`;
-    if (!road || marked.has(key) || !Number.isFinite(approach.x) || !Number.isFinite(approach.y)) continue;
-    marked.add(key);
-    const bar = signalBar(at(approach.x, approach.y), road.line.at(-1), road.line.at(-2), lanePixels);
-    if (!bar) continue;
-    const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
-    stroke(bar, thickness + 1, '#152731');
-    stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
+  drawWatchBadges(roads,at,width,height,vehicleLevel,fleet);
+  // Fixed-size markers can be wider than the entire deck at overview scale.
+  drawVehicleCoordinates(coordinates.filter(({point,level}) => !coveredAt(point, level)).map(({point}) => point));
+  if (scene) {
+    bridgeMarkers = drawBridgeMarkers(bridgeVehicles, at, lanePixels, width, height);
   }
-  drawWatchBadges(roads,at,width,height);
-  drawVehicleCoordinates(coordinates);
 }
 
 function segmentDistance(x, y, a, b) {
@@ -2763,12 +3061,33 @@ function segmentDistance(x, y, a, b) {
   return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
 }
 
+// Use the same boundaries as the fill, including bends and junctions. Canvas
+// hit testing takes backing-store coordinates while pointers use CSS pixels.
+function surfaceAt([x, y]) {
+  const ratio = ctx.getTransform().a;
+  return hitTargets.findLast(target => target.path && ctx.isPointInPath(target.path, x * ratio, y * ratio)) ?? null;
+}
+
+function coveredAt(point, level) {
+  const surface = surfaceAt(point);
+  return surface && surface.level > level;
+}
+
 map.addEventListener('click', event => {
   if (suppressClick) return;
   const x = event.offsetX, y = event.offsetY;
-  const target = vehicleAt([x,y]) ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
+  const surface = surfaceAt([x,y]);
+  let marker, closest = Infinity;
+  for (const m of bridgeMarkers) {
+    const distance = Math.hypot(x-m.pin[0],y-m.pin[1]);
+    if (distance <= m.radius && distance < closest) {
+      marker = m;
+      closest = distance;
+    }
+  }
+  const target = marker ?? (spatialView ? orbit.pick?.(x,y) : vehicleAt([x,y], surface) ?? surface ?? hitTargets.findLast(target => target.kind === 'vehicle' ? false : target.center ?
     Math.hypot(x - target.center[0], y - target.center[1]) <= target.radius :
-    target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius));
+    target.line.slice(1).some((point, index) => segmentDistance(x, y, target.line[index], point) <= target.radius)));
   if(!target||target.kind!=='vehicle'||target.id!==followVehicle){followVehicle=undefined;renderWatch();}
   inspectObject(target);
 });
@@ -2777,28 +3096,37 @@ function pointOnMap(event) {
   return [event.clientX - bounds.left, event.clientY - bounds.top];
 }
 
-function vehicleAt(point) {
+function vehicleAt(point, surface = surfaceAt(point)) {
   let nearest, distance = Infinity;
   for (const target of hitTargets) {
-    if (target.kind !== 'vehicle') continue;
+    if (target.kind !== 'vehicle' || (surface && target.level < surface.level)) continue;
     const dx = point[0] - target.center[0], dy = point[1] - target.center[1];
     const cos = Math.cos(target.heading), sin = Math.sin(target.heading);
-    if (Math.abs(dx * cos + dy * sin) > target.halfLength ||
-        Math.abs(-dx * sin + dy * cos) > target.halfWidth) continue;
+    const along = Math.abs(dx * cos + dy * sin), across = Math.abs(-dx * sin + dy * cos);
+    if (along > Math.max(4, target.halfLength + 1.5) || across > Math.max(3, target.halfWidth + 1.5)) continue;
+    // At low zoom the extra click tolerance can extend beyond the entire bridge.
+    if ((along > target.halfLength || across > target.halfWidth) && coveredAt(target.center, target.level)) continue;
     const d = Math.hypot(dx, dy);
-    if (d < distance) { nearest = target; distance = d; }
+    if (!nearest || target.level > nearest.level || (target.level === nearest.level && d < distance)) {
+      nearest = target;
+      distance = d;
+    }
   }
   return nearest;
 }
 
+map.addEventListener('contextmenu',event=>{if (spatialView) event.preventDefault();});
 map.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || !event.isPrimary || drag) return;
+  if ((event.button !== 0 && !(spatialView && event.button===2)) || !event.isPrimary || drag) return;
   suppressClick = false;
-  const vehicle = !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
+  const vehicle = !layeredView && !replayFrames && !frame?.coach_trial && online && !pending && ['paused', 'running'].includes(frame?.mode)
     ? vehicleAt(pointOnMap(event)) : undefined;
   drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
           mapX: viewport.x, mapY: viewport.y, vehicle, scenario: frame?.scenario,
           boundary: frame?.mode === 'paused' ? frame : undefined};
+  if (spatialView && mapProjection && event.button===0 && !event.shiftKey && !orbit.pan) {
+    drag.orbit={yaw:orbit.yaw,pitch:orbit.pitch,anchor:orbit.anchor,scale:mapFitScale*viewport.zoom,zoomed:viewport.zoom>1.05};
+  }
   map.setPointerCapture(event.pointerId);
 });
 map.addEventListener('pointermove', event => {
@@ -2806,7 +3134,11 @@ map.addEventListener('pointermove', event => {
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
   if (Math.hypot(dx, dy) < 4 && !suppressClick) return;
   suppressClick = true;
-  if (drag.vehicle) {
+  if (drag.orbit) {
+    orbit.yaw=(drag.orbit.yaw+dx*.38)%360;
+    orbit.pitch=Math.min(82,Math.max(14,drag.orbit.pitch+dy*.28));
+    orbit.focus=drag.orbit.anchor;
+  } else if (drag.vehicle) {
     const active = drag;
     active.preview = pointOnMap(event);
     if (!active.boundary && !active.paused) {
@@ -2825,7 +3157,9 @@ map.addEventListener('pointerup', async event => {
   const {vehicle, preview, boundary, paused, scenario} = drag;
   drag = undefined;
   if (!vehicle || !preview || !mapProjection) return;
-  const [x, y] = mapProjection(...pointOnMap(event));
+  const point = pointOnMap(event), surface = surfaceAt(point);
+  const raw = mapProjection(...point);
+  const [x,y] = surface?.kind==='link' ? deckLayout(frame.geometry).translate(surface.id,...raw,true) : raw;
   inspectObject(vehicle);
   const snapshot = boundary ?? await paused;
   const status = element('map-edit-status');
@@ -2881,7 +3215,7 @@ new ResizeObserver(()=>{
     drawWatchComparison([...watched.values()].filter(item=>item.kind==='link'&&item.compare),trackSamples());
   }
 }).observe(element('watch-chart'));
-element('fit-map').onclick = () => { followVehicle=undefined;renderWatch();viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; drawMap(); };
+element('fit-map').onclick = () => { followVehicle=undefined;renderWatch();viewport = {zoom: 1, x: 0, y: 0}; mapFitScale = undefined; orbit.reset(); drawMap(); };
 element('coach-open').onclick = () => {
   const panel = element('coach-config');
   panel.hidden = !panel.hidden;

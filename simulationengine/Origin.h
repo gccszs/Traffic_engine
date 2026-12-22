@@ -14,6 +14,7 @@ public:
 
 public:
 	int trial_departures = 0;
+    std::size_t generated_count = 0;
 	int Located_Link_ID;
 	int Located_Cell_ID;
 	int Demand;
