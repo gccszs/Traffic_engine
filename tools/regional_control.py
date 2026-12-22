@@ -10,6 +10,17 @@ from decision_provider import Decision
 STRATEGIES = ('fixed', 'actuated', 'pressure')
 
 
+def imported_green(policy, default, observed):
+    """Adjust at most one base green per cycle, keeping every approach in rotation."""
+    if policy not in ('actuated', 'pressure'):
+        return default
+    queue = observed['queue']
+    if policy == 'pressure':
+        queue = max(queue, observed['forecast_queue']) - observed['downstream']
+    # Allow two extra seconds per queued vehicle, bounded by the setcycle API.
+    return min(300, default + min(default, max(0, round(2 * queue))))
+
+
 def local_phase(policy, controller, demand, step, *, managed_fixed=False):
     available = controller['actions']
     if not available:

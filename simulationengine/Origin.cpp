@@ -105,7 +105,8 @@ void COrigin::Produce_Veh()
 	}
 
 	const bool trial = coach_trial.enabled && (Located_Link_ID == coach_trial.main || Located_Link_ID == coach_trial.ramp);
-    int Load_Lane_ID = trial ? -1 : Get_Load_Lane_ID();
+    const bool imported = Link_Array[Located_Link_ID]->Explicit_Approach && !trial;
+    int Load_Lane_ID = trial || imported ? -1 : Get_Load_Lane_ID();
     if (trial) {
         Load_Lane_ID = -1;
         for (int i=0; i<Cross_Array[coach_trial.cross]->Cross_Lane_Number; ++i) {
@@ -117,10 +118,10 @@ void COrigin::Produce_Veh()
             }
         }
     }
-	if (Load_Lane_ID == -1)
+	if (!imported && Load_Lane_ID == -1)
 		return;
 
-	bool Able_Flag = Have_Space_In_Target_Lane(this->Located_Link_ID, Load_Lane_ID, this->Located_Cell_ID);
+	bool Able_Flag = imported || Have_Space_In_Target_Lane(this->Located_Link_ID, Load_Lane_ID, this->Located_Cell_ID);
 	if (Able_Flag)
 	{
 		extern int Total_Veh_Number;
@@ -130,15 +131,17 @@ void COrigin::Produce_Veh()
 		auto spi = Get_Veh_SPI();
 		if (!spi)
 			return;
-		if (Link_Array[Located_Link_ID]->Explicit_Approach && spi->Shortest_Path[1] >= 0)
+		if (imported)
 		{
-			Load_Lane_ID = -1;
-			for (int lane = 0; lane < Link_Array[Located_Link_ID]->Lane_Number; ++lane)
+            const int count = Link_Array[Located_Link_ID]->Lane_Number;
+            for (int i = 0; i < count; ++i)
 			{
-				if (Allows_Explicit_Turn(Located_Link_ID, lane, spi->Shortest_Path[1]) &&
+                const int lane = (next_entry_lane + i) % count;
+                if ((spi->Shortest_Path[1] < 0 || Allows_Explicit_Turn(Located_Link_ID, lane, spi->Shortest_Path[1])) &&
 					Have_Space_In_Target_Lane(Located_Link_ID, lane, Located_Cell_ID))
 				{
 					Load_Lane_ID = lane;
+                    next_entry_lane = (lane + 1) % count;
 					break;
 				}
 			}

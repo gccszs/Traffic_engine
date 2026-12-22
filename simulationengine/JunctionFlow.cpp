@@ -132,6 +132,7 @@ bool room(const Occupancy& occupied, const CLane* source, const CLane* target, c
 
 struct Junction {
     Paths active;
+    Paths admitted;
     Paths waiting;
     std::unordered_set<const CLane*> held;
     std::vector<CVeh*> requests;
@@ -157,6 +158,10 @@ void admit(CVeh& car, Junction& junction, Occupancy& occupied) {
         car.junction_wait = "conflict";
         const auto overlaps = [&](const Path* other) { return conflict(*path,*other); };
         if (std::any_of(junction.waiting.begin(),junction.waiting.end(),overlaps)) continue;
+        // An older request already blocked by this tick's batch must not
+        // prevent compatible lanes from joining that same batch. Next tick
+        // these reservations become active and the oldest waiter takes priority.
+        if (std::any_of(junction.admitted.begin(),junction.admitted.end(),overlaps)) continue;
         if (std::any_of(junction.active.begin(),junction.active.end(),overlaps)) {
             if (!waiting) waiting = path;
             continue;
@@ -182,7 +187,7 @@ void admit(CVeh& car, Junction& junction, Occupancy& occupied) {
     car.Cur_Spd = std::min(speed,double(advance));
     car.junction_arrival = -1;
     car.junction_wait = nullptr;
-    junction.active.push_back(best);
+    junction.admitted.push_back(best);
     auto& from = occupied.at(source);
     --from.count;
     from.head = from.second;
@@ -250,7 +255,7 @@ void ResolveJunctionRequests() {
 int ConnectorAdvance(const CCross_Lane& lane, double speed) {
     const double pitch = lane.Cell_Length_Coordinate * Meter_Per_Cell / Pixel_Per_Cell;
     if (pitch <= 0) return 1;
-    const double turnLimit = lane.Turn_Direction == 1 ? 12. : 6.;
+    const double turnLimit = lane.Turn_Direction == 1 ? 10. : (lane.Turn_Direction == 0 ? 6. : 4.);
     const double limit = std::min({turnLimit, double(Link_Array[lane.Start_Link_ID]->Limited_Speed),
                                   double(Link_Array[lane.End_Link_ID]->Limited_Speed)});
     return std::max(1, int(std::min(limit,speed*pitch + 2.)/pitch));

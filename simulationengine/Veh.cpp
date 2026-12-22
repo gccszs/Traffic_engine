@@ -458,6 +458,10 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 
 			Last_FrontVeh_Loc = Lane_Array[Link_ID][Lane_ID]->Cell_Number;      //suppose the front veh is at the end of the link, Note the last Cell ID is (Cell_Number-1).
 			Last_FrontVeh_Spd = 0;
+            // The following model subtracts a leader's body length. A stop line
+            // has no body. Keep the hard position clamp at the road boundary.
+            if (Link_Array[Link_ID]->Explicit_Approach && Car_Moving_Model_Type == 'F')
+                Last_FrontVeh_Loc += VEHICLE_LENGTH;
 		}
 		else  //able to access intersection.
 		{

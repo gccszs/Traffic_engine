@@ -1010,7 +1010,7 @@ function renderSignals() {
   const junction = current();
   const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
   const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待 ${phaseCode(junction.target_phase)}` : '';
-  const strategy = junction.cycle_seconds ? (frame.policy === 'custom' ? '本地信号公式' : '导入路口') :
+  const strategy = junction.cycle_seconds ? ({custom:'本地信号公式', actuated:'排队感应', pressure:'队列压力'}[frame.policy] ?? '导入路口') :
     preview || startup ? '预配置 · 未开始' : junction.manual_override ? `临时干预 · ${phaseCode(junction.manual_override.phase_id)} / ${junction.manual_override.hold_steps} 步` :
     frame.policy !== 'fixed' ? '自动策略' : junction.fixed_plan ? '自定义固定轮转' :
     junction.managed_fixed ? '默认安全轮转' : '场景原始配时';

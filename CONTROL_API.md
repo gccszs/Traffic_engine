@@ -138,10 +138,24 @@ the default green time, Gipps speed or MOBIL score for that decision.
 The neighborhood compile request accepts a `signals` array of overrides, for example
 `[{"id":"123","enabled":true,"green":12,"yellow":2,"all_red":2}]`. Use the
 preview's junction ID. The compiled manifest retains the original OSM tag status.
-Each enabled inbound approach gets one slot. Green defaults to 8 seconds, yellow
-and all-red to 2 seconds each. Yellow and all-red must each be 1–30 seconds.
-The total is the sum of all green and clearance intervals. A custom signal formula
-can change green durations only at a new cycle on these imported junctions.
+Each controlled inbound approach gets one slot. The importer estimates timing
+from the number of controlled approaches, road width and speed. Yellow and
+all-red must each be 1–30 seconds.
+The total is the sum of all green and clearance intervals. Imported junctions
+apply changes only at a new cycle. Fixed timing preserves the configured plan.
+Actuated timing adds two seconds per stopped vehicle near the stop line. Pressure
+uses the larger of the current queue and its recent median, minus vehicles near
+the start of the reachable downstream roads. Neither policy shortens the base
+green or extends it beyond twice its base or 300 seconds. A custom signal formula
+can supply its own durations.
+
+Imported junctions allow simultaneous movements on separated paths. The engine
+reserves each connector until its vehicle exits. Intersecting paths, shared
+entries or exits and centre lines less than 2.4 metres apart conflict. The
+oldest eligible request has priority. Compatible lanes can join its batch
+during the same step. Through, left and right movements target 10, 6 and
+4 m/s respectively, subject to acceleration, road limits and whole-cell
+resolution.
 
 The live display uses the bounding-box centre of the full road surface as its
 local origin. Native coordinates used by `move_vehicle` and stored snapshots are unchanged.

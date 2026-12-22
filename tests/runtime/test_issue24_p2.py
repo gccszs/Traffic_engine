@@ -126,21 +126,34 @@ class Issue24(unittest.TestCase):
         road.write(self.path/'road.xml', encoding='utf-8')
         with self.engine() as e:
             e.get_state(initialize=True)
-            e.step(25)
+            # The importer distributes cars across compatible lanes. Follow
+            # the lane reached by this car rather than assuming lane zero.
+            approach_lane = vehicle(e.step(25), 1)['lane_id']
+            self.assertGreaterEqual(approach_lane, 0)
             speeds = []
             for _ in range(10):
                 v = vehicle(e.step(), 1)
-                self.assertEqual((v['link_id'], v['lane_id']), (76, 0))
+                self.assertEqual((v['link_id'], v['lane_id']), (76, approach_lane))
                 colors = [p['color'] for c in e.get_signals()['signals'] for p in c['phases']
-                          if any(a['link_id'] == 76 for a in p['approaches'])]
+                          if any((a['link_id'], a['lane_id']) == (76, approach_lane) for a in p['approaches'])]
                 self.assertEqual(colors, ['R'])
                 speeds.append(v['speed'])
             self.assertLess(max(a-b for a, b in zip(speeds, speeds[1:])), 6, speeds)
             self.assertLessEqual(speeds[-1], 1, speeds)
             self.assertTrue(all(a >= b for a, b in zip(speeds[4:], speeds[5:])), speeds)
-            # After the signal changes, allow a reaction step and the lead car to start.
-            for _ in range(3):
-                moving = vehicle(e.step(), 1)
+            # Step 36 is the green boundary. Check immediate release of the
+            # queue head and allow a reaction step per preceding vehicle.
+            state = e.step()
+            queue = sorted((v for v in state['vehicles']
+                            if (v['link_id'], v['lane_id']) == (76, approach_lane)),
+                           key=lambda v: v['remaining_cells'])
+            self.assertEqual(queue[0]['remaining_cells'], 0)
+            position = [v['id'] for v in queue].index(1)
+            for tick in range(1 + position):
+                state = e.step()
+                if tick == 0:
+                    self.assertEqual(vehicle(state, queue[0]['id'])['cross_id'], 20)
+                moving = vehicle(state, 1)
                 if moving['speed'] > speeds[-1]:
                     break
             self.assertGreater(moving['speed'], speeds[-1])
@@ -155,8 +168,11 @@ class Issue24(unittest.TestCase):
             e.step(36)
             waiting = []
             for _ in range(15):
-                v = vehicle(e.step(), 1)
-                self.assertEqual((v['link_id'], v['lane_id'], v['speed']), (76, 0, 0))
+                state = e.step()
+                v = vehicle(state, 1)
+                self.assertEqual((v['link_id'], v['lane_id'], v['speed']), (76, approach_lane, 0))
+                self.assertEqual(min(car['remaining_cells'] for car in state['vehicles']
+                                     if (car['link_id'], car['lane_id']) == (76, approach_lane)), 0)
                 waiting.append(v['cell_id'])
             self.assertEqual(len(set(waiting)), 1)
 

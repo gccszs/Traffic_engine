@@ -1083,6 +1083,52 @@ class NeighborhoodTests(unittest.TestCase):
                 self.assertEqual({link for i,link in last.items() if i not in active}, {1,2})
 
     @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_parallel_straights_and_crossing_traffic(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        coords = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
+        nodes = [dict(type='node', id=i, lon=-122+x*.001, lat=37+y*.001)
+                 for i, (x, y) in enumerate(coords, 1)]
+        ways = [dict(type='way', id=i, nodes=refs, tags=dict(highway='primary', lanes='6'))
+                for i, refs in enumerate([[2, 1, 3], [4, 1, 5]], 10)]
+        preview = neighborhood(nodes+ways, (-122.002, 36.998, -121.998, 37.002), complete_edges=True)
+        preview['boundary_assignments'] = [
+            dict(entry=m['source'], exit=m['target'], rate=30) for m in preview['movements']
+            if m['enabled'] and m['turn'] == 'through']
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(preview, temp)
+            ids = json.loads((Path(temp)/'manifest.json').read_text(encoding='utf-8'))['edge_ids']
+            axis = {ids[e['id']]: r['way_id'] for r in preview['roads'] for e in r['edges']}
+            self.assertEqual(len(set(axis.values())), 2)
+            sources, served = {}, set()
+            parallel = set()
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                origins = engine.get_state(initialize=True)['editable_origins']
+                self.assertEqual(len(origins), 4)
+                for _ in range(180):
+                    state = engine.step()
+                    if state['active_vehicles'] > len(state['vehicles']):
+                        state, _ = Sandbox._snapshot(engine)
+                    approaches = []
+                    for v in state['vehicles']:
+                        if not v['in_cross']:
+                            sources[v['id']] = (v['link_id'], v['lane_id'])
+                            continue
+                        entry = sources[v['id']]
+                        approaches.append(entry)
+                        served.add(entry)
+                    self.assertLessEqual(len({axis[link] for link, _ in approaches}), 1)
+                    self.assertEqual(len(approaches), len(set(approaches)))
+                    if len(approaches) == 6:
+                        parallel.add(axis[approaches[0][0]])
+                self.assertEqual(parallel, set(axis.values()))
+                self.assertEqual(len(served), 12)
+                for origin in origins:
+                    engine.set_demand(origin['link_id'], 0, state['step'])
+                drained = engine.step(600)
+                self.assertEqual(drained['generated_vehicles'], state['generated_vehicles'])
+                self.assertEqual(drained['exited_vehicles'], state['generated_vehicles'])
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
     def test_duboce_native_traversal(self):
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
         self.assertTrue(exe.is_file(), str(exe))

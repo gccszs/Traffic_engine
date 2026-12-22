@@ -241,8 +241,12 @@ std::string HandleOpe(std::string msg, std::string addition)
                     for (int lane_id = 0; lane_id < link->Lane_Number; ++lane_id) {
                         const auto* lane = Lane_Array[link_id][lane_id];
                         const auto* stop = lane->Lane_Cell[lane->Cell_Number - 1]->Cell_Center;
+                        boost::json::array exits;
+                        for (const auto& movement : link->Explicit_Movements)
+                            if (Allows_Explicit_Turn(link_id, lane_id, movement.first)) exits.push_back(movement.first);
                         approaches.push_back(boost::json::object{{"link_id", link_id}, {"lane_id", lane_id},
-                            {"exit_link_id", -1}, {"x", stop->x}, {"y", stop->y}});
+                            {"exit_link_id", -1}, {"exit_link_ids", std::move(exits)},
+                            {"x", stop->x}, {"y", stop->y}});
                     }
                     phases.push_back(boost::json::object{{"id", link->Explicit_Signal_Slot},
                         {"color", std::string(1, color)}, {"green", cross->GreenTime(link->Explicit_Signal_Slot)},

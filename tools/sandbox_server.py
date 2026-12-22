@@ -35,7 +35,7 @@ from osm_neighborhood import (DEFAULT_ALLOW_UNMARKED_LEFT, HIGHWAYS, MAX_UPLOAD_
 from neighborhood_compile import prepare_gates, configure_signals
 from model_formula import compile_formula, green_seconds
 from uuid import uuid4
-from regional_control import STRATEGIES, BoundedProvider, local_phase
+from regional_control import STRATEGIES, BoundedProvider, imported_green, local_phase
 from replay import VEHICLE_ASSET_NAMES, render_replay
 from replay_library import ReplayLibrary
 from roadnet import compile_roadnet, load, repair_junction_gates
@@ -309,8 +309,9 @@ class Sandbox:
                 continue
             phases = sorted(controller['phases'], key=lambda p: p['id'])
             default = controller['min_green']
-            plan = [self._formula_duration(controller, p['id'], default)
-                    if self.policy == 'custom' else default for p in phases]
+            plan = [self._formula_duration(controller, p['id'], default) if self.policy == 'custom'
+                    else imported_green(self.policy, default, self.demand[controller['cross_id'], p['id']])
+                    for p in phases]
             if plan != [p['green'] for p in phases]:
                 self.engine.set_cycle(controller['cross_id'], plan, step)
                 changed = True

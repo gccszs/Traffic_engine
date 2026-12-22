@@ -33,6 +33,8 @@ class TrafficMetrics:
                 approaches = phase["approaches"]
                 queue = sum(approach_queues[a["link_id"], a["lane_id"]] for a in approaches)
                 outgoing = {a["exit_link_id"] for a in approaches if a.get("exit_link_id", -1) >= 0}
+                for approach in approaches:
+                    outgoing.update(approach.get("exit_link_ids", ()))
                 occupancy = sum(outlet_occupancy[link] for link in outgoing)
                 key = controller["cross_id"], phase["id"]
                 samples = self.phase_observations.setdefault(key, deque(maxlen=7))
