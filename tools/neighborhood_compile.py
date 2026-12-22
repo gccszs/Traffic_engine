@@ -5,7 +5,7 @@ from boundary_routes import boundary_options, select_routes
 import math
 import xml.etree.ElementTree as ET
 
-from roadnet import RUNTIME, child, row, write_compiled
+from roadnet import NATIVE_LANE_WIDTH, RUNTIME, child, row, write_compiled
 
 TURNS = {'left': 'L', 'through': 'S', 'right': 'R'}
 LANE_WIDTH_M = 3.5
@@ -111,10 +111,99 @@ def trim(points, start, end):
             if distance < length:
                 ratio = distance / length
                 point = tuple(round(x + (y-x)*ratio) for x, y in zip(a, b))
-                return [point, *line[i+1:]] if point != b else line[i+1:]
+                return [point, *line[i+1:]] if point != tuple(b) else line[i+1:]
             distance -= length
         return line[-1:]
     return cut(cut(points, start)[::-1], end)[::-1]
+
+
+def forward_lane_path(points, lanes, lane_width):
+    """Remove small kinks that make a directed lane run backwards."""
+    if len(points) < 3:
+        return points
+
+    def normal(i, j):
+        x, y = points[i]
+        u, v = points[j]
+        length = math.hypot(u-x, v-y)
+        return (v-y)/length, (x-u)/length
+
+    def join(a, b):
+        # Same right-hand offset as CLane::Set_Directed_Value and roadStripe.
+        divisor = 1 + a[0]*b[0] + a[1]*b[1]
+        return ((a[0]+b[0])/divisor, (a[1]+b[1])/divisor) if divisor > .25 else b
+
+    def advance(before, i, j, after, offset):
+        n = normal(i, j)
+        a = join(normal(before, i), n) if before is not None else n
+        b = join(n, normal(j, after)) if after is not None else n
+        # Project the offset segment onto the forward tangent (-ny, nx).
+        return math.dist(points[i], points[j]) + offset * (
+            (b[1]-a[1])*n[0] - (b[0]-a[0])*n[1])
+
+    # Advance is linear in the offset. If the outermost lane centre is
+    # forward throughout, keep the original cell counts on every lane.
+    last = len(points) - 1
+    if all(advance(i-1 if i else None, i, i+1, i+2 if i+2 <= last else None,
+                   (lanes-.5)*lane_width) > 1e-6 for i in range(last)):
+        return points
+
+    def deviation(i, j, k):
+        # Bound the accumulated displacement of every bypassed vertex.
+        x, y = points[i]
+        dx, dy = points[k][0]-x, points[k][1]-y
+        u, v = points[j][0]-x, points[j][1]-y
+        if not 0 < u*dx + v*dy < dx*dx + dy*dy:
+            return math.inf
+        return max(error[i], error[j]) + abs(u*dy-v*dx)/math.hypot(dx, dy)
+
+    # On an affected link, fit the full pavement (including the outer
+    # kerb) between the two fixed gates, rechecking adjacent bends.
+    error = [0.] * len(points)
+    kept, pending = [0], list(range(last, 0, -1))
+    while pending:
+        i, j = kept[-1], pending[-1]
+        before = kept[-2] if len(kept) > 1 else None
+        after = pending[-2] if len(pending) > 1 else None
+        if advance(before, i, j, after, lanes*lane_width) <= 1e-6:
+            left = deviation(before, i, j) if before is not None else math.inf
+            right = deviation(i, j, after) if after is not None else math.inf
+            if min(left, right) <= lane_width/2:
+                if left <= right:
+                    kept.pop()
+                    error[kept[-1]] = left
+                else:
+                    pending.pop()
+                    error[i] = right
+                # Removing a vertex changes the previous join as well.
+                if len(kept) > 1:
+                    pending.append(kept.pop())
+                continue
+        kept.append(pending.pop())
+    return [points[i] for i in kept]
+
+
+def repair_cached_lanes(road, manifest):
+    """Apply the same correction to a previously compiled neighborhood in memory."""
+    if (manifest.get('profile') != 'osm-neighborhood-v1'
+            or manifest['provenance'].get('lane_offsets_checked')):
+        return False
+    paths = {p.findtext('Path_ID'): p for p in road.findall('Baseline')}
+    changed = False
+    for link in road.findall('Link'):
+        if link.findtext('Explicit_Layout') != '1' or link.findtext('Is_Curve') != '1':
+            continue
+        path = paths[link.findtext('Path_ID')]
+        points = [tuple(map(int, pair.split())) for pair in path.findtext('Points').strip().rstrip(',').split(',')]
+        # The first neighborhood exports predate the metric Lane_Width field.
+        width = float(link.findtext('Lane_Width', NATIVE_LANE_WIDTH))
+        fitted = forward_lane_path(points, int(link.findtext('Lane_Number')), width)
+        if len(fitted) != len(points):
+            path.find('Points').text = ','.join(f'{x} {y}' for x, y in fitted)
+            path.find('Point_Count').text = str(len(fitted))
+            link.find('Is_Curve').text = str(int(len(fitted) > 2))
+            changed = True
+    return changed
 
 
 def prepare_gates(preview):
@@ -133,12 +222,15 @@ def prepare_gates(preview):
         desired = [LANE_WIDTH_M * (widest[node] + .5) if node in crosses else 0 for node in nodes]
         # Keep short connectors intact. A negative trim would extrapolate past both junctions.
         ratio = max(0, min(1, (length - 10) / sum(desired))) if any(desired) else 1
-        edge['gates'] = trim(line, *(distance * ratio for distance in desired))
+        trimmed = trim(line, *(distance * ratio for distance in desired))
+        edge['gates'] = forward_lane_path(trimmed, edge['lanes'], LANE_WIDTH_M)
         edge['short_gates'] = [node for node, distance in zip(nodes, desired) if distance and ratio < 1]
         for node in edge['short_gates']:
             preview['issues'].append(dict(
                 kind='geometry', id=edge['id'], point=crosses[node]['point'],
                 reason=f'路口 {node} 的路段长度不足，保留车道单元并缩短接缝退距。'))
+    # Reapplying the simplification would reset the displacement budget.
+    preview['lane_offsets_checked'] = True
     return preview
 
 
@@ -248,7 +340,8 @@ def signal_offsets(crosses, moves_at, edges, slots):
 
 
 def compile_neighborhood(preview, output):
-    if any('gates' not in edge for road in preview['roads'] for edge in road['edges']):
+    if not preview.get('lane_offsets_checked') or any(
+            'gates' not in edge for road in preview['roads'] for edge in road['edges']):
         prepare_gates(preview)
     elif any('green' not in j['signal'] for j in preview['junctions']):
         initialize_signals(preview)

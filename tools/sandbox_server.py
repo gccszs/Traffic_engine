@@ -32,7 +32,7 @@ from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
 from osm_neighborhood import (DEFAULT_ALLOW_UNMARKED_LEFT, HIGHWAYS, MAX_UPLOAD_BYTES, apply_change,
                               extract_extent, extract_overview, neighborhood, read_extract)
-from neighborhood_compile import prepare_gates, configure_signals
+from neighborhood_compile import prepare_gates, configure_signals, repair_cached_lanes
 from model_formula import compile_formula, green_seconds
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, imported_green, local_phase
@@ -1133,7 +1133,7 @@ class Sandbox:
             compiled = json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else {}
             road = ET.parse(scenario / 'road.xml')
             report = repair_junction_gates(road.getroot())
-            if report['modified']:
+            if report['modified'] or repair_cached_lanes(road.getroot(), compiled):
                 self.data_dir.mkdir(parents=True, exist_ok=True)
                 stage = TemporaryDirectory(prefix='junction-repair-', dir=self.data_dir)
                 prepared = Path(stage.name)
