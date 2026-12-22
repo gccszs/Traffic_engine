@@ -423,6 +423,7 @@ async function checkSpatialJoints(page) {
       id,lanes:1,points:[[-100,5],[100,5]]
     })),[]),-1));
     const records=[1,2].map(link_id=>Object.freeze({x:0,y:0,link_id,lane_id:0}));
+    checks.push(parallel.depthSlots.get(1)!==parallel.depthSlots.get(2));
     const close=fitTrafficBodies(records.map(v=>({...car(0,0),v})),10,parallel);
     checks.push(close.every((c,i)=>c.source===records[i] && c.fit>.5 &&
       Math.abs(c.v.y)<=2 && parallel.contains(c.v,c.v.x,c.v.y)));
@@ -449,7 +450,7 @@ async function checkSpatialJoints(page) {
     checks.push(gateCar.fit>0 && gateCar.fit*6<4);
     return checks;
   });
-  assert.deepEqual(result,Array(16).fill(true));
+  assert.deepEqual(result,Array(17).fill(true));
 }
 
 // A narrow off-ramp shares a deck mouth, turns alongside its outside
