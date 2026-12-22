@@ -127,8 +127,62 @@ async function checkLayerOcclusion(page) {
     tunnel:true, junction:true, onDeck:true});
 }
 
+// A ramp may start above another road before the OSM bridge tag begins.
+// Verify the actual mesh, including the walls and the space between cars.
+async function checkSpatialJoints(page) {
+  const result=await page.evaluate(()=>{
+    const network=(links,junctions)=>({links,junctions,lane_width:10,directed_import:true});
+    const approach={id:1,lanes:1,points:[[-150,0],[-25,0]],end_junction:1};
+    const deck={id:2,lanes:3,points:[[0,0],[170,0]],start_junction:1,layer:1};
+    const lower={id:3,lanes:1,points:[[-80,-19],[140,-19]]};
+    const joint={id:1,x:-12,y:0};
+    const checks=[];
+    for (const layer of [1,-1]) {
+      const g=network([approach,{...deck,layer},lower],[joint]);
+      const snapshot=JSON.stringify(g);
+      const scene=bridgeScene(g,-1), mesh=spatialMesh(scene);
+      const entry=mesh.strips.get(1), span=mesh.strips.get(2);
+      checks.push(entry[0][2]===0 && entry.at(-1)[2]===layer &&
+        span[0][2]===layer && scene.nodes.get(1).z===layer);
+      checks.push(scene.roadHeight(2,1,-24)===layer && scene.roadHeight(3,1,-24)===0);
+      const rim=mesh.outlines.filter(e=>e.kind==='junction');
+      checks.push(rim.length===2 && rim.every(({a,b})=>a[0]!==b[0] && a[2]===layer && b[2]===layer));
+      checks.push(JSON.stringify(g)===snapshot);
+    }
+    const fork=bridgeScene(network([approach,
+      {id:2,lanes:1,points:[[0,0],[80,30]],start_junction:1,layer:1},
+      {id:3,lanes:1,points:[[0,1],[80,-29]],start_junction:1,layer:1},
+      {...lower,id:4,points:[[10,-100],[10,100]]}],[joint]),-1);
+    const mesh=spatialMesh(fork);
+    // Each branch has two exposed edges. The inner ones start at their
+    // intersection, not at the mouth of the incoming carriageway.
+    const forkEdges=mesh.outlines.filter(e=>e.kind==='link' && (e.id===2 || e.id===3));
+    const inner=forkEdges.flatMap(e=>[e.a,e.b]).filter(([x])=>x>5 && x<24);
+    checks.push(inner.some(a=>inner.some(b=>a!==b && Math.hypot(a[0]-b[0],a[1]-b[1])<1e-4)));
+    const bend=[[0,0],[10,0],[14,6],[0,6]];
+    checks.push(Math.abs(sectionHeight(bend,0,1,7,3)-.5)<1e-9 &&
+      Math.abs(sectionHeight(bend,0,1,12,3)-1)<1e-9);
+    const car=(x,z)=>({v:{x,y:0},z,dx:1,dy:0,length:12,breadth:4,fit:1});
+    const pair=fitTrafficBodies([car(0,0),car(8,0),car(0,22)],10);
+    checks.push((pair[0].fit+pair[1].fit)*6<8 && pair[2].fit===1);
+    const cut=bridgeScene(network([
+      {...deck,end_junction:null,completed:[{side:1,at_crop:true}]},
+      {...lower,points:[[-10,-19],[20,-19]]}
+    ],[joint]),-1);
+    checks.push(spatialMesh(cut).strips.get(2).at(-1)[2]===1);
+    const gateCar=car(0,0);
+    Object.assign(gateCar.v,{in_cross:true,cross_id:5});
+    const rail={a:[4,-10],b:[4,10]};
+    fitTrafficBodies([gateCar],10,{rails:{junction:new Map([[5,[rail]]])}});
+    checks.push(gateCar.fit>0 && gateCar.fit*6<4);
+    return checks;
+  });
+  assert.deepEqual(result,Array(13).fill(true));
+}
+
 // The camera must change the visible surface, but never the simulated coordinates.
 async function checkSpatialView(page) {
+  await checkSpatialJoints(page);
   await page.locator('#view-3d').click();
   const result=await page.evaluate(()=>{
     const saved={frame,viewport,mapFitScale,selection,vehiclePoses};
