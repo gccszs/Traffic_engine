@@ -192,9 +192,22 @@ function bridgeScene(geometry, ySign) {
         return level;
       };
     } else if (!level && start*end===0) {
-      const reach = Math.min(length,Math.abs(start-end)*run);
-      knots.add(start ? reach : length-reach);
-      height = d => start ? start*Math.max(0,1-d/reach) : end*Math.max(0,1-(length-d)/reach);
+      // A wide, oblique intersection can extend beyond its connection
+      // point. Keep its approach level until it clears that footprint.
+      const node=start ? startNode : endNode;
+      let flat=0;
+      if (node?.face) for (const [i,strip] of profile.strips.entries()) {
+        const [x,y]=points[i], [u,v]=points[i+1];
+        for (const [a,b] of sharedArea(strip,node.face)) {
+          const d=distances[i]+((a-x)*(u-x)+(b-y)*(v-y))/(distances[i+1]-distances[i]);
+          flat=Math.max(flat,start ? d : length-d);
+        }
+      }
+      const reach=Math.min(length,Math.abs(start-end)*run);
+      flat=Math.min(flat,length-reach);
+      if (flat>0) knots.add(start ? flat : length-flat);
+      knots.add(start ? Math.min(length,flat+reach) : Math.max(0,length-flat-reach));
+      height=d=>(start||end)*Math.max(0,1-Math.max(0,(start ? d : length-d)-flat)/reach);
     }
     const elevated = [], deckEdge = [], heights = [], stations = [...knots].sort((a,b)=>a-b);
     const mix = (a,b,t) => [a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])];

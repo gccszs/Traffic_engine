@@ -203,7 +203,19 @@ function spatialMesh(scene) {
     const road=kind==='link';
     const height=road && heights[0]!==heights[1] ?
       p=>sectionHeight(points,heights[0],heights[1],p[0],p[1]) : ()=>heights[0];
-    surfaces.push({...face,points,heights,kind,id,road,height,sign:Math.sign(area)});
+    const surface={...face,points,heights,kind,id,road,height,sign:Math.sign(area)};
+    // At a tight bend the inside edge can reverse. A convex clip against
+    // the entire quad would then leave a false kerb across the open gate.
+    // Clip against the same two triangles that WebGL draws instead.
+    if (road) {
+      const turn=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+      if (points.some((p,i)=>turn(p,points[(i+1)%4],points[(i+2)%4])*area<0)) {
+        const [a,b,c,d]=points;
+        surface.parts=[[a,b,c],[a,c,d]].map(t=>({...surface,points:t,sign:Math.sign(turn(...t))}))
+          .filter(t=>t.sign);
+      }
+    }
+    surfaces.push(surface);
   }
   for (const link of scene.source.links) {
     const lane=scene.source.lane_width??10;
@@ -237,8 +249,10 @@ function spatialMesh(scene) {
     for (const prev of nearby) {
       if (prev.right+1e-6<f.left) {nearby.delete(prev);continue;}
       if (prev.top+1e-6<f.bottom || f.top+1e-6<prev.bottom) continue;
-      f.candidates.push(prev);
-      prev.candidates.push(f);
+      if (prev.parts) f.candidates.push(...prev.parts);
+      else f.candidates.push(prev);
+      if (f.parts) prev.candidates.push(...f.parts);
+      else prev.candidates.push(f);
     }
     nearby.add(f);
   }
@@ -268,7 +282,30 @@ function spatialMesh(scene) {
     if (edges) edges.push(...(rails.junction.get(l.start_junction)??[]),...(rails.junction.get(l.end_junction)??[]));
   }
   rails.junction=gates;
-  scene.mesh={strips,joints,outlines,rails};
+  // Separate OSM approaches can share part of a lane before they meet.
+  // Only build the lane footprint when two symbols would almost coincide.
+  const lanes=new Map(scene.source.links.map(l=>[l.id,l.lanes])), paths=new Map();
+  let test;
+  function contains(v,x,y) {
+    const key=v.in_cross ? 'j'+v.cross_id : v.link_id+'/'+v.lane_id;
+    if (!paths.has(key)) {
+      let points=joints.get(v.cross_id);
+      if (!v.in_cross) {
+        const n=lanes.get(v.link_id), sections=strips.get(v.link_id);
+        if (!sections || !(v.lane_id>=0 && v.lane_id<n)) return false;
+        const side=i=>sections.map(([a,b])=>a.map((u,k)=>u+(b[k]-u)*i/n));
+        points=[...side(v.lane_id),...side(v.lane_id+1).reverse()];
+      }
+      if (!points?.length) return false;
+      const path=new Path2D();
+      for (const p of points) path.lineTo(...p);
+      path.closePath();
+      paths.set(key,path);
+    }
+    test??=document.createElement('canvas').getContext('2d');
+    return test.isPointInPath(paths.get(key),x,y);
+  }
+  scene.mesh={strips,joints,outlines,rails,contains};
   return scene.mesh;
 }
 
@@ -276,9 +313,16 @@ function spatialMesh(scene) {
 // Check *nearby* bodies across lanes, junctions and road IDs on the same
 // deck. Fit per pair along a separating axis, never move a simulated pose.
 // A native coach trial has physical lengths and must retain them.
-function fitTrafficBodies(cars,lane,mesh) {
+function fitTrafficBodies(cars,lane,mesh,spread=true) {
   const sorted=cars.slice().sort((a,b)=>a.v.x-b.v.x);
   const extent=(car,x,y)=>.5*(car.length*Math.abs(x*car.dx+y*car.dy)+car.breadth*Math.abs(y*car.dx-x*car.dy));
+  const offsets=new Map();
+  function offset(car,distance) {
+    const {v,dx,dy}=car;
+    if (offsets.has(car)) return;
+    const point={...v,x:v.x-dy*distance,y:v.y+dx*distance};
+    if (mesh.contains(v,point.x,point.y)) offsets.set(car,point);
+  }
   for (let i=0;i<sorted.length;i++) {
     const a=sorted[i];
     if (mesh && !a.native) {
@@ -302,15 +346,33 @@ function fitTrafficBodies(cars,lane,mesh) {
       const b=sorted[j], x=b.v.x-a.v.x, y=b.v.y-a.v.y;
       if (x>lane*2) break;
       if (Math.abs(y)>lane*2 || Math.abs(a.z-b.z)>lane*.75 || a.native || b.native) continue;
-      if (!x && !y) continue;
       const gap=(u,v)=>Math.abs(u*x+v*y)/(extent(a,u,v)+extent(b,u,v));
       const spacing=Math.max(gap(a.dx,a.dy),gap(-a.dy,a.dx),gap(b.dx,b.dy),gap(-b.dy,b.dx));
       const k=spacing*.88;
+      if (spread && mesh?.contains && k<.6 && (a.v.link_id!==b.v.link_id || a.v.in_cross!==b.v.in_cross)) {
+        // A lateral adjustment within the original lane keeps symbols legible
+        // even when the distance between simulated centres is a few cm.
+        const distance=lane*Math.min(.2,(.6-k)*.45);
+        const side=Math.sign(a.dy*x-a.dx*y)||1;
+        const alignment=a.dx*b.dx+a.dy*b.dy;
+        offset(a,side*distance);
+        offset(b,(Math.sign(b.dx*y-b.dy*x)||-side*Math.sign(alignment))*distance);
+      }
+      if (!x && !y) continue;
       if (k<1) {
         a.fit=Math.min(a.fit,k);
         b.fit=Math.min(b.fit,k);
       }
     }
+  }
+  if (offsets.size) {
+    for (const [car,point] of offsets) {
+      car.source=car.v;
+      car.v=point;
+    }
+    // Recheck all neighbours and exposed edges after the display adjustment.
+    for (const car of cars) car.fit=1;
+    return fitTrafficBodies(cars,lane,mesh,false);
   }
   return cars;
 }
@@ -405,10 +467,15 @@ function drawSpatialMap(scene,width,height) {
   const asphalt=parseInt(paintColors.road.slice(1),16);
   const deck=0x496783, active=0x197996;
   const shadow = ([x,y],h) => project([x+h*rise*.32,y+h*rise*.19,lane*.01]);
+  // Coplanar patches with different fills otherwise alternate colour by
+  // pixel at a merge. Break depth ties for both WebGL and hit testing,
+  // below the line markings, without changing the road's elevation.
+  const pavement=(p,bias)=>[p[0],p[1],p[2]+lane*.001*bias];
   const roads=geometry.links.map(link=>{
     const sections=mesh.strips.get(link.id);
     const target={kind:'link',id:link.id,level:Number(link.layer)||0};
-    const edges=sections.map(([a,b,z])=>[project([...a,z*rise]),project([...b,z*rise])]);
+    const bias=chosen('link',link.id)?3:link.truncated?2:link.completed?.length?1:0;
+    const edges=sections.map(([a,b,z])=>[a,b].map(p=>pavement(project([...p,z*rise]),bias)));
     byId.set(link.id,{link,edges,target});
     return {link,sections,edges,target};
   });
@@ -418,7 +485,8 @@ function drawSpatialMap(scene,width,height) {
     if (!points.length && j.radius>0) {
       for (let i=0;i<20;i++) points.push([j.x+j.radius*Math.cos(i*Math.PI/10),j.y+j.radius*Math.sin(i*Math.PI/10)]);
     }
-    const hull=points.map(p=>project([...p,z])), target={kind:'junction',id:j.id,level};
+    const hull=points.map(p=>pavement(project([...p,z]),chosen('junction',j.id)?3:-1));
+    const target={kind:'junction',id:j.id,level};
     junctionTargets.set(j.id,target);
     const shade=z>0 ? points.map(p=>shadow(p,z/rise)) : null;
     for (let i=2;i<hull.length;i++) {
@@ -501,7 +569,6 @@ function drawSpatialMap(scene,width,height) {
   for (const v of state.vehicles) {
     if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
     const level=levelOf(v), z=carHeight(v), target={kind:'vehicle',id:v.id,level};
-    const base=project([v.x,v.y,z]), pin=base.slice(0,2);
     const size=vehicleDimensions(lane,v.display_vehicle_type);
     const native=frame.coach_trial && state.units && v.body_length_m ? v.body_length_m/state.units.meters_per_coordinate : 0;
     const length=native||size.length, breadth=native?Math.min(lane*.56,length*.39):size.width;
@@ -526,10 +593,12 @@ function drawSpatialMap(scene,width,height) {
     }
     angle??=0;
     const dx=Math.cos(angle),dy=Math.sin(angle)*scene.ySign;
-    cars.push({v,dx,dy,z,length,breadth,native,target,pin,fit:1});
+    cars.push({v,dx,dy,z,length,breadth,native,target,fit:1});
   }
   for (const car of fitTrafficBodies(cars,lane,mesh)) {
-    const {v,dx,dy,z,native,target,pin}=car;
+    const {v,dx,dy,native,target}=car;
+    const z=car.source ? carHeight(v) : car.z;
+    const pin=mapToScreen(v.x,v.y,z);
     const selected=chosen('vehicle',v.id);
     // Give queued symbols some separation at very shallow camera angles.
     const ratio=car.fit*(native ? 1 : Math.min(1,.5+sin));
@@ -549,7 +618,7 @@ function drawSpatialMap(scene,width,height) {
     const top=project([v.x,v.y,baseZ+roof]);
     const occluded=covers.some(f=>f.target.level>target.level && depthAt(f,top[0],top[1])>top[2]);
     if (occluded || scene.inPlan(v.x,v.y,target.level)) {
-      bridgeVehicles.push(v);
+      bridgeVehicles.push(car.source??v);
       if (visible(pin)) pins.push({...target,x:pin[0],y:pin[1]});
     }
     if (!visible(pin)) continue;

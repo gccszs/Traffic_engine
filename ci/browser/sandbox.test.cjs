@@ -165,6 +165,26 @@ async function checkSpatialJoints(page) {
     const car=(x,z)=>({v:{x,y:0},z,dx:1,dy:0,length:12,breadth:4,fit:1});
     const pair=fitTrafficBodies([car(0,0),car(8,0),car(0,22)],10);
     checks.push((pair[0].fit+pair[1].fit)*6<8 && pair[2].fit===1);
+    // Two approaches can converge to the same coordinates. They must
+    // remain separately visible without modifying the original records.
+    const parallel=spatialMesh(bridgeScene(network([1,2].map(id=>({
+      id,lanes:1,points:[[-100,5],[100,5]]
+    })),[]),-1));
+    const records=[1,2].map(link_id=>Object.freeze({x:0,y:0,link_id,lane_id:0}));
+    const close=fitTrafficBodies(records.map(v=>({...car(0,0),v})),10,parallel);
+    checks.push(close.every((c,i)=>c.source===records[i] && c.fit>.5 &&
+      Math.abs(c.v.y)<=2 && parallel.contains(c.v,c.v.x,c.v.y)));
+    checks.push(Math.abs(close[0].v.y-close[1].v.y)>2*(close[0].fit+close[1].fit));
+    // A very short last segment may reverse the inner edge of a wide
+    // approach. The middle of the gate must still be free of sidewalls.
+    const elbow=spatialMesh(bridgeScene({
+      ...network([{id:1,lanes:3,points:[[0,0],[4,7],[5,8]],end_junction:1},
+        {id:2,lanes:3,points:[[20,23],[50,53]],start_junction:1}],
+        [{id:1,x:13,y:16}]),lane_width:3.5
+    },-1));
+    const [a,b]=elbow.strips.get(1).at(-1);
+    const mid=a.map((n,i)=>(n+b[i])/2);
+    checks.push(elbow.rails.junction.get(1).every(e=>segmentDistance(...mid,e.a,e.b)>.1));
     const cut=bridgeScene(network([
       {...deck,end_junction:null,completed:[{side:1,at_crop:true}]},
       {...lower,points:[[-10,-19],[20,-19]]}
@@ -177,7 +197,7 @@ async function checkSpatialJoints(page) {
     checks.push(gateCar.fit>0 && gateCar.fit*6<4);
     return checks;
   });
-  assert.deepEqual(result,Array(13).fill(true));
+  assert.deepEqual(result,Array(16).fill(true));
 }
 
 // The camera must change the visible surface, but never the simulated coordinates.
