@@ -242,6 +242,10 @@ class NeighborhoodTests(unittest.TestCase):
         nodes[1]['tags'] = {'highway': 'crossing', 'crossing': 'unmarked'}
         self.assertEqual(markings(path), [])
         nodes[1]['tags'] = {'highway':'crossing', 'crossing:markings':'zebra'}
+        street['tags']['foot'] = 'no'
+        self.assertEqual(markings(), [])
+        self.assertEqual(len(markings(path)), 1)  # explicit path across the street
+        del street['tags']['foot']
         for extra in ({'layer':'2', 'bridge':'yes'}, {'layer':'-1', 'tunnel':'yes'}, {'foot':'no'}):
             with self.subTest(extra=extra):
                 elevated = dict(bridge, nodes=[7, 2, 8], tags={'highway':'primary', **extra})

@@ -617,8 +617,8 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
             # duplicated on a flyover or in the tunnel beneath it.
             level = roads[-1]['layer']
             is_structure = any(tags.get(key) not in (None, 'no') for key in ('bridge', 'tunnel'))
-            crossings = []
-            for key in dict.fromkeys(segment_nodes):
+            crossings = {}
+            for index, key in enumerate(segment_nodes):
                 mark = markings.get(key)
                 if not mark or mark['layer'] not in (None, level):
                     continue
@@ -627,13 +627,21 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                         continue
                 # Access along a carriageway and the separately mapped
                 # footway crossing it are two different OSM features.
-                elif tags.get('foot') in DENIED and mark['way'] is None:
+                elif tags.get('foot') in DENIED and not mark['axis']:
                     continue
                 if tags.get('motorroad') == 'yes' or tags['highway'] in ('motorway', 'motorway_link'):
                     continue
-                crossings.append(mark)
+                if mark['axis']:
+                    # At a shared node the footway can run parallel to one
+                    # arm. Only the transverse carriageway gets the stripes.
+                    a = points[segment_nodes[max(0, index-1)]]
+                    b = points[segment_nodes[min(index+1, len(segment_nodes)-1)]]
+                    dx, dy = mark['axis']
+                    if abs(dx*(b[1]-a[1]) - dy*(b[0]-a[0])) <= .45*math.hypot(dx, dy)*math.dist(a, b):
+                        continue
+                crossings[key] = mark
             if crossings:
-                roads[-1]['crossings'] = crossings
+                roads[-1]['crossings'] = list(crossings.values())
 
     if center_only and truncated:
         roads = connected_center(roads, project(((w+e)/2, (s+n)/2)), issues)
