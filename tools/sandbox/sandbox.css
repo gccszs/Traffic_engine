@@ -123,8 +123,13 @@ canvas { display: block; width: 100%; height: 100%; }
 #map { cursor: grab; touch-action: none; }
 .view-mode { display:flex; gap:2px; }
 .map-tools .view-mode button { padding:3px 8px; font-size:.8rem; min-height:30px; }
-.scene-tools { position:absolute; z-index:1; inset:8px 8px auto; display:flex; flex-wrap:wrap;
+/* Keep both layers in the same grid cell. Mode changes never detach the
+   camera controls from layout or affect the canvas size. */
+.map { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); container-type:inline-size; }
+#map, .scene-tools { grid-area:1 / 1; min-width:0; min-height:0; }
+.scene-tools { align-self:start; z-index:1; margin:8px; display:flex; flex-wrap:wrap;
   align-items:flex-start; gap:4px; pointer-events:none; }
+.scene-tools[data-view="2d"], .scene-tools:not([data-view="3d"]) #camera-tools { visibility:hidden; }
 #scene-hint { display:flex; gap:8px; align-items:center;
   font-size:.75rem; color:var(--muted); pointer-events:none; }
 #bridge-locate { pointer-events:auto; background:var(--bar); padding:4px 8px; font-size:inherit; min-height:29px; color:var(--text); }
@@ -364,7 +369,6 @@ body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 .map-grid-tools { display:flex; gap:4px; align-items:center; }
 .map-grid-tools :is(button,select) { min-height:28px; padding:3px 6px; font-size:.76rem; }
 #map-grid-toggle[aria-pressed=true] { color:var(--info); border-color:var(--highlight); background:var(--active-bg); }
-.map { container-type:inline-size; }
 .map-corner-notes {
   position:absolute; inset:auto 8px 7px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
   align-items:end; gap:4px 8px; pointer-events:none;
