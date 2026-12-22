@@ -125,8 +125,6 @@ canvas { display: block; width: 100%; height: 100%; }
 .map-tools .view-mode button { padding:3px 8px; font-size:.8rem; min-height:30px; }
 .scene-tools { position:absolute; z-index:1; inset:8px 8px auto; display:flex; flex-wrap:wrap;
   align-items:flex-start; gap:4px; pointer-events:none; }
-.map-panel:not(:has(:is(#view-25d,#view-3d)[aria-pressed=true])) .scene-tools,
-.map-panel:not(:has(#view-3d[aria-pressed=true])) #camera-tools { display:none; }
 #scene-hint { display:flex; gap:8px; align-items:center;
   font-size:.75rem; color:var(--muted); pointer-events:none; }
 #bridge-locate { pointer-events:auto; background:var(--bar); padding:4px 8px; font-size:inherit; min-height:29px; color:var(--text); }

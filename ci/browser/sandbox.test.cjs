@@ -696,7 +696,7 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.deepEqual(pageErrors, []);
   } catch (error) {
     if (page) {
-      console.error('Camera controls',await page.evaluate(()=>['view-3d','camera-tools','pan-mode'].map(id=>{
+      console.error('Camera controls',await page.evaluate(()=>['view-3d','scene-tools','camera-tools','pan-mode'].map(id=>{
         const el=document.getElementById(id);
         if (!el) return {id,missing:true};
         return {id,pressed:el.getAttribute('aria-pressed'),hidden:el.hidden,display:getComputedStyle(el).display,
