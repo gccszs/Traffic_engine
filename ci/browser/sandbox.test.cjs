@@ -203,7 +203,13 @@ async function checkSpatialJoints(page) {
 // The camera must change the visible surface, but never the simulated coordinates.
 async function checkSpatialView(page) {
   await checkSpatialJoints(page);
+  const controls=async()=>page.evaluate(()=>['bridge-locate','orbit-mode','pan-mode'].map(id=>{
+    const button=document.getElementById(id), box=button.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    return button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  }));
   await page.locator('#view-3d').click();
+  assert.deepEqual(await controls(),[true,true,true]);
   const result=await page.evaluate(()=>{
     const saved={frame,viewport,mapFitScale,selection,vehiclePoses};
     const lower={id:701,link_id:1,x:0,y:0,speed:0,display_vehicle_type:'car'};
@@ -264,8 +270,10 @@ async function checkSpatialView(page) {
   assert.deepEqual(await page.evaluate(()=>[orbit.yaw,orbit.pitch,orbit.pan,viewport.zoom]),[-24,36,false,1]);
   await page.locator('#view-25d').click();
   assert.ok(await page.evaluate(()=>layeredView && !spatialView));
+  assert.deepEqual(await controls(),[true,false,false]);
   await page.locator('#view-2d').click();
   assert.ok(await page.evaluate(()=>!layeredView && !spatialView));
+  assert.deepEqual(await controls(),[false,false,false]);
 }
 
 async function checkResponsiveMap(page) {
@@ -497,6 +505,12 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.deepEqual(pageErrors, []);
   } catch (error) {
     if (page) {
+      console.error('Camera controls',await page.evaluate(()=>['view-3d','camera-tools','pan-mode'].map(id=>{
+        const el=document.getElementById(id);
+        if (!el) return {id,missing:true};
+        return {id,pressed:el.getAttribute('aria-pressed'),hidden:el.hidden,display:getComputedStyle(el).display,
+          rect:el.getBoundingClientRect().toJSON(),parent:el.parentElement.className};
+      })).catch(()=>null),pageErrors);
       await page.screenshot({path: path.join(evidence, 'failure.png'), fullPage: true, timeout: 5000})
         .catch(screenshotError => console.error(screenshotError));
     }

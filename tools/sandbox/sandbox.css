@@ -123,13 +123,17 @@ canvas { display: block; width: 100%; height: 100%; }
 #map { cursor: grab; touch-action: none; }
 .view-mode { display:flex; gap:2px; }
 .map-tools .view-mode button { padding:3px 8px; font-size:.8rem; min-height:30px; }
-#scene-hint { position:absolute; top:8px; left:8px; display:flex; gap:8px; align-items:center;
+.scene-tools { position:absolute; z-index:1; inset:8px 8px auto; display:flex; flex-wrap:wrap;
+  align-items:flex-start; gap:4px; pointer-events:none; }
+.map-panel:not(:has(:is(#view-25d,#view-3d)[aria-pressed=true])) .scene-tools,
+.map-panel:not(:has(#view-3d[aria-pressed=true])) #camera-tools { display:none; }
+#scene-hint { display:flex; gap:8px; align-items:center;
   font-size:.75rem; color:var(--muted); pointer-events:none; }
 #bridge-locate { pointer-events:auto; background:var(--bar); padding:4px 8px; font-size:inherit; min-height:29px; color:var(--text); }
 #bridge-locate::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:#44f5d2;
   border:1px solid #125758; margin-right:6px; }
 #bridge-locate:enabled::after { content:' ›'; color:var(--info); }
-#camera-tools { position:absolute; top:8px; right:8px; display:flex; align-items:center;
+#camera-tools { margin-left:auto; display:flex; align-items:center; pointer-events:auto;
   background:var(--bar); border:1px solid var(--control-line); border-radius:7px; padding:2px; gap:2px; }
 #camera-tools button { min-height:26px; font-size:.76rem; padding:3px 9px; border:0; background:transparent; }
 #camera-tools button[aria-pressed=true] { color:var(--accent); background:var(--active-bg); }

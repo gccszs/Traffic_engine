@@ -114,8 +114,6 @@ function switchView(layered, spatial=false) {
   element('view-2d').setAttribute('aria-pressed', String(!layeredView));
   element('view-25d').setAttribute('aria-pressed', String(layeredView && !spatial));
   element('view-3d').setAttribute('aria-pressed', String(spatial));
-  element('scene-hint').hidden = !layeredView;
-  element('camera-tools').hidden = !spatial;
   element('vehicle-drag-hint').hidden = layeredView || Boolean(replayFrames);
 }
 function spatialFallback() {

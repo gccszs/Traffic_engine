@@ -185,16 +185,19 @@
             <summary id="junction-repair-summary"></summary><ul id="junction-repair-list"></ul>
           </details>
         </details>
-        <div class="map"><canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
-          <div id="scene-hint" hidden>
-            <button type="button" id="bridge-locate" title="逐辆定位在平面或当前视角下被上层道路遮住的车">桥下车辆 <span id="bridge-count">0</span></button>
-            <span>圆点指向下层车辆 · 层高示意</span>
+        <div class="map">
+          <div class="scene-tools">
+            <div id="scene-hint">
+              <button type="button" id="bridge-locate" title="逐辆定位在平面或当前视角下被上层道路遮住的车">桥下车辆 <span id="bridge-count">0</span></button>
+              <span>圆点指向下层车辆 · 层高示意</span>
+            </div>
+            <div id="camera-tools" role="group" aria-label="三维相机">
+              <button id="orbit-mode" type="button" aria-pressed="true" title="横向拖动旋转，上下拖动调整俯仰">旋转</button>
+              <button id="pan-mode" type="button" aria-pressed="false" title="拖动平移，也可按住 Shift 拖动">平移</button>
+              <span id="camera-angle" title="俯视角度"></span>
+            </div>
           </div>
-          <div id="camera-tools" hidden role="group" aria-label="三维相机">
-            <button id="orbit-mode" type="button" aria-pressed="true" title="横向拖动旋转，上下拖动调整俯仰">旋转</button>
-            <button id="pan-mode" type="button" aria-pressed="false" title="拖动平移，也可按住 Shift 拖动">平移</button>
-            <span id="camera-angle" title="俯视角度"></span>
-          </div>
+          <canvas id="map" tabindex="0" aria-label="实时路网，点击车辆、道路或路口查看详情"></canvas>
           <div class="map-corner-notes">
             <div id="map-selection-note" class="map-selection-note" aria-label="地图选中对象" hidden>
               <strong id="map-selection-name"></strong>
