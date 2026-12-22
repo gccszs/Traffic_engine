@@ -30,7 +30,8 @@ from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
 from osm_roadnet import fetch_ways, search_places, segments, selection as osm_selection
-from osm_neighborhood import HIGHWAYS, MAX_UPLOAD_BYTES, apply_change, extract_extent, extract_overview, neighborhood, read_extract
+from osm_neighborhood import (DEFAULT_ALLOW_UNMARKED_LEFT, HIGHWAYS, MAX_UPLOAD_BYTES, apply_change,
+                              extract_extent, extract_overview, neighborhood, read_extract)
 from neighborhood_compile import prepare_gates, configure_signals
 from model_formula import compile_formula, green_seconds
 from uuid import uuid4
@@ -603,7 +604,7 @@ class Sandbox:
     def screenshot_neighborhood(self, request):
         if (not isinstance(request, dict) or 'data_base64' not in request
                 or set(request) - {'data_base64', 'crop', 'auto_connect', 'center_only', 'allow_left'}
-                or type(request.get('allow_left', False)) is not bool
+                or ('allow_left' in request and type(request['allow_left']) is not bool)
                 or type(request.get('center_only', True)) is not bool
                 or not isinstance(request['data_base64'], str)
                 or type(request.get('auto_connect', False)) is not bool
@@ -617,11 +618,11 @@ class Sandbox:
                                      center_only=request.get('center_only', True))
         initial = deepcopy(preview) if preview.get('automatic') else review_screenshot(preview, [], [])
         if initial.get('automatic'):
-            initial['allow_unmarked_left'] = request.get('allow_left', False)
+            initial['allow_unmarked_left'] = request.get('allow_left', DEFAULT_ALLOW_UNMARKED_LEFT)
             if not initial['allow_unmarked_left']:
                 for movement in initial['movements']:
                     if movement['turn'] == 'left' and movement['enabled']:
-                        movement.update(enabled=False, reason='截图未标注左转，试跑默认禁用。')
+                        movement.update(enabled=False, reason='本次选区已关闭缺标左转。')
         return self.save_neighborhood_preview(None, preview, preview['source'], initial)
 
     def review_neighborhood_screenshot(self, request):
@@ -643,7 +644,7 @@ class Sandbox:
                 or type(request.get('complete_edges', False)) is not bool
                 or (request.get('complete_edges') and request.get('center_only'))
                 or type(request.get('center_only', True)) is not bool
-                or type(request.get('allow_left', False)) is not bool
+                or ('allow_left' in request and type(request['allow_left']) is not bool)
                 or ('preset' in request and request['preset'] != 'duboce')
                 or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
@@ -653,7 +654,7 @@ class Sandbox:
                 or any(not isinstance(t, str) or t not in HIGHWAYS for t in road_types)
                 or len(set(road_types)) != len(road_types)):
             raise ValueError('请选择至少一种有效的道路等级，不可重复。')
-        allow_left = request.get('allow_left', False)
+        allow_left = request.get('allow_left', DEFAULT_ALLOW_UNMARKED_LEFT)
         complete_edges = request.get('complete_edges', False)
         center_only = request.get('center_only', not complete_edges)
         if 'preview_id' in request:

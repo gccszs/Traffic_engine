@@ -74,6 +74,12 @@ stop-line drawing coordinates, and associated exit link ID when available.
 The local service exposes `GET /api/state`, `GET /api/events?after=ID`,
 `GET /api/replay.html` and `POST /api/command`. The event feed keeps the most
 recent 128 events and reports `reset` when it can no longer fulfill the cursor.
+New neighborhood previews and automatically connected screenshot imports default
+to `allow_left: true`. This permits inferred left turns from the leftmost
+eligible motor vehicle lane. Explicit OSM restrictions and lane markings
+take precedence. Pass `false` to disable inferred left turns. Updating a preview
+by ID without this field retains its previous setting.
+
 `load` accepts a `scenario` (`straight`, `junction`, `corridor`, `ramp` or `mixed`) and
 optional `seed`. Examples of other actions include `run`, `pause`, `stop`, `step` (`count`),
 `rate` (`rate`), `model` (`model`), `lane_model` (`model`, `run_id`), `policy` (`policy`), `phase` (`cross_id`,
