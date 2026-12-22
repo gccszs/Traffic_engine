@@ -104,9 +104,72 @@ function separateDecks(shifts,lane) {
   return landings;
 }
 
+// Resolve grazing contacts between an approach and a separate parallel
+// street. Keep the native route and the lane widths intact. A first pass
+// identifies the grades so that ordinary level streets stay in place.
+function separateApproaches(scene,shifts,counts,lane) {
+  const faces=[], offsets=new Map();
+  for (const l of scene.source.links) {
+    if (Number(l.layer)) continue;
+    const s=scene.sections(l.id);
+    for (let i=1;i<s.length;i++) {
+      const [a,b,h]=s[i-1], [c,d,z]=s[i];
+      const ramp=h!==z;
+      if (!ramp && h!==0) continue;
+      const dx=c[0]-a[0],dy=c[1]-a[1],len=Math.hypot(dx,dy);
+      if (len<1e-5) continue;
+      faces.push({...planFace([a,c,d,b],0),l,ramp,h,z,len,dx:dx/len,dy:dy/len});
+    }
+  }
+  for (const [id,node] of scene.nodes) {
+    if (node.face && node.z) faces.push({...node.face,joint:id,ramp:false,dx:0,dy:0});
+  }
+  const active=new Set();
+  for (const a of faces.sort((x,y)=>x.left-y.left)) {
+    for (const b of active) {
+      if (b.right<=a.left) {active.delete(b); continue;}
+      if (a.ramp===b.ramp) continue;
+      const [grade,flat]=a.ramp?[a,b]:[b,a];
+      if (flat.l && (flat.l===grade.l || Math.abs(a.dx*b.dx+a.dy*b.dy)<.94)) continue;
+      if ([grade.l.start_junction,grade.l.end_junction].some(j=>j!=null &&
+          (j===flat.l?.start_junction || j===flat.l?.end_junction || j===flat.joint))) continue;
+      const area=sharedArea(a,b);
+      const z=flat.l ? 0 : scene.nodes.get(flat.joint).z;
+      if (!area.some(([x,y])=>Math.abs(sectionHeight(grade.points,grade.h,grade.z,x,y)-z)<.015)) continue;
+      const movable=f=>f.l&&counts.get(f.l.segment_id)===1&&!shifts.has(f.l.id);
+      const move=movable(flat)?flat:grade, fixed=move===flat?grade:flat;
+      if (!movable(move)) continue;
+      const [x,y]=move.points[0],width=move.l.lanes*lane;
+      const lateral=([u,v])=>(u-x)*move.dy-(v-y)*move.dx;
+      // Only measure the part of the parallel strip beside this section.
+      // Extrapolating a long edge around a bend exaggerates the offset.
+      const values=fixed.points.map(p=>{
+        if (!fixed.l) return lateral(p);
+        const along=(p[0]-x)*move.dx+(p[1]-y)*move.dy;
+        const retreat=(Math.max(0,Math.min(move.len,along))-along)/(fixed.dx*move.dx+fixed.dy*move.dy);
+        return lateral([p[0]+fixed.dx*retreat,p[1]+fixed.dy*retreat]);
+      });
+      const min=Math.min(...values),max=Math.max(...values);
+      const delta=width-min<max?min-width-lane*.2:max+lane*.2;
+      if (Math.abs(delta)>lane*2.25) continue;
+      const old=offsets.get(move.l)??0;
+      if (Math.abs(delta)>Math.abs(old)) offsets.set(move.l,delta);
+    }
+    active.add(a);
+  }
+  for (const [l,delta] of offsets) {
+    shifts.set(l.id,{original:distinctPoints(l.points),inside:-delta,half:lane*l.lanes/2});
+  }
+  return offsets.size;
+}
+
 // One-way OSM ways on a divided viaduct describe the carriageway centre.
 // Native cells instead use its left edge as the baseline. Reconcile them only
 // for display. A shared two-way way already uses the median as its baseline.
+function distinctPoints(points) {
+  return points.filter(([x,y],i,a)=>!i || x!==a[i-1][0] || y!==a[i-1][1]);
+}
+
 const deckLayouts = new WeakMap();
 function deckLayout(source) {
   if (deckLayouts.has(source)) return deckLayouts.get(source);
@@ -115,7 +178,7 @@ function deckLayout(source) {
   for (const link of source.links) {
     if (!source.directed_import || !link.osm?.bridge || !(Number(link.layer)>0) ||
         link.lanes<2 || link.segment_id==null || counts.get(link.segment_id)!==1) continue;
-    const original=link.points.filter(([x,y],i,a)=>!i||x!==a[i-1][0]||y!==a[i-1][1]);
+    const original=distinctPoints(link.points);
     if (original.length<2) continue;
     const half=link.lanes*lane/2;
     shifts.set(link.id,{original,half,inside:half,level:Number(link.layer),
@@ -144,7 +207,7 @@ function deckLayout(source) {
       const side=normal(l.points.at(i)), next=normal(l.points.at(i?-2:1));
       if (!(side+lane>-main.inside && side<2*main.half-main.inside)) continue;
       const outside=next+lane/2>main.half-main.inside ? 2*main.half-main.inside : -main.inside-lane;
-      const original=l.points.filter(([x,y],k,points)=>!k || x!==points[k-1][0] || y!==points[k-1][1]);
+      const original=distinctPoints(l.points);
       if (original.length<2) continue;
       const offset=outside-side;
       shifts.set(l.id,{original,inside:-offset,half:lane/2});
@@ -163,14 +226,35 @@ function deckLayout(source) {
           const a=feeder.points.at(k), b=feeder.points.at(k?-2:1);
           const x=a[0]-b[0],y=a[1]-b[1];
           if ((dx*x+dy*y)<.9*norm*Math.hypot(x,y)) continue;
-          const original=feeder.points.filter(([x,y],m,pts)=>!m || x!==pts[m-1][0] || y!==pts[m-1][1]);
+          const original=distinctPoints(feeder.points);
           if (original.length>=2) shifts.set(feeder.id,{original,inside:-offset,half:lane*feeder.lanes/2});
         }
       }
       break;
     }
   }
-  const links=source.links.map(link=>{
+  // A tunnel's last approach can be tagged as a surface way. Leave
+  // room for it beside the continuing one-way carriageway at the portal.
+  for (const arms of mouths.values()) for (const {l,i} of arms) {
+    if (Number(l.layer) || shifts.has(l.id) || counts.get(l.segment_id)!==1) continue;
+    const far=i ? l.start_junction : l.end_junction;
+    if (!(mouths.get(far)??[]).some(t=>Number(t.l.layer)<0)) continue;
+    for (const {l:other,i:j} of arms) {
+      if (i!==j || other===l || Number(other.layer) || shifts.has(other.id) ||
+          counts.get(other.segment_id)!==1) continue;
+      const a=l.points.at(i), b=l.points.at(i?-2:1);
+      const dx=b[0]-a[0],dy=b[1]-a[1],norm=Math.hypot(dx,dy);
+      const normal=([x,y])=>((x-a[0])*dy-(y-a[1])*dx)*(i?-1:1)/norm;
+      const c=other.points.at(i),d=other.points.at(i?-2:1);
+      if (!(norm>0) || dx*(d[0]-c[0])+dy*(d[1]-c[1])<.9*norm*Math.hypot(d[0]-c[0],d[1]-c[1])) continue;
+      const gap=normal(c);
+      if (!(gap+other.lanes*lane>0 && gap<l.lanes*lane)) continue;
+      const outside=normal(d)>0 ? l.lanes*lane : -other.lanes*lane;
+      const original=distinctPoints(other.points);
+      if (original.length>=2) shifts.set(other.id,{original,inside:gap-outside,half:lane*other.lanes/2});
+    }
+  }
+  const drawLink=link=>{
     const shift=shifts.get(link.id);
     if (!shift) return link;
     const {original,inside,half}=shift;
@@ -181,7 +265,12 @@ function deckLayout(source) {
     shift.display=inside===half ? original : roadStripe(original,half-inside);
     Object.assign(shift,{points,deckEdge});
     return {...link,points,deckEdge};
-  });
+  };
+  let links=source.links.map(drawLink);
+  if (source.directed_import && source.links.some(l=>Number(l.layer))) {
+    const probe=bridgeScene({...source,links,deckLandings},-1,true);
+    if (separateApproaches(probe,shifts,counts,lane)) links=source.links.map(drawLink);
+  }
   const geometry=shifts.size ? {...source,links,deckLandings} : source;
   const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
   const ratio=(x,y,a,b)=>{
@@ -272,6 +361,14 @@ function landingLength(profile,node,profiles,reverse,lane) {
   const surfaces=node.links.map(l=>profiles.get(l.id))
     .filter(p=>p && p!==profile).flatMap(p=>p.strips);
   if (node.face) surfaces.push(node.face);
+  // Include the neighbouring hull across a short, flat stub. At a skew
+  // merge it can extend back across the next approach.
+  for (const l of node.links) {
+    const p=profiles.get(l.id);
+    if (!p || p===profile || p.distances.at(-1)>4*lane) continue;
+    const far=p.ends.find(n=>n && n!==node);
+    if (far?.face && far.z===node.z) surfaces.push(far.face);
+  }
   let flat=0;
   for (let j=0;j<strips.length;j++) {
     const i=reverse ? strips.length-1-j : j, strip=strips[i];
@@ -291,7 +388,7 @@ function landingLength(profile,node,profiles,reverse,lane) {
   return flat ? Math.min(length,flat+lane*.5) : 0;
 }
 
-function bridgeScene(geometry, ySign) {
+function bridgeScene(geometry, ySign, sectionsOnly=false) {
   if (lastBridgeScene?.source === geometry && lastBridgeScene.ySign === ySign) return lastBridgeScene;
   const lane = geometry.lane_width ?? 10;
   const rise = 1.5 * lane;
@@ -301,7 +398,7 @@ function bridgeScene(geometry, ySign) {
 
   for (const link of geometry.links) {
     const level = Number(link.layer) || 0;
-    const points = link.points.filter(([x,y],i,a) => !i || x !== a[i-1][0] || y !== a[i-1][1]);
+    const points = distinctPoints(link.points);
     if (points.length < 2) continue;
     const edge = link.deckEdge ?? roadStripe(points, (geometry.directed_import ? 1 : -1) * lane * link.lanes);
     for (const [id,i] of [[link.start_junction,0], [link.end_junction,points.length-1]]) {
@@ -321,7 +418,8 @@ function bridgeScene(geometry, ySign) {
       faces.push(strip);
       strips.push(strip);
     }
-    profiles.set(link.id, {points, edge, level, distances, strips, spans:[]});
+    profiles.set(link.id, {points, edge, level, distances, strips, spans:[],
+      ends:[nodes.get(link.start_junction),nodes.get(link.end_junction)]});
   }
 
   for (const j of geometry.junctions) {
@@ -377,12 +475,13 @@ function bridgeScene(geometry, ySign) {
     for (const [i,strip] of strips.entries()) {
       const [x,y] = points[i], [a,b] = points[i+1], len = distances[i+1]-distances[i];
       for (const other of faces) {
+        if (Math.sign(level)*(level-other.level)<=0) continue;
         // Two incident mouths and their common hull do not constitute
         // an independent crossing, even when a bridge tag ends at the gate.
         if (other.node?.links.includes(link) || (other.link &&
             [link.start_junction,link.end_junction].some(id=>id!=null &&
               (id===other.link.start_junction || id===other.link.end_junction)))) continue;
-        const area = overlaps(strip,other);
+        const area = sharedArea(strip,other);
         if (!area.length) continue;
         const along = area.map(([u,v]) => distances[i]+((u-x)*(a-x)+(v-y)*(b-y))/len);
         spans.push([Math.max(0,Math.min(...along)-lane),Math.min(distances.at(-1),Math.max(...along)+lane)]);
@@ -432,6 +531,12 @@ function bridgeScene(geometry, ySign) {
     const p=profiles.get(link.id);
     const a=nodes.get(link.start_junction), b=nodes.get(link.end_junction);
     if (!p || !a || !b || a.z===b.z) continue;
+    if (p.level && p.distances.at(-1)<4*lane && p.strips.every(s=>faces.some(f=>
+        f.link && f.level===p.level && f.link!==link &&
+        !a.links.includes(f.link) && !b.links.includes(f.link) && sharedArea(s,f).length))) {
+      if (a.transition && b.z===p.level) a.z=b.z;
+      if (b.transition && a.z===p.level) b.z=a.z;
+    }
     const length=p.distances.at(-1);
     const left=landingLength(p,a,profiles,false,lane), right=landingLength(p,b,profiles,true,lane);
     if (!left && !right || length-left-right>=Math.min(run*Math.abs(a.z-b.z),length*.3)) continue;
@@ -573,6 +678,13 @@ function bridgeScene(geometry, ySign) {
     };
     return {...link, points:elevated, deckEdge, heights};
   });
+  // The orbit camera uses the same longitudinal stations before oblique projection.
+  const sections = id => {
+    const profile = profiles.get(id);
+    if (!profile) return [];
+    return profile.sections ??= profile.points.map((a,i) => [a,profile.edge[i],0]);
+  };
+  if (sectionsOnly) return {source:geometry,sections,nodes};
   const roadHeight = (id,x,y) => profiles.get(id)?.heightAt?.(x,y) ?? 0;
   const onRoad = (id,x,y) => project(x,y,roadHeight(id,x,y));
   const onJunction = (id,x,y) => project(x,y,nodes.get(id)?.z);
@@ -631,12 +743,6 @@ function bridgeScene(geometry, ySign) {
     previous = vehicles;
     return projected;
   }
-  // The orbit camera uses the same longitudinal stations before oblique projection.
-  const sections = id => {
-    const profile = profiles.get(id);
-    if (!profile) return [];
-    return profile.sections ??= profile.points.map((a,i) => [a,profile.edge[i],0]);
-  };
   const crossings=geometry.crossings?.map(c=>({...c,point:onRoad(c.links[0],...c.point)}));
   const plan={...geometry,links:geometry.links.map(link=>{
     const profile=profiles.get(link.id);

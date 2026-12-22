@@ -470,6 +470,7 @@ async function checkRampMesh(page) {
     const result=await page.evaluate(checkMesh,{geometry});
     assert.ok(result.faces>0);
     assert.deepEqual(result.failures,[]);
+    assert.deepEqual(result.contacts,[]);
     const heights=await page.evaluate(g=>bridgeScene(deckLayout(g).geometry,-1).sections(3).map(s=>s[2]),geometry);
     assert.equal(heights.at(reverse?-1:0),1);
     assert.equal(heights.at(reverse?0:-1),0);
@@ -478,6 +479,19 @@ async function checkRampMesh(page) {
       id:17,link_id:2,lane_id:0,x:50,y:500
     }]]]});
     assert.equal(bad.failures[0].kind,'off_lane');
+    // An independent parallel street grazes a ramp before it reaches
+    // the ground. Also verify that the detector catches the unshifted case.
+    const taper={...geometry,links:[
+      road(1,[[-90,0],[-3,0]],null,10,2,1),
+      road(2,[[3,0],[100,0]],10,null,2,0),
+      road(3,[[-75,-7],[130,-7]],null,null,1,0)
+    ],junctions:[{id:10,x:0,y:0}]};
+    const raw=await page.evaluate(checkMesh,{geometry:{...taper,
+      links:taper.links.map(l=>({...l,segment_id:1}))}});
+    assert.ok(raw.contacts.length);
+    const adjusted=await page.evaluate(checkMesh,{geometry:taper});
+    assert.deepEqual(adjusted.failures,[]);
+    assert.deepEqual(adjusted.contacts,[]);
   }
 }
 
