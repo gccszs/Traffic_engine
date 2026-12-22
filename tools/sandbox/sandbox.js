@@ -1007,6 +1007,19 @@ function isApproachStop(vehicle) {
     vehicle.remaining_cells >= 0 && vehicle.remaining_cells < APPROACH_CELLS;
 }
 
+function laneRuleText(link, lane) {
+  if (!link?.osm || link.end_junction==null) return '';
+  const names={left:'左转',through:'直行',right:'右转',slight_right:'向右前方',slight_left:'向左前方',
+    sharp_left:'急左转',sharp_right:'急右转',reverse:'掉头'};
+  const tags=link.osm.turns;
+  const recorded=tags.length && tags.length!==link.lanes ? '车道数不匹配' :
+    tags[lane]?.filter(t=>t && t!=='none').map(t=>names[t]??t).join('＋') || '未标';
+  const moves=link.movements.filter(m=>m.lanes.includes(lane));
+  const actual=['left','through','right'].filter(t=>moves.some(m=>m.turn===t)).map(t=>names[t]);
+  const label=moves.some(m=>m.rule==='keep_right') ? '仿真规则' : '可通行';
+  return `OSM ${recorded} · ${label} ${actual.join('＋')||'无可用转向'}`;
+}
+
 function drawLaneBars(link, vehicles) {
   const counts = Array.from({length:link.lanes},()=>({total:0,queued:0}));
   for (const vehicle of vehicles) {
@@ -1029,6 +1042,13 @@ function drawLaneBars(link, vehicles) {
     count.textContent = `${lane.total} 辆 · 停 ${lane.queued}`;
     count.setAttribute('aria-label',`${lane.total} 辆在道，${lane.queued} 辆在末端静止`);
     li.append(name,track,count);
+    const rules=laneRuleText(link,index);
+    if (rules) {
+      const note=document.createElement('span');
+      note.className='lane-rule';
+      note.textContent=rules;
+      li.append(note);
+    }
     return li;
   }));
 }
@@ -1233,12 +1253,18 @@ function renderSelection() {
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
         (vehicle.in_cross ? '路口内静止' : '停车，原因未判定') : (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+    const rules=!vehicle.in_cross && laneRuleText(frame.geometry.links.find(l=>l.id===vehicle.link_id),vehicle.lane_id);
+    if (rules) metrics.append(objectMetric('所在车道转向',rules,true));
     metrics.hidden = speedChart.hidden = false;
     drawObjectSpeed(series.map(sample=>({...sample,speed:sample.speed*display.factor})),'单车速度趋势',speedLabel);
   } else if (selection.kind === 'link') {
     const link = frame?.geometry?.links.find(item => item.id === selection.id);
     detail.textContent = link ? `道路 ${link.id} · ${link.road_name ?? link.label} · ${link.lanes} 条车道` : '道路已切换。';
     if (!link || !frame?.state) { mapSelectionNote(''); return; }
+    if (link.osm) {
+      const structure=link.osm.tunnel?'隧道':link.osm.bridge?'桥梁':Number(link.layer)?'道路':'地面道路';
+      detail.textContent += `（${link.osm.lane_source}） · ${structure} · 层级 ${link.layer} · OSM ${link.osm.way}`;
+    }
     const onLink = v=>!v.in_cross && v.link_id===link.id;
     const vehicles = frame.state.vehicles.filter(onLink);
     const description = cropDescription(link);
@@ -1250,6 +1276,8 @@ function renderSelection() {
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
       objectMetric('末端静止',`${vehicles.filter(isApproachStop).length} 辆`),
       objectMetric(`平均速度（${display.label}）`,formattedSpeed(average),true));
+    const anchors=frame.geometry.crossings?.filter(c=>c.links.includes(link.id));
+    if (anchors?.length) metrics.append(objectMetric('OSM 人行横道节点',anchors.map(c=>c.node).join('、'),true));
     metrics.hidden = laneChart.hidden = speedChart.hidden = false;
     drawLaneBars(link,vehicles);
     drawObjectSpeed(history.map(state=>({step:state.step,speed:mean(state.vehicles.filter(onLink))*display.factor})),
@@ -2039,14 +2067,14 @@ function render() {
   if (reportKey !== repairReportKey) {
     repairReportKey = reportKey;
     element('junction-repair-summary').textContent = [
-      repaired ? `已自动整理 ${repaired} 个路口的车道端点和停止线（仿真推断）` : '',
+      repaired ? `已自动整理 ${repaired} 个路口的车道端点（仿真接缝）` : '',
       skipped ? (directedImport ? `${skipped} 处短路段缩小了退距` : `${skipped} 个路口未调整`) : '',
     ].filter(Boolean).join(' · ');
     const labels = {unsupported_topology:'不是受支持的四臂路口', unsupported_geometry:'曲线、共享基线或几何不明确',
       insufficient_approach_length:'车道长度不足'};
-    const items = [...repairedIds.map(id => `路口 ${id}：已根据相邻行车道宽度推算停止线位置`),
+    const items = [...repairedIds.map(id => `路口 ${id} 已按相邻车道宽度调整接缝`),
       ...(report?.skipped ?? []).map(item => directedImport
-        ? `节点 ${item.junction_id} 的路段 ${item.path_id} 较短，已缩小停止线退距`
+        ? `节点 ${item.junction_id} 的路段 ${item.path_id} 较短，已缩小接缝退距`
         : `路口 ${item.junction_id}：${labels[item.reason] ?? '无法可靠判定'}，保留原始几何`)];
     element('junction-repair-list').replaceChildren(...items.map(text => {
       const li = document.createElement('li');
@@ -2098,7 +2126,8 @@ function render() {
       district.source, district.complete_edges && '沿原路补全',
       district.named ? district.named+' 个具名交会点' : '',
       '种子 '+(state.seed ?? '随机'), '流量与配时为试跑设置',
-      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑默认禁用')
+      district.allow_left != null && '缺标左转'+(district.allow_left?'试跑允许':'试跑禁用'),
+      !district.screenshot && '仿真规则在缺标时将左转分配到最左车道，右转分配到最右车道。点选道路可核对各车道。'
     ].filter(Boolean).join(' · ');
   }
   element('fleet-note').hidden = !frame.coach_trial && !state?.vehicles.some(vehicle => vehicle.display_vehicle_type);
@@ -2740,7 +2769,7 @@ function drawMap() {
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
-  const approaches = frame.signals.flatMap(junction => junction.phases.flatMap(phase =>
+  const approaches = frame.signals.filter(j=>j.enabled!==false).flatMap(junction => junction.phases.flatMap(phase =>
     phase.approaches.map(approach => ({...approach, color: phase.color}))));
   const stopByLink = new Map(approaches.map(approach => [approach.link_id, [approach.x, approach.y]]));
   const roads = new Map(), junctions = new Map(), layers = new Map();
@@ -2804,14 +2833,23 @@ function drawMap() {
   const spriteMargin = Math.max(9,vehicleLanePixels);
   const coordinates = [];
   const ordered = [...layers.values()].sort((a,b) => a.level - b.level);
+  const mesh=planMesh(geometry);
+  const paint=lanePixels>=3?streetPaint(geometry,mesh):null;
+  const surface=color=>planAsphalt(color,lanePixels,at(0,0));
+  const marking=(points,ink)=>fillPolygon(points.map(p=>at(...p)),roadCSS[ink]);
+  const visibleRoad=(a,b,margin)=>Math.min(a[0],b[0])<=width+margin && Math.max(a[0],b[0])>=-margin &&
+    Math.min(a[1],b[1])<=height+margin && Math.max(a[1],b[1])>=-margin;
   for (const layer of ordered) {
     const {level} = layer;
-    const pavement = '#425f78';
+    const pavement = '#56636b';
+    if (level>0 && lanePixels>=3) for (const edge of mesh.borders) {
+      if (edge.a[2]===level && visibleRoad(at(...edge.a),at(...edge.b),lanePixels)) deckShadow(edge,at,lanePixels);
+    }
     if (scene && level > 0) drawBridgeSides(layer.roads, lanePixels);
     // Paint the next deck over the whole lower scene, including partially covered vehicles.
     for (const {junction, edges} of layer.junctions) {
       const center = at(junction.x, junction.y);
-      const fill = selected('junction', junction.id) ? paintColors.selected : junction.z > 0 ? pavement : paintColors.road;
+      const fill = surface(selected('junction', junction.id) ? paintColors.selected : junction.z > 0 ? pavement : paintColors.road);
       let path;
       if (edges.length >= 3) path = fillPolygon(convexHull([...edges, center]), fill);
       else if (junction.radius > 0) {
@@ -2825,24 +2863,39 @@ function drawMap() {
     }
     for (const {link, line, edge, stripe} of layer.roads) {
       const active = selected('link', link.id);
-      const border = link.truncated ? '#d0a0ff' : link.completed?.length ? '#54e0ba' : null;
-      const roadFill = link.heights && level > 0 ? pavement : paintColors.road;
-      const path = fillPolygon([...line, ...edge.slice().reverse()], cropFill(link) ?? (active ? paintColors.selected : roadFill));
-      stroke(line, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
-      stroke(edge, active ? 2.6 : .75, active ? paintColors.highlight : border ?? paintColors.edge);
+      const roadFill=pavementColor(link,link.heights && level>0 ? pavement : paintColors.road);
+      const path=fillPolygon([...line,...edge.slice().reverse()],surface(active?paintColors.selected:link.truncated?'#594f6e':roadFill));
       if (link.truncated) {
         for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
           if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
         }
       }
-      if (lanePixels >= 2.5) {
-        for (let lane = 1; lane < link.lanes; lane++) {
-          stroke(stripe(lane), .55, paintColors.lane, [lanePixels * 1.6, lanePixels * 1.3]);
-        }
-      }
-      if (geometry.directed_import && link.end_junction != null) stroke([line.at(-1), edge.at(-1)], 1, '#d9e8ed');
       hitTargets.push({kind: 'link', id: link.id, level, path, line: stripe(link.lanes / 2),
         radius: link.lanes * lanePixels / 2});
+    }
+
+    if (level===0) for (const {id,pivot,arc} of mesh.corners) {
+      const center=at(...pivot);
+      if (!visibleRoad(center,center,lanePixels)) continue;
+      const path=fillPolygon([pivot,...arc].map(p=>at(...p)),surface(selected('junction',id)?paintColors.selected:paintColors.road));
+      hitTargets.push({kind:'junction',id,level,path,center,radius:lanePixels});
+    }
+    for (const rim of mesh.borders) {
+      if (rim.a[2]!==level) continue;
+      const a=at(...rim.a),b=at(...rim.b);
+      if (!visibleRoad(a,b,lanePixels)) continue;
+      const link=rim.kind==='link' ? roads.get(rim.id)?.link : null;
+      const active=selected(rim.kind,rim.id);
+      const ink=edgeInk(link,active,level>0);
+      if (lanePixels>=7) roadside(rim,laneWidth,lanePixels,ink,marking,true);
+      else stroke([a,b],active?2.6:Math.min(1.15,.58+.08*lanePixels),roadCSS[ink]);
+    }
+    if (paint) for (const road of layer.roads) {
+      const {line,link}=road;
+      if (!line.some((p,i)=>i && visibleRoad(line[i-1],p,(link.lanes+1)*lanePixels))) continue;
+      for (const stripe of paint.get(link.id)??[]) {
+        if (lanePixels>=stripe.min) marking(stripe.points,stripe.ink);
+      }
     }
 
     if (gridVisible && layer === ordered.at(-1)) drawCoordinateGrid(width,height,scale,ySign);

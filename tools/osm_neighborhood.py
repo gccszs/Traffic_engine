@@ -18,6 +18,7 @@ DIRECTION = {
     'yes': (1,), 'true': (1,), '1': (1,), '-1': (-1,),
     'no': (1, -1), 'false': (1, -1), '0': (1, -1),
 }
+REQUIRED_TURNS = {'only_straight_on': 'through', 'only_left_turn': 'left', 'only_right_turn': 'right'}
 
 
 class OsmTreeBuilder(ET.TreeBuilder):
@@ -212,13 +213,18 @@ def access(tags, suffix=''):
     return None
 
 
+def direction_tag(tags, key, sign, directed):
+    suffix = 'forward' if sign == 1 else 'backward'
+    return tags.get(f'{key}:{suffix}', tags.get(key) if directed else None)
+
+
 def lane_info(tags, sign, directed):
     suffix = 'forward' if sign == 1 else 'backward'
-    value = tags.get(f'lanes:{suffix}')
-    if value is None and directed:
-        value = tags.get('lanes')
-    raw_turns = tags.get(f'turn:lanes:{suffix}', tags.get('turn:lanes') if directed else None)
-    turns = [item.split(';') for item in raw_turns.split('|')] if raw_turns else []
+    value = direction_tag(tags, 'lanes', sign, directed)
+    raw_turns = direction_tag(tags, 'turn:lanes', sign, directed)
+    # Both directions are listed left to right as seen by the driver.
+    # Keep empty lanes in place, including a trailing empty field.
+    turns = [[part.strip() for part in item.split(';')] for item in raw_turns.split('|')] if raw_turns else []
     if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 2 and int(value) >= 1:
         return int(value), '原始数据', turns
     if turns:
@@ -231,6 +237,38 @@ def lane_info(tags, sign, directed):
         if int(total) % 2 == 0 and 'lanes:both_ways' not in tags:
             return int(total) // 2, '推断', turns
     return 1, '试跑默认值', turns
+
+
+def motorcar_lanes(tags, sign, directed, count):
+    """Resolve per-lane access from the most specific applicable vehicle class."""
+    allowed = [None] * count
+    for mode in ('motorcar', 'motor_vehicle', 'vehicle', 'access'):
+        raw = direction_tag(tags, mode + ':lanes', sign, directed)
+        if not raw:
+            continue
+        fields = raw.split('|')
+        if len(fields) != count:
+            return None
+        for i, value in enumerate(fields):
+            if value.strip() and allowed[i] is None:
+                allowed[i] = value.strip() not in DENIED
+    return [i for i, ok in enumerate(allowed) if ok is not False]
+
+
+def movement_lanes(edge, turn):
+    """Return driver-relative lane IDs and whether OSM marked that movement."""
+    allowed = edge['motorcar_lanes']
+    turns = edge['lane_turns']
+    if turns and len(turns) != edge['lanes']:
+        return [], False
+    marked = [i for i in allowed if turns and
+              any(value in (turn, 'slight_' + turn, 'sharp_' + turn) for value in turns[i])]
+    if marked:
+        return marked, True
+    # Right-hand traffic fallback applies only to unmarked lanes. Never
+    # move a turn inwards past a lane explicitly reserved for another turn.
+    candidates = allowed[:1] if turn == 'left' else allowed[-1:] if turn == 'right' else allowed
+    return [i for i in candidates if not turns or not set(turns[i]) - {'', 'none'}], False
 
 
 # Limit the geometry added to the scene, independently of how far the
@@ -267,6 +305,61 @@ def extend_way(index, step, previous, refs, coords, nodes, references, bounds, p
     return None, '未找到原始端点'
 
 
+def marked_crossings(nodes, ways, bounds, lon_scale):
+    """Index explicit road markings by the shared OSM node, not by proximity."""
+    def unmarked(tags):
+        return tags.get('crossing') in ('unmarked', 'no', 'informal') or tags.get('crossing:markings') == 'no'
+
+    def marked(tags):
+        if 'crossing:markings' in tags:
+            return tags['crossing:markings'] in ('zebra', 'yes')
+        return tags.get('crossing') in ('marked', 'zebra')
+
+    def position(ref):
+        point = coordinate(nodes.get(ref, {}))
+        if point:
+            return ((point[0] - bounds[0]) * lon_scale, (point[1] - bounds[1]) * 111195)
+
+    # A crossing way can be split into two halves at the very same node.
+    # Keep one source axis there, regardless of the order of the extract.
+    paths = {}
+    for way in sorted(ways, key=lambda obj: obj['id']):
+        tags = way.get('tags', {})
+        if tags.get('footway') != 'crossing' and tags.get('path') != 'crossing':
+            continue
+        refs = way.get('nodes', [])
+        if not isinstance(refs, list) or not all(type(ref) is int for ref in refs):
+            continue
+        for i, ref in enumerate(refs):
+            if ref in paths:
+                previous = paths[ref][1]
+                if unmarked(previous) or (not unmarked(tags) and (marked(previous) or not marked(tags))):
+                    continue
+            a, b = position(refs[max(i-1, 0)]), position(refs[min(i+1, len(refs)-1)])
+            axis = (b[0]-a[0], b[1]-a[1]) if a and b and a != b else None
+            paths[ref] = (way['id'], tags, axis)
+
+    result = {}
+    for ref, node in nodes.items():
+        tags = node.get('tags', {})
+        way, path, axis = paths.get(ref, (None, {}, None))
+        if (way is None and tags.get('highway') != 'crossing'
+                and 'crossing' not in tags and 'crossing:markings' not in tags):
+            continue
+        if unmarked(path) or unmarked(tags) or not marked({**path, **tags}):
+            continue
+        point = coordinate(node)
+        if not point or not inside(point, bounds):
+            continue
+        layer = tags.get('layer', path.get('layer'))
+        if layer is None and path.get('bridge') not in (None, 'no'):
+            layer = '1'
+        if layer is None and path.get('tunnel') not in (None, 'no'):
+            layer = '-1'
+        result[str(ref)] = dict(node=ref, point=position(ref), way=way, axis=axis, layer=layer)
+    return result
+
+
 def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                  center_only=False, complete_edges=False, road_types=None):
     selected = HIGHWAYS if road_types is None else set(road_types)
@@ -294,6 +387,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 raise ValueError(f'转向关系 {item["id"]} 的成员无效。')
             relations.append(item)
 
+    markings = marked_crossings(nodes, ways, bounds, lon_scale)
     issues, roads, junctions, pieces = [], [], [], []
     points = {}
     truncated = set()
@@ -472,9 +566,19 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                     note('road', way_id, f'{suffix[1:]} 有机动车通行限制。', shape[0])
                     continue
                 count, provenance, turns = lane_info(tags, sign, len(signs) == 1)
-                if count < 1:
-                    note('lane', way_id, f'{suffix[1:]} 有 {count} 条车道，车道数量必须为正。', shape[0])
+                if not 1 <= count <= 99:
+                    note('lane', way_id, f'{suffix[1:]} 车道数超出可用范围。', shape[0])
                     continue
+                if not turns:
+                    whole = direction_tag(tags, 'turn', sign, len(signs) == 1)
+                    if whole:
+                        turns = [[part.strip() for part in whole.split(';')] for _ in range(count)]
+                usable = motorcar_lanes(tags, sign, len(signs) == 1, count)
+                if not usable:
+                    note('lane', way_id, '逐车道通行标注不匹配或无可通行机动车道。', shape[0])
+                    continue
+                if turns and len(turns) != count:
+                    note('lane', way_id, '转向标注与车道数不匹配，暂停该方向的路口通行。', shape[0])
                 speed_tag = tags.get('maxspeed' + suffix, tags.get('maxspeed', ''))
                 speed_match = re.fullmatch(r'(\d{1,3})(?:\s*(mph|km/h))?', speed_tag)
                 speed = round(int(speed_match[1]) * (.44704 if speed_match[2] == 'mph' else 1/3.6)) if speed_match else 14
@@ -498,7 +602,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                         approach_signal = chain[k]
                         break
                 lanes.append(dict(id=edge_id, source=u, target=v, sign=sign, lanes=count, lane_source=provenance,
-                                  lane_turns=turns, speed_mps=max(1, min(40, speed)),
+                                  lane_turns=turns, motorcar_lanes=usable, speed_mps=max(1, min(40, speed)),
                                   speed_source='原始数据' if speed_match and 1 <= speed <= 40 else '试跑默认值'))
                 if approach_signal:
                     lanes[-1]['signal_node'] = approach_signal
@@ -509,6 +613,27 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                               layer_source='原始数据' if {'layer', 'bridge', 'tunnel'} & tags.keys() else '推断',
                               direction_source='原始数据' if any(k.startswith('oneway') for k in tags) else '推断',
                               edges=lanes, tags=tags))
+            # A ground crossing at a common approach node must not be
+            # duplicated on a flyover or in the tunnel beneath it.
+            level = roads[-1]['layer']
+            is_structure = any(tags.get(key) not in (None, 'no') for key in ('bridge', 'tunnel'))
+            crossings = []
+            for key in dict.fromkeys(segment_nodes):
+                mark = markings.get(key)
+                if not mark or mark['layer'] not in (None, level):
+                    continue
+                if level != '0' or is_structure:
+                    if mark['layer'] is None or tags.get('foot') in DENIED:
+                        continue
+                # Access along a carriageway and the separately mapped
+                # footway crossing it are two different OSM features.
+                elif tags.get('foot') in DENIED and mark['way'] is None:
+                    continue
+                if tags.get('motorroad') == 'yes' or tags['highway'] in ('motorway', 'motorway_link'):
+                    continue
+                crossings.append(mark)
+            if crossings:
+                roads[-1]['crossings'] = crossings
 
     if center_only and truncated:
         roads = connected_center(roads, project(((w+e)/2, (s+n)/2)), issues)
@@ -612,12 +737,12 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                               (rule.startswith('no_') and end['way_id'] in exits and
                                (end['way_id'] != start['way_id'] or rule != 'no_u_turn')) or
                               (rule.startswith('only_') and end['way_id'] not in exits)]
-                marked = [i for i, lane in enumerate(start['lane_turns'][:start['lanes']])
-                          if turn in lane or 'slight_' + turn in lane or 'sharp_' + turn in lane]
-                explicit = bool(marked) or any(rule == 'only_' + ('straight_on' if turn == 'through' else turn + '_turn')
-                                              and end['way_id'] in exits for _, rule, exits in from_rules)
-                eligible = marked or [i for i in range(start['lanes']) if i >= len(start['lane_turns'])
-                                      or not set(start['lane_turns'][i]) - {'', 'none'}]
+                required = {REQUIRED_TURNS[rule] for _, rule, exits in from_rules
+                            if rule in REQUIRED_TURNS and end['way_id'] in exits}
+                if len(required) == 1:
+                    turn = next(iter(required))
+                eligible, marked = movement_lanes(start, turn)
+                explicit = marked or bool(required)
                 reason = None
                 if prohibited:
                     reason = 'OSM 转向限制：' + ', '.join(map(str, prohibited))
@@ -626,11 +751,14 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 elif (start['layer'] != end['layer'] and not (start['ramp'] or end['ramp'])
                       and not layer_continuation(junction, start, end, angle)):
                     reason = '道路层级不同，缺少可确认的匝道或道路延续，保持断开。'
+                elif len(required) > 1:
+                    reason = 'OSM 唯一转向限制相互冲突。'
                 elif not eligible:
                     reason = '原始车道转向标签未开放此转向。'
                 elif turn == 'left' and not explicit and not allow_left:
                     reason = '未标左转，试跑默认禁用。'
                 movement = dict(node=key, source=start['id'], target=end['id'], turn=turn, lanes=eligible,
+                                lane_rule='osm' if marked else 'keep_right' if eligible else None,
                                 provenance='原始数据' if prohibited or explicit else
                                 '试跑默认值' if turn == 'left' else '推断',
                                 enabled=reason is None, reason=reason)

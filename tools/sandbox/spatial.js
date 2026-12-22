@@ -24,17 +24,40 @@ function createSpatialRenderer() {
     gl.deleteShader(part);
   }
   shader(gl.VERTEX_SHADER,`
-    attribute vec3 position, color;
+    attribute vec3 position, color, road;
     uniform vec3 scale;
     varying lowp vec3 tint;
+    varying highp vec3 pavement;
     void main() {
       gl_Position = vec4(position * scale + vec3(-1.,1.,0.),1.);
       tint = color;
+      pavement = road;
     }`);
   shader(gl.FRAGMENT_SHADER,`
+    precision highp float;
     varying lowp vec3 tint;
+    varying highp vec3 pavement;
+    uniform float detail;
     uniform lowp float alpha;
-    void main() { gl_FragColor = vec4(tint*alpha,alpha); }`);
+    float aggregate(vec2 p) {
+      vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+      q+=dot(q,q.yzx+33.33);
+      return fract((q.x+q.y)*q.z)-.5;
+    }
+    void main() {
+      vec3 c=tint;
+      if (detail>0. && pavement.z>-.5) {
+        vec2 p=pavement.xy;
+        float grain=aggregate(floor(p*25.))*.057+aggregate(floor(p*9.))*.022;
+        float tracks=0.;
+        if (pavement.z>=0.) {
+          float distanceToTyre=abs(abs(fract(pavement.z)-.5)-.235);
+          tracks=1.-smoothstep(.014,.145,distanceToTyre);
+        }
+        c+=detail*(grain-.029*tracks);
+      }
+      gl_FragColor = vec4(c*alpha,alpha);
+    }`);
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program,gl.LINK_STATUS)) return null;
   gl.useProgram(program);
@@ -43,28 +66,31 @@ function createSpatialRenderer() {
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   const scale = gl.getUniformLocation(program,'scale');
   const alpha = gl.getUniformLocation(program,'alpha');
-  for (const [key,offset] of [['position',0],['color',12]]) {
+  const detail = gl.getUniformLocation(program,'detail');
+  const stride=9;
+  for (const [key,offset] of [['position',0],['color',12],['road',24]]) {
     const loc = gl.getAttribLocation(program,key);
     gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc,3,gl.FLOAT,false,24,offset);
+    gl.vertexAttribPointer(loc,3,gl.FLOAT,false,stride*4,offset);
   }
   let data = new Float32Array(65536), count = 0;
-  function vertex([x,y,z],color) {
+  function vertex([x,y,z,u=0,v=0,lateral=-1],color) {
     data[count++]=x; data[count++]=y; data[count++]=z;
     data[count++]=(color>>16)/255;
     data[count++]=((color>>8)&255)/255;
     data[count++]=(color&255)/255;
+    data[count++]=u; data[count++]=v; data[count++]=lateral;
   }
   function triangle(a,b,c,color) {
-    if (count+18>data.length) {
+    if (count+3*stride>data.length) {
       const larger = new Float32Array(2*data.length);
       larger.set(data);
       data = larger;
     }
     vertex(a,color); vertex(b,color); vertex(c,color);
   }
-  function flush(width,height,depth,shadows) {
-    const solid=count/6;
+  function flush(width,height,depth,shadows,pixels) {
+    const solid=count/stride;
     for (const [a,b,c,d] of shadows) {
       triangle(a,b,c,0x021121);
       triangle(a,c,d,0x021121);
@@ -75,14 +101,15 @@ function createSpatialRenderer() {
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.uniform3f(scale,2/width,-2/height,-1/depth);
+    gl.uniform1f(detail,Math.min(1,Math.max(0,(pixels-7)/18)));
     gl.bufferData(gl.ARRAY_BUFFER,data.subarray(0,count),gl.DYNAMIC_DRAW);
     gl.uniform1f(alpha,1);
     gl.drawArrays(gl.TRIANGLES,0,solid);
-    if (count/6>solid) {
+    if (count/stride>solid) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.uniform1f(alpha,.43);
-      gl.drawArrays(gl.TRIANGLES,solid,count/6-solid);
+      gl.drawArrays(gl.TRIANGLES,solid,count/stride-solid);
       gl.disable(gl.BLEND);
     }
     count=0;
@@ -190,7 +217,7 @@ function roundedSections(sections,lane) {
 
 // Section borders, joint hulls and vehicle contact heights are calculated
 // in world coordinates once per network, independent of the camera.
-function spatialMesh(scene) {
+function spatialMesh(scene, plan=false) {
   if (scene.mesh) return scene.mesh;
   const surfaces=[], outlines=[], strips=new Map(), joints=new Map();
   function add(points, heights, kind, id) {
@@ -219,14 +246,14 @@ function spatialMesh(scene) {
   }
   for (const link of scene.source.links) {
     const lane=scene.source.lane_width??10;
-    const sections=roundedSections(scene.sections(link.id),lane);
+    const sections=plan ? scene.sections(link.id) : roundedSections(scene.sections(link.id),lane);
     // At an open map boundary a vehicle can be half way into the crop.
     // Continue the last cross-section for half a truck, purely as pavement.
     const apron=([a,b,h],[p])=>{
       const dx=a[0]-p[0],dy=a[1]-p[1],t=.8*lane/Math.hypot(dx,dy);
       return [a,b].map(([x,y])=>[x+t*dx,y+t*dy]).concat(h);
     };
-    if (scene.source.directed_import && sections.length>=2) {
+    if (!plan && scene.source.directed_import && sections.length>=2) {
       if (link.start_junction===null) sections.unshift(apron(sections[0],sections[1]));
       if (link.end_junction===null) sections.push(apron(sections.at(-1),sections.at(-2)));
     }
@@ -259,7 +286,7 @@ function spatialMesh(scene) {
   const rails={link:new Map(),junction:new Map()};
   for (const {kind,id} of surfaces) rails[kind].set(id,[]);
   for (const f of surfaces) exposedEdges(f,f.candidates,(a,b)=>{
-    const edge={a,b,kind:f.kind,id:f.id};
+    const edge={a,b,kind:f.kind,id:f.id,sign:f.sign};
     outlines.push(edge);
     if (f.road) rails.link.get(f.id).push(edge);
   });
@@ -305,7 +332,8 @@ function spatialMesh(scene) {
     test??=document.createElement('canvas').getContext('2d');
     return test.isPointInPath(paths.get(key),x,y);
   }
-  scene.mesh={strips,joints,outlines,rails,contains};
+  const {borders,corners}=streetCorners(outlines,scene.nodes,scene.source.lane_width??10);
+  scene.mesh={strips,joints,outlines,borders,corners,rails,contains};
   return scene.mesh;
 }
 
@@ -465,17 +493,20 @@ function drawSpatialMap(scene,width,height) {
   const mix=(a,b,t)=>a.map((n,i)=>n+(b[i]-n)*t);
   const chosen=(kind,id)=>selection?.kind===kind && selection.id===id;
   const asphalt=parseInt(paintColors.road.slice(1),16);
-  const deck=0x496783, active=0x197996;
+  const deck=0x56636b, active=0x296978;
   const shadow = ([x,y],h) => project([x+h*rise*.32,y+h*rise*.19,lane*.01]);
   // Coplanar patches with different fills otherwise alternate colour by
   // pixel at a merge. Break depth ties for both WebGL and hit testing,
   // below the line markings, without changing the road's elevation.
-  const pavement=(p,bias)=>[p[0],p[1],p[2]+lane*.001*bias];
+  const pavement=([x,y],z,bias,lateral=-.25)=>{
+    const p=project([x,y,z]);
+    return [p[0],p[1],p[2]+lane*.001*bias,(x-cx)/lane,(y-cy)/lane,lateral];
+  };
   const roads=geometry.links.map(link=>{
     const sections=mesh.strips.get(link.id);
     const target={kind:'link',id:link.id,level:Number(link.layer)||0};
     const bias=chosen('link',link.id)?3:link.truncated?2:link.completed?.length?1:0;
-    const edges=sections.map(([a,b,z])=>[a,b].map(p=>pavement(project([...p,z*rise]),bias)));
+    const edges=sections.map(([a,b,z])=>[pavement(a,z*rise,bias,0),pavement(b,z*rise,bias,link.lanes)]);
     byId.set(link.id,{link,edges,target});
     return {link,sections,edges,target};
   });
@@ -485,7 +516,7 @@ function drawSpatialMap(scene,width,height) {
     if (!points.length && j.radius>0) {
       for (let i=0;i<20;i++) points.push([j.x+j.radius*Math.cos(i*Math.PI/10),j.y+j.radius*Math.sin(i*Math.PI/10)]);
     }
-    const hull=points.map(p=>pavement(project([...p,z]),chosen('junction',j.id)?3:-1));
+    const hull=points.map(p=>pavement(p,z,chosen('junction',j.id)?3:-1));
     const target={kind:'junction',id:j.id,level};
     junctionTargets.set(j.id,target);
     const shade=z>0 ? points.map(p=>shadow(p,z/rise)) : null;
@@ -501,32 +532,52 @@ function drawSpatialMap(scene,width,height) {
     quad(side(a,-.5),side(a,.5),side(b,.5),side(b,-.5),color);
   };
   const focusLanes=[selection?.laneFocus,...(phaseFocus??[])].filter(Boolean);
-  for (const {a,b,kind,id} of mesh.outlines) {
+  const marking=(points,ink)=>{
+    const corners=points.map(([x,y,h])=>{
+      const p=project([x,y,h*rise]);
+      p[2]+=lane*(ink==='gutter' ? .0034 : ink==='joint'||ink==='lip' ? .0059 : .0048);
+      return p;
+    });
+    for (let i=2;i<corners.length;i++) triangle(corners[0],corners[i-1],corners[i],roadInk[ink]);
+  };
+  const paint=pixels>=3 ? streetPaint(geometry,mesh) : null;
+  for (const {id,pivot,arc} of mesh.corners) {
+    const origin=pavement(pivot,0,-1);
+    const points=arc.map(p=>pavement(p,0,-1));
+    for (let i=1;i<points.length;i++) {
+      triangle(origin,points[i-1],points[i],chosen('junction',id)?active:asphalt,junctionTargets.get(id));
+    }
+  }
+  for (const edge of mesh.borders) {
+    const {a,b,kind,id}=edge;
     const road=kind==='link' ? byId.get(id) : null;
     const target=road?.target??junctionTargets.get(id);
     const upper=([x,y,h])=>project([x,y,h*rise]);
     const p=upper(a),q=upper(b), raised=Math.max(a[2],b[2])>0;
-    if (Math.min(p[0],q[0])>width+2 || Math.max(p[0],q[0])< -2 ||
-        Math.min(p[1],q[1])>height+2 || Math.max(p[1],q[1])< -pixels-2) continue;
+    if (Math.min(p[0],q[0])>width+pixels || Math.max(p[0],q[0])< -pixels ||
+        Math.min(p[1],q[1])>height+pixels || Math.max(p[1],q[1])< -pixels-2) continue;
     if (raised) {
       const lower=(point,h)=>{
         const drop=Math.max(0,Math.min(1,h))*lane*.34;
         return [point[0],point[1]+drop*cos*scale,point[2]-drop*sin];
       };
       const left=lower(p,a[2]), right=lower(q,b[2]);
-      quad(p,q,right,left,0x213b53,target);
+      if (pixels>7) {
+        const near=mix(p,left,.3), far=mix(q,right,.3);
+        quad(near,far,right,left,0x303d46,target);
+        quad(p,q,far,near,0x758087,target);
+      } else quad(p,q,right,left,0x303d46,target);
       if (pixels>4) mark(left,right,Math.max(.7,pixels*.05),0x34546d);
     }
-    const selected=chosen(kind,id);
-    if (pixels>.65 || selected) {
-      const border=selected?0x65eeff:road?.link.completed?.length?0x56dcb8:raised?0xb8d6e6:0x8297a9;
-      mark(p,q,selected?2:Math.max(.46,pixels*.048),border);
-    }
+    const selected=chosen(kind,id), ink=edgeInk(road?.link,selected,raised);
+    if (pixels>=7) roadside(edge,lane,pixels,ink,marking);
+    else mark(p,q,selected?2:Math.min(1.1,.54+pixels*.085),roadInk[ink]);
   }
   for (const {link,sections,edges,target} of roads) {
     const selected=chosen('link',link.id);
-    const color=selected?active:link.truncated?0x654880:link.completed?.length?0x22595a:null;
-    let dash=0;
+    const material=pavementColor(link,null);
+    const color=selected?active:link.truncated?0x594f6e:material?parseInt(material.slice(1),16):null;
+    let onscreen=false;
     for (let i=1;i<edges.length;i++) {
       const [a,b]=edges[i-1], [d,e]=edges[i];
       const h=sections[i-1][2], k=sections[i][2], raised=Math.max(h,k)>0;
@@ -540,22 +591,14 @@ function drawSpatialMap(scene,width,height) {
         const [a0,b0]=sections[i-1], [d0,e0]=sections[i];
         shadows.push([shadow(a0,h),shadow(d0,k),shadow(e0,k),shadow(b0,h)]);
       }
-      const len=Math.hypot(d[0]-a[0],d[1]-a[1],(d[2]-a[2])*scale);
-      if (Math.min(a[0],b[0],d[0],e[0])>width || Math.max(a[0],b[0],d[0],e[0])<0 ||
-          Math.min(a[1],b[1],d[1],e[1])>height || Math.max(a[1],b[1],d[1],e[1])<0) continue;
-      if (pixels>4 && len>0) {
-        for (let n=1;n<link.lanes;n++) {
-          const left=mix(a,b,n/link.lanes), right=mix(d,e,n/link.lanes);
-          for (let t=-dash;t<len;t+=pixels*2.35) {
-            const end=Math.min(len,t+pixels*1.23);
-            if (end>0) mark(mix(left,right,Math.max(0,t)/len),mix(left,right,end/len),Math.max(.55,pixels*.03),0xa1b6c6);
-          }
-        }
-        dash=(dash+len)%(pixels*2.35);
-      }
+      if (Math.min(a[0],b[0],d[0],e[0])<=width+pixels && Math.max(a[0],b[0],d[0],e[0])>=-pixels &&
+          Math.min(a[1],b[1],d[1],e[1])<=height+pixels && Math.max(a[1],b[1],d[1],e[1])>=-pixels) onscreen=true;
+    }
+    if (paint && onscreen) for (const stripe of paint.get(link.id)??[]) {
+      if (pixels>=stripe.min) marking(stripe.points,stripe.ink);
     }
   }
-  const phases=frame.signals.flatMap(j=>j.phases);
+  const phases=frame.signals.filter(j=>j.enabled!==false).flatMap(j=>j.phases);
   for (const phase of phases) for (const a of phase.approaches) {
     const road=byId.get(a.link_id), end=road?.edges.at(-1);
     if (!end || pixels<2) continue;
@@ -653,7 +696,7 @@ function drawSpatialMap(scene,width,height) {
     if (!occluded) hitTargets.push({...target,center:pin,halfLength:length*scale/2});
   }
 
-  renderer.flush(width,height,extentZ+4*lane,shadows);
+  renderer.flush(width,height,extentZ+4*lane,shadows,pixels);
   function nearestFace(x,y) {
     let nearest=null, depth=-Infinity;
     for (const face of faces) {

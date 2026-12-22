@@ -309,7 +309,8 @@ function bridgeScene(geometry, ySign) {
     if (!profile) return [];
     return profile.sections ??= profile.points.map((a,i) => [a,profile.edge[i],0]);
   };
-  lastBridgeScene = {source:geometry, geometry:{...geometry,links,junctions}, ySign, onRoad, onJunction, fleet,
+  const crossings=geometry.crossings?.map(c=>({...c,point:onRoad(c.links[0],...c.point)}));
+  lastBridgeScene = {source:geometry, geometry:{...geometry,links,junctions,crossings}, ySign, onRoad, onJunction, fleet,
     sections, roadHeight, nodes, inPlan};
   return lastBridgeScene;
 }

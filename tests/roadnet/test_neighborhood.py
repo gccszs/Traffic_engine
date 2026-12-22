@@ -145,6 +145,114 @@ class NeighborhoodTests(unittest.TestCase):
     def preview(self, **kwargs):
         return prepare_gates(neighborhood(self.elements, BOUNDS, **kwargs))
 
+    def approach(self, tags, *relations, allow_left=True):
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(
+            [(-.006, 0), (0, 0), (0, .006), (.006, 0), (0, -.006)], 1)]
+        ways = [dict(type='way', id=i, nodes=refs, tags={'highway': 'primary', 'oneway': 'yes'})
+                for i, refs in enumerate(([1, 2], [2, 3], [2, 4], [2, 5]), 10)]
+        ways[0]['tags'].update(tags)
+        return neighborhood(nodes + ways + list(relations), (-.002, -.002, .002, .002),
+                            complete_edges=True, allow_left=allow_left)
+
+    def test_lane_rules_follow_signs_then_apply_right_hand_fallback(self):
+        def turns(tags, *restrictions, **options):
+            preview = self.approach(tags, *restrictions, **options)
+            return {m['turn']: m['lanes'] for m in preview['movements'] if m['enabled']}
+
+        self.assertEqual(turns({'lanes':'4'}), {'left':[0], 'through':[0,1,2,3], 'right':[3]})
+        self.assertEqual(turns({'lanes':'1'}), {'left':[0], 'through':[0], 'right':[0]})
+        marked = {'lanes':'4', 'turn:lanes':'left | through | through; right | right'}
+        self.assertEqual(turns(marked, allow_left=False), {'left':[0], 'through':[1,2], 'right':[2,3]})
+        self.assertEqual(turns({'turn:lanes':'left||through'}), {'left':[0], 'through':[2]})
+        self.assertEqual(turns({'turn:lanes':'through|'}), {'through':[0], 'right':[1]})
+        self.assertEqual(turns({'lanes':'2', 'turn:lanes':'through|right|right'}), {})
+        self.assertEqual(turns({'lanes':'3', 'motor_vehicle:lanes':'yes|yes|no'}),
+                         {'left':[0], 'through':[0,1], 'right':[1]})
+        restriction = dict(type='relation', id=101, tags={'type':'restriction', 'restriction':'no_right_turn'},
+                           members=[dict(type='way', role='from', ref=10), dict(type='node', role='via', ref=2),
+                                    dict(type='way', role='to', ref=13)])
+        self.assertEqual(turns(marked, restriction), {'left':[0], 'through':[1,2]})
+        restriction['tags']['restriction'] = 'only_right_turn'
+        self.assertEqual(turns(marked, restriction), {'right':[2,3]})
+
+    def test_driver_order_on_reverse_and_two_way_streets(self):
+        preview = self.approach({'oneway':'no', 'lanes':'5', 'lanes:forward':'3', 'lanes:backward':'2',
+                                 'turn:lanes:forward':'left|through|right', 'turn:lanes:backward':'through|right'})
+        forward, backward = preview['roads'][0]['edges']
+        self.assertEqual(forward['lane_turns'], [['left'], ['through'], ['right']])
+        self.assertEqual(backward['lane_turns'], [['through'], ['right']])
+        preview = self.approach({'oneway':'-1', 'lanes':'2', 'turn:lanes':'left|right',
+                                 'turn:lanes:backward':'through|through;right'})
+        reverse, = preview['roads'][0]['edges']
+        self.assertEqual(reverse['sign'], -1)
+        self.assertEqual(reverse['lane_turns'], [['through'], ['through', 'right']])
+
+    @unittest.skipUnless(RUN_NATIVE, 'run with --native to exercise Windows engine')
+    def test_real_vehicles_obey_marked_and_unmarked_turn_lanes(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        for tags, expected in [({'lanes':'4'}, {1:{0}, 2:{0,1,2,3}, 3:{3}}),
+                               ({'turn:lanes':'left|through|through;right'}, {1:{0}, 2:{1,2}, 3:{2}})]:
+            with self.subTest(tags=tags), TemporaryDirectory() as temp:
+                compile_neighborhood(self.approach(tags), temp)
+                scenario = Path(temp)
+                xml = ET.parse(scenario / 'road.xml')
+                masks = {int(m.get('target')): int(m.get('lanes')) for m in xml.findall('Cross/Movement')}
+                self.assertEqual(masks, {dest:sum(1 << i for i in lanes) for dest,lanes in expected.items()})
+                with EngineClient(exe, scenario, seed=723) as engine:
+                    entered, observed = {}, set()
+                    for _ in range(210):
+                        for v in engine.step()['vehicles']:
+                            if v['in_cross']:
+                                continue
+                            if v['link_id'] == 0:
+                                entered[v['id']] = v['lane_id']
+                            elif v['id'] in entered:
+                                self.assertIn(entered.pop(v['id']), expected[v['link_id']])
+                                self.assertEqual(v['link_id'], v['destination_link_id'])
+                                observed.add(v['link_id'])
+                    self.assertEqual(observed, set(expected))
+
+    def test_crosswalks_require_explicit_markings_on_the_selected_way(self):
+        coords = [(-.001, 0), (-.00031, 0), (.0004, 0), (.001, 0),
+                  (-.00031, -.001), (-.00031, .001), (-.00031, -.0009), (-.00031, .0009)]
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(coords, 1)]
+        street = dict(type='way', id=10, nodes=[1, 2, 3, 4], tags={'highway': 'primary'})
+        bridge = dict(type='way', id=11, nodes=[7, 8], tags={'highway': 'primary', 'layer': '1'})
+        path = dict(type='way', id=12, nodes=[5, 2, 6],
+                    tags={'highway': 'footway', 'footway': 'crossing', 'crossing:markings': 'zebra'})
+
+        def markings(*extra):
+            result = neighborhood(nodes + [street, bridge, *extra], (-.002, -.002, .002, .002),
+                                  road_types=['primary'])
+            return [(r['way_id'], c) for r in result['roads'] for c in r.get('crossings', [])]
+
+        nodes[2]['tags'] = {'highway': 'traffic_signals'}
+        self.assertEqual(markings(), [])
+        self.assertEqual(markings(dict(path, nodes=[5, 6])), [])  # XY intersection alone
+        [(road, mark)] = markings(path)
+        self.assertEqual((road, mark['node'], mark['way']), (10, 2, 12))
+        self.assertAlmostEqual(mark['point'][0], .00169*111195)
+        self.assertAlmostEqual(mark['point'][1], .002*111195)
+        self.assertAlmostEqual(mark['axis'][0], 0)
+        nodes[1]['tags'] = {'highway': 'crossing', 'crossing': 'marked'}
+        self.assertEqual(len(markings()), 1)
+        self.assertEqual(len(markings(path, dict(path, id=13))), 1)
+        nodes[1]['tags']['crossing:markings'] = 'no'
+        self.assertEqual(markings(path), [])
+        nodes[1]['tags'] = {'highway': 'crossing', 'crossing': 'unmarked'}
+        self.assertEqual(markings(path), [])
+        nodes[1]['tags'] = {'highway':'crossing', 'crossing:markings':'zebra'}
+        for extra in ({'layer':'2', 'bridge':'yes'}, {'layer':'-1', 'tunnel':'yes'}, {'foot':'no'}):
+            with self.subTest(extra=extra):
+                elevated = dict(bridge, nodes=[7, 2, 8], tags={'highway':'primary', **extra})
+                self.assertTrue(all(way == 10 for way, mark in markings(dict(elevated, id=15), path)))
+        street['tags'].update(bridge='yes', layer='2')
+        self.assertEqual(markings(path), [])
+        nodes[1]['tags']['layer'] = '2'
+        self.assertEqual(len(markings(path)), 1)
+        street['tags']['foot'] = 'no'
+        self.assertEqual(markings(path), [])
+
     def test_road_types_filter_before_splitting_and_boundary_completion(self):
         coords = [(-.001, 0), (0, 0), (.0006, 0), (.001, 0), (0, .001), (.0006, .001)]
         nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x, y) in enumerate(coords, 1)]

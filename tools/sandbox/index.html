@@ -6,6 +6,7 @@
   <title>交通仿真沙盘</title>
   <link rel="stylesheet" href="/sandbox.css">
   <script src="/scene3d.js" defer></script>
+  <script src="/road_paint.js" defer></script>
   <script src="/spatial.js" defer></script>
   <script src="/sandbox.js" defer></script>
   <script src="/neighborhood.js" defer></script>
@@ -499,7 +500,7 @@
               </select>
               <span id="district-border-help">沿原路查到共享节点或端点。框外超过 150 米或 128 个折点时，车辆在选框边缘进出。紫色表示无法核实的路段。</span>
             </label>
-            <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许未标注左转（试跑默认禁用）</label>
+            <label id="district-left-rule" class="preview-confirm"><input id="district-left" type="checkbox">允许缺标左转（仍遵守禁转限制）</label>
             <p class="muted" id="district-hint"><span id="district-type-hint">框选后可按道路等级筛选。</span>每个可用入口默认 6 辆/分。种子留空使用 723。通过 60 步检查后替换当前场景并运行。</p>
             <button id="district-online" type="button" hidden>改用在线底图</button>
           </form>
@@ -510,7 +511,7 @@
               <label class="preview-confirm"><input id="district-overlay" type="checkbox" checked>对照原图与中心线</label>
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
             </div>
-            <p id="district-left-help" class="muted">可在试跑后调整未标左转并重新载入。此设置只影响仿真。</p>
+            <p id="district-left-help" class="muted">仿真规则在缺标时将左转分配到最左车道，右转分配到最右车道。路面只显示有来源的转向标注。</p>
             <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
             <p id="district-legend" class="muted">蓝线为保留的道路中心线，绿点已设灯，橙点未设灯。点击节点配置红绿灯，取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>

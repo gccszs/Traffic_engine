@@ -537,7 +537,7 @@ class SandboxIntegration(unittest.TestCase):
 
     def test_live_client_stays_paired_with_server_after_checkout_changes(self):
         self.assertEqual(json.loads(self.read('/api/state'))['map_api_version'], 2)
-        paths = ['/', '/sandbox.js', '/scene3d.js', '/spatial.js', '/neighborhood.js', '/sandbox.css']
+        paths = ['/', '/sandbox.js', '/scene3d.js', '/road_paint.js', '/spatial.js', '/neighborhood.js', '/sandbox.css']
         original = {path:self.read(path) for path in paths}
         with patch('sandbox_server.ROOT', ROOT / 'missing-checkout'):
             for path in paths:
@@ -824,6 +824,7 @@ class SandboxIntegration(unittest.TestCase):
         replay = self.read('/api/replay.html')
         self.assertNotIn(b'src="/neighborhood.js"', replay)
         self.assertNotIn(b'src="/scene3d.js"', replay)
+        self.assertNotIn(b'src="/road_paint.js"', replay)
         self.assertNotIn(b'src="/spatial.js"', replay)
         self.assertIn(b'function bridgeScene(', replay)
         self.command('stop')

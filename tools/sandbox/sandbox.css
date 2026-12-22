@@ -446,6 +446,7 @@ body:has(#district-studio.tool-wide[open]) { overflow:hidden; }
 .chart-key i:last-of-type { margin-left:3px; background:var(--warning); }
 .lane-bars { padding:0; margin:6px 0 0; list-style:none; display:grid; gap:5px; }
 .lane-bars li { display:grid; grid-template-columns:auto minmax(24px,1fr) auto; align-items:center; gap:5px; font-size:.72rem; }
+.lane-bars .lane-rule { grid-column:1 / -1; color:var(--muted); overflow-wrap:anywhere; padding-bottom:4px; }
 .lane-track { display:flex; align-items:stretch; height:6px; background:var(--track); border-radius:4px; overflow:hidden; }
 .lane-track i { background:var(--info); }
 .lane-track i:last-child { background:var(--warning); }

@@ -896,7 +896,8 @@
     if ($('category').value === 'turns') return movements.map(move => ({
       label: move.source + ' → ' + move.target,
       detail: ({left: '左转', through: '直行', right: '右转'})[move.turn] + '（' + move.provenance + '）。' +
-        (move.reason ?? '接入试跑。'), point: node(move.node)
+        (move.reason ?? (move.lane_rule ? (move.lane_rule === 'osm' ? 'OSM 标注' : '仿真规则') +
+          ' · 车道 ' + move.lanes.join('、') + '（从左侧 0 起）' : '接入试跑。')), point: node(move.node)
     }));
     if ($('category').value === 'signals') return junctions.map(junction => ({
       label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
@@ -1019,7 +1020,7 @@
     renderSignalEditor(data);
     showRoutes(data.boundaries);
     $('result').hidden = false;
-    $('left-help').hidden = Boolean(screenshot) && !data.automatic;
+    $('left-help').hidden = Boolean(screenshot);
     const directed = data.roads.reduce((count, road) => count + road.edges.length, 0);
     const named = data.junctions.filter(j => j.arms >= 3 && j.named_crossing).length;
     $('feedback').textContent = directed ? (data.boundaries.internal ? '已生成预览，使用推断的内部起终点。' : '已生成街区预览。') : '选区内没有完整的可用路段，请扩大选框或更换区域。';
@@ -1039,6 +1040,31 @@
     if (pane.clientHeight && $('result-map').getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
       pane.scrollTop += $('feedback').getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
     }
+  }
+
+  // Use the same lane order and OSM node coordinates as the running map.
+  // The two preview modes differ only in the trimming at junction gates.
+  const previewPaint=new WeakMap();
+  function previewMarkings(data,after) {
+    if (!previewPaint.has(data)) previewPaint.set(data,new Map());
+    const cache=previewPaint.get(data);
+    if (cache.has(after)) return cache.get(after);
+    const nodes=new Map(data.junctions.map(j=>[j.id,{id:j.id,x:j.point[0],y:j.point[1]}]));
+    const markings=new Map(),links=[];
+    for (const road of data.roads) for (const edge of road.edges) {
+      links.push({id:edge.id,lanes:edge.lanes,layer:road.layer,points:after?edge.gates:edge.points,
+        start_junction:nodes.get(edge.source)?.id,end_junction:nodes.get(edge.target)?.id,
+        osm:{turns:edge.lane_turns,lane_markings:road.tags?.lane_markings}});
+      for (const c of road.crossings??[]) {
+        if (!markings.has(c.node)) markings.set(c.node,{...c,links:[]});
+        markings.get(c.node).links.push(edge.id);
+      }
+    }
+    const g={lane_width:data.lane_width,directed_import:true,links,
+      junctions:[...nodes.values()],crossings:[...markings.values()]};
+    const paint=streetPaint(g,planMesh(g));
+    cache.set(after,paint);
+    return paint;
   }
 
   function paintResult() {
@@ -1104,6 +1130,8 @@
       return;
     }
     const after = $('after').checked;
+    const pixels=preview.lane_width*scale;
+    const paint=!preview.image_size && pixels>=4 ? previewMarkings(preview,after) : null;
     const junctionPoints = new Map();
     previewHitPaths = [];
     const junctions = new Map(preview.junctions.map(j => [j.id, j]));
@@ -1131,6 +1159,14 @@
         ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : '#a8c1d0';
         ctx.lineWidth = 1;
         drawLine(ctx, line);
+        for (const mark of paint?.get(edge.id)??[]) {
+          if (pixels<mark.min) continue;
+          ctx.beginPath();
+          for (const point of mark.points) ctx.lineTo(...at(point));
+          ctx.closePath();
+          ctx.fillStyle=roadCSS[mark.ink];
+          ctx.fill();
+        }
         for (const [key, index] of [[edge.source, 0], [edge.target, line.length - 1]]) {
           const junction = junctions.get(key);
           if (!junction) continue;
@@ -1155,9 +1191,6 @@
       if (!junction) continue;
       const line = (after ? edge.gates ?? edge.points : edge.points).map(at);
       const outer = roadStripe(line, -(preview.lane_width ?? 10) * edge.lanes * scale);
-      ctx.strokeStyle = '#d9e8ed';
-      ctx.lineWidth = 1.5;
-      drawLine(ctx, [line.at(-1), outer.at(-1)]);
       if (signalEnabled(junction)) {
         ctx.beginPath();
         ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);

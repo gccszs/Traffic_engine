@@ -127,6 +127,63 @@ async function checkLayerOcclusion(page) {
     tunnel:true, junction:true, onDeck:true});
 }
 
+async function checkRoadPaint(page) {
+  const result=await page.evaluate(()=>{
+    const base={lane_width:3.5,directed_import:true,junctions:[],links:[
+      {id:1,lanes:2,points:[[-30,0],[0,0],[30,0]],segment_id:1,osm:{lane_markings:'yes'}},
+      {id:2,lanes:2,points:[[30,0],[0,0],[-30,0]],segment_id:1,osm:{lane_markings:'no'}},
+      {id:3,lanes:1,points:[[0,-25],[0,25]],layer:1}
+    ]};
+    const anchor={node:117,point:[-6.25,0],axis:[0,12],links:[1,2]};
+    const inspect=(crossings,view)=>{
+      const g={...base,crossings}, s=bridgeScene(g,-1);
+      const visible=view==='2.5d'?s.geometry:g;
+      const mesh=view==='3d'?spatialMesh(s):planMesh(visible);
+      const stripes=streetPaint(visible,mesh);
+      const zebra=id=>stripes.get(id).filter(m=>m.ink==='zebra');
+      const bars=[...zebra(1),...zebra(2)];
+      return {count:bars.length,upper:zebra(3).length,
+        anchored:bars.every(m=>m.node===117 && m.points.every(([x])=>Math.abs(x+6.25)<=3.5*.46+1e-6)),
+        both:zebra(1).length>0 && zebra(2).length>0,
+        dividers:stripes.get(1).some(m=>m.ink==='white') && !stripes.get(2).some(m=>m.ink==='white')};
+    };
+    return ['2d','2.5d','3d'].map(view=>[inspect([],view),inspect([anchor],view),inspect([anchor,anchor],view)]);
+  });
+  for (const [empty,actual,duplicate] of result) {
+    assert.equal(empty.count,0);
+    assert.ok(actual.count>0 && actual.upper===0 && actual.anchored && actual.both && actual.dividers);
+    assert.deepEqual(duplicate,actual);
+  }
+  const directions=await page.evaluate(()=>{
+    const moves=[{turn:'through',lanes:[0,1,2,3],rule:'keep_right'},{turn:'right',lanes:[3],rule:'keep_right'}];
+    const approach={id:1,lanes:4,points:[[-60,0],[0,0]],end_junction:1,movements:moves};
+    function inspect(turns, view) {
+      const link={...approach,osm:{turns}};
+      const g={lane_width:3.5,directed_import:true,junctions:[{id:1,x:5,y:0}],links:[link,
+        {id:2,lanes:1,points:[[10,0],[40,0]],start_junction:1}]};
+      const scene=bridgeScene(g,-1), visible=view==='2.5d'?scene.geometry:g;
+      const mesh=view==='3d'?spatialMesh(scene):planMesh(visible);
+      const marks=streetPaint(visible,mesh).get(1);
+      const tips=marks.filter(m=>m.ink==='arrow' && m.points.length===3).map(m=>{
+        const [,y]=m.points[2], f=-y/3.5, lane=Math.floor(f);
+        return [lane,f-lane<.25?'left':f-lane>.75?'right':'through'];
+      });
+      return {tips,other:marks.filter(m=>m.ink!=='arrow').length};
+    }
+    return ['2d','2.5d','3d'].map(view=>[
+      inspect([],view),inspect([['through'],['right']],view),
+      inspect([['left'],['through'],['none'],['through','right']],view),
+      [0,3].map(lane=>laneRuleText({...approach,osm:{turns:[]}},lane))
+    ]);
+  });
+  for (const [empty,mismatch,marked,labels] of directions) {
+    assert.deepEqual(empty,{tips:[],other:0});
+    assert.deepEqual(mismatch,empty);
+    assert.deepEqual(marked,{tips:[[0,'left'],[1,'through'],[3,'through'],[3,'right']],other:0});
+    assert.deepEqual(labels,['OSM 未标 · 仿真规则 直行','OSM 未标 · 仿真规则 直行＋右转']);
+  }
+}
+
 // A ramp may start above another road before the OSM bridge tag begins.
 // Verify the actual mesh, including the walls and the space between cars.
 async function checkSpatialJoints(page) {
@@ -202,6 +259,7 @@ async function checkSpatialJoints(page) {
 
 // The camera must change the visible surface, but never the simulated coordinates.
 async function checkSpatialView(page) {
+  await checkRoadPaint(page);
   await checkSpatialJoints(page);
   const controls=async()=>page.evaluate(()=>['bridge-locate','orbit-mode','pan-mode'].map(id=>{
     const button=document.getElementById(id), box=button.getBoundingClientRect();

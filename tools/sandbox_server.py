@@ -57,6 +57,7 @@ STATIC = {
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
     "/scene3d.js": ("scene3d.js", "text/javascript; charset=utf-8"),
+    "/road_paint.js": ("road_paint.js", "text/javascript; charset=utf-8"),
     "/spatial.js": ("spatial.js", "text/javascript; charset=utf-8"),
     "/neighborhood.js": ("neighborhood.js", "text/javascript; charset=utf-8"),
     **{f"/assets/{name}.webp": (f"assets/{name}.webp", "image/webp")
@@ -1177,10 +1178,29 @@ class Sandbox:
                 geometry['boundary_routes'] = {
                     ids[origin]: [ids[key] for key in dest] if isinstance(dest, list) else ids[dest]
                     for origin, dest in compiled['destinations'].items()}
-                roads_by_link = {compiled['edge_ids'][edge['id']]: (i, road)
+                roads_by_link = {ids[edge['id']]: (i, road, edge)
                                  for i, road in enumerate(provenance['roads']) for edge in road['edges']}
+                # Routing permissions include simulation defaults. Never use
+                # these as the source of physical turn markings.
+                moves = {link['id']: [] for link in geometry['links']}
+                for move in provenance['movements']:
+                    if move['enabled']:
+                        moves[ids[move['source']]].append(dict(target=ids[move['target']], turn=move['turn'],
+                            lanes=move['lanes'], rule=move.get('lane_rule')))
+                crossings = {}
                 for link in geometry['links']:
-                    link['segment_id'], road = roads_by_link[link['id']]
+                    link['segment_id'], road, edge = roads_by_link[link['id']]
+                    tags = road.get('tags', {})
+                    if tags.get('highway') and not provenance.get('image_size'):
+                        link['osm'] = dict(way=road['way_id'], surface=tags.get('surface'),
+                                           bridge=tags.get('bridge') not in (None, 'no'),
+                                           tunnel=tags.get('tunnel') not in (None, 'no'),
+                                           lane_source=edge.get('lane_source'), lane_markings=tags.get('lane_markings'),
+                                           turns=edge.get('lane_turns', []))
+                        link['movements'] = moves[link['id']]
+                    for marking in road.get('crossings', []):
+                        crossing = crossings.setdefault(marking['node'], {**marking, 'links': []})
+                        crossing['links'].append(link['id'])
                     link['layer'] = road['layer']
                     link['truncated'] = bool(road.get('truncated'))
                     link['road_name'] = road['name']
@@ -1188,6 +1208,7 @@ class Sandbox:
                         link['cut_reason'] = road.get('cut_reason') or '截图选区边缘截断'
                     if road.get('completed'):
                         link['completed'] = road['completed']
+                geometry['crossings'] = list(crossings.values())
             trial, coach_observer = None, None
             if coach:
                 edge = compiled['edge_ids']
