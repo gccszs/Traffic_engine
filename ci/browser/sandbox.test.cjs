@@ -136,7 +136,7 @@ async function checkMapSignals(page) {
     const links=[{id:1,lanes:1,points:[[-45,0],[5,0]],end_junction:2},
       {id:2,lanes:1,points:[[15,0],[65,0]],start_junction:2}];
     try {
-      const samples=[];
+      const samples=[], multiLane=[];
       selection=undefined;
       for (const view of [0,1,2]) {
         switchView(view>0,view===2);
@@ -169,11 +169,30 @@ async function checkMapSignals(page) {
         frame.signals=[{...signal,enabled:true,stage:'green',cycle_seconds:undefined}];
         values.push(sample());
         samples.push(values);
+
+        // One housing at the midpoint of the three lanes. A colored stop bar
+        // would also light up the outer lanes and fail the side samples.
+        frame.geometry={...frame.geometry,links:[{...links[0],lanes:3},links[1]]};
+        frame.signals=[{...signal,phases:[{...phase,color:'R',
+          approaches:[2,0,1].map(lane_id=>({...a,lane_id}))}]}];
+        drawMap();
+        viewport.zoom=4/mapFitScale;
+        drawMap();
+        const redAt=(offset)=>{
+          const [x,y]=mapToScreen(5,offset), k=ctx.getTransform().a;
+          const data=ctx.getImageData((x-13)*k,(y-6)*k,26*k,12*k).data;
+          for (let i=0;i<data.length;i+=4) {
+            if (data[i]>220 && data[i+1]<145 && data[i+2]<145) return true;
+          }
+          return false;
+        };
+        multiLane.push([-4,-15,-26].map(redAt));
       }
       const twin={...a,lane_id:1};
       const grouped=mapSignals([{...signal,phases:[{...phase,approaches:[a,twin,a]}]}]);
+      const split=mapSignals([{...signal,phases:[phase,{...phase,id:1,approaches:[twin]}]}]);
       frame.signals=[signal];
-      return {samples,heads:grouped.map(a=>a.head),light:approachLight(1,0),opposite:approachLight(2,0)};
+      return {samples,multiLane,heads:grouped.map(a=>a.head),centers:split.map(a=>a.centerLane),light:approachLight(1,0),opposite:approachLight(2,0)};
     } finally {
       ({frame,viewport,mapFitScale,selection}=saved);
       switchView(saved.layeredView,saved.spatialView);
@@ -181,7 +200,9 @@ async function checkMapSignals(page) {
     }
   });
   for (const row of result.samples) assert.deepEqual(row,['','R','G','Y','R','R','','R']);
+  for (const row of result.multiLane) assert.deepEqual(row,[false,true,false]);
   assert.deepEqual(result.heads,[false,true]);
+  assert.deepEqual(result.centers,[.5,1.5]);
   assert.equal(result.opposite,null);
   assert.equal(result.light.text,'红灯 · 路口 2 · 仿真周期 12 秒');
 }
@@ -241,6 +262,53 @@ async function checkRoadPaint(page) {
     assert.deepEqual(marked,{tips:[[0,'left'],[1,'through'],[3,'through'],[3,'right']],other:0});
     assert.deepEqual(labels,['OSM 未标 · 仿真规则 直行','OSM 未标 · 仿真规则 直行＋右转']);
   }
+}
+
+async function checkViaductRendering(page) {
+  const result=await page.evaluate(()=>{
+    const deck=(id,points,start,end,layer=2,lanes=4)=>({
+      id,points,lanes,segment_id:id,osm:{bridge:true,way:layer===2?300:id},layer,
+      start_junction:start,end_junction:end,movements:[]
+    });
+    const approach=deck(1,[[-320,0],[-20,0]],null,7);
+    const span=deck(2,[[20,0],[64,0]],7,8);
+    const beyond=deck(3,[[104,0],[420,0]],8,null);
+    const ramp=deck(4,[[-285,-56],[-80,-30],[-20,-21]],9,7,1,1);
+    const exit=deck(5,[[104,-21],[171,-32],[360,-56]],8,10,1,1);
+    const ground={id:6,lanes:1,points:[[-340,-56],[-300,-56]],end_junction:9};
+    const outlet={id:7,lanes:1,points:[[375,-56],[450,-56]],start_junction:10};
+    const below={id:8,lanes:2,points:[[-180,-180],[-180,180]]};
+    approach.movements=[{target:2,lanes:[0,1,2,3],turn:'through'}];
+    ramp.movements=[{target:2,lanes:[0],turn:'through'}];
+    const geometry={directed_import:true,lane_width:10,links:[approach,span,beyond,ramp,exit,ground,outlet,below],
+      junctions:[{id:7,x:0,y:0},{id:8,x:84,y:0},{id:9,x:-293,y:-56},{id:10,x:370,y:-56}]};
+    const snapshot=JSON.stringify(geometry);
+    const layout=deckLayout(geometry), scene=bridgeScene(layout.geometry,-1), mesh=spatialMesh(scene);
+    const feet=mesh.piers.flatMap(p=>p.legs.map(w=>p.point(w,0)));
+    const level=id=>scene.sections(id).map(s=>s[2]);
+    const vehicles=layout.fleet([{link_id:2,x:43,y:-5},{in_cross:true,cross_id:7,cross_lane_id:0,x:0,y:-5}]);
+    const grouped={...geometry,links:[approach,{...approach,id:100,points:approach.points.slice().reverse()}]};
+    const blocked={...geometry,links:[...geometry.links,{id:9,lanes:12,points:[[-450,40],[500,40]]}]};
+    const palette=[-1,0,1,2,3].map(z=>pavementColor(null,'#344453',z));
+    return {
+      levelDeck:[1,2,3].every(id=>level(id).every(h=>h===2)),
+      ramps:[4,5].every(id=>{
+        const profile=level(id);
+        if (id===5) profile.reverse();
+        return profile[0]===0 && profile.at(-1)===2 && profile.every((z,i)=>!i || z>=profile[i-1]);
+      }),
+      centered:vehicles.every(v=>v.y===15 && mesh.contains({...v,lane_id:0},v.x,v.y)),
+      drag:layout.translate(2,43,15,true)[1]===-5,
+      paired:deckLayout(grouped).geometry===grouped,
+      supports:mesh.piers.some(p=>p.legs.length===2) && mesh.piers.some(p=>p.legs.length===1),
+      clear:feet.every(([x])=>x<-180 || x>-160) &&
+        !spatialMesh(bridgeScene(deckLayout(blocked).geometry,-1)).piers.length,
+      onlySpatial:!planMesh(scene.geometry).piers.length && !planMesh(scene.plan).piers.length,
+      colors:new Set(palette).size===5 && palette[3]===pavementColor(ramp,'#344453',2),
+      unchanged:snapshot===JSON.stringify(geometry)
+    };
+  });
+  for (const [key,value] of Object.entries(result)) assert.equal(value,true,key);
 }
 
 // A ramp may start above another road before the OSM bridge tag begins.
@@ -321,6 +389,7 @@ async function checkSpatialView(page) {
   await checkMapSignals(page);
   await checkRoadPaint(page);
   await checkSpatialJoints(page);
+  await checkViaductRendering(page);
   const controls=async()=>page.evaluate(()=>['bridge-locate','orbit-mode','pan-mode'].map(id=>{
     const button=document.getElementById(id), box=button.getBoundingClientRect();
     if (!box.width || !box.height) return false;
@@ -517,6 +586,9 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await page.locator('#import-panel #osm-form').count(), 1);
     assert.equal(await page.locator('#import-panel #import-form').count(), 1);
     await click('#district-float');
+    const allowLeft = page.locator('#district-left');
+    assert.ok(await allowLeft.isChecked());
+    await allowLeft.uncheck();
     await click('#district-duboce');
     await page.locator('#district-types[open]').waitFor();
     assert.equal(await page.locator('#district-types-roads input').count(), 7);
@@ -560,7 +632,8 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types input[value="tertiary"]');
     await click('#district-types-preview');
     await page.locator('#district-summary').filter({hasText: '13 段道路'}).waitFor();
-    await click('#district-left');
+    assert.equal(await allowLeft.isChecked(), false);
+    await allowLeft.check();
     await page.locator('#district-result').waitFor({state:'visible'});
     await click('#district-edit-types');
     assert.equal(await page.locator('#district-types input:checked').count(), 2);

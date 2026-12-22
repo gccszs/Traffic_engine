@@ -300,8 +300,9 @@ function linkHeading(vehicle, links, ySign) {
 function updateVehiclePoses(value) {
   const next = new Map();
   const ySign = value.berlin_trial ? 1 : -1;
-  const links = new Map((value.geometry?.links ?? []).map(link => [link.id, link]));
-  for (const vehicle of value.state?.vehicles ?? []) {
+  const layout = value.geometry?.links && deckLayout(value.geometry);
+  const links = new Map((layout?.geometry.links ?? []).map(link => [link.id, link]));
+  for (const vehicle of layout?.fleet(value.state?.vehicles ?? []) ?? []) {
     if (!Number.isFinite(vehicle.x) || !Number.isFinite(vehicle.y)) continue;
     const previous = vehiclePoses.get(vehicle.id);
     const dx = vehicle.x - previous?.x;
@@ -738,6 +739,19 @@ function phaseDiagram(phase,geometry,ySign) {
   return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
 }
 
+// Keep separate phases stationary when they happen to show the same color.
+// The center is a fractional lane coordinate, measured from the left edge.
+function groupSignalLanes(lanes) {
+  const adjacent = (a,i) => lanes.get(`${a.link_id}/${i}`)?.phase === a.phase;
+  for (const a of lanes.values()) {
+    a.head = !adjacent(a,a.lane_id+1);
+    if (!a.head) continue;
+    let first = a.lane_id;
+    while (first>0 && adjacent(a,first-1)) first--;
+    a.centerLane = (first+a.lane_id+1)/2;
+  }
+}
+
 // "enabled" reports external control. Imported OSM cycles and native
 // fixed plans continue to gate traffic even without a manual controller.
 function mapSignals(signals) {
@@ -749,14 +763,11 @@ function mapSignals(signals) {
       if (!Object.hasOwn(colors,phase.color)) continue;
       for (const a of phase.approaches) {
         const key = `${a.link_id}/${a.lane_id}`;
-        lanes.set(key,{...a, color:phase.color, cross:j.cross_id, cycle});
+        lanes.set(key,{...a, phase, color:phase.color, cross:j.cross_id, cycle});
       }
     }
   }
-  // One head for adjacent lanes sharing a light, one bar per lane.
-  for (const a of lanes.values()) {
-    a.head = lanes.get(`${a.link_id}/${a.lane_id+1}`)?.color !== a.color;
-  }
+  groupSignalLanes(lanes);
   return [...lanes.values()];
 }
 
@@ -2563,27 +2574,60 @@ function drawVehicle(vehicle, center, selected, lanePixels, level, preview = fal
 
 const lightColors = {R:'#ff615d',Y:'#ffcc43',G:'#49ef94'};
 
-// A screen-space indicator at the outer end of the controlled lanes.
-// Keep its red/yellow/green order independent of camera rotation.
-function drawSignalHead([x0,y0],[x,y],color,pixels) {
-  const dx=x-x0, dy=y-y0, span=Math.hypot(dx,dy);
-  if (pixels<13 || span<7) {
-    const radius=Math.min(3,Math.max(1.2,pixels*.27));
-    circle(x,y,radius+.8,'#091821');
-    circle(x,y,radius,lightColors[color]);
-    return;
+// Anchor each housing to its lane group, with no leader or colored road stripe.
+// In crowded projections collapse the whole housing to a single lens in place.
+function drawSignalHeads(context,heads,pixels) {
+  if (!heads.length) return;
+  const radius = Math.min(3.75,1.65+pixels*.09);
+  const width = 8.4*radius, height = 3.55*radius;
+  const compact = new Set();
+  const overview = pixels < 8;
+  if (!overview) {
+    const ordered = heads.slice().sort((a,b)=>a.point[0]-b.point[0]);
+    for (let i=0; i<ordered.length; ++i) {
+      const a=ordered[i];
+      for (let j=i-1; j>=0; --j) {
+        const b=ordered[j];
+        if (a.point[0]-b.point[0] > width+3) break;
+        if (Math.abs(a.point[1]-b.point[1]) < height+3) {
+          compact.add(a.cross);
+          compact.add(b.cross);
+        }
+      }
+    }
   }
-  const r=Math.min(3.6,2+pixels*.05);
-  const offset=r*(2+2.6*Math.abs(dx)/span);
-  const cx=x+offset*dx/span, cy=y+offset*dy/span;
-  ctx.beginPath();
-  ctx.roundRect(cx-4.35*r,cy-1.8*r,8.7*r,3.6*r,1.1*r);
-  ctx.fillStyle='#08131c';
-  ctx.fill();
-  ctx.strokeStyle='#859dab';
-  ctx.lineWidth=1;
-  ctx.stroke();
-  ['R','Y','G'].forEach((c,i)=>circle(cx+(i-1)*2.65*r,cy,r,c===color?lightColors[c]:'#334651'));
+  context.save();
+  const disc=(x,y,r,ink)=>{
+    context.beginPath();
+    context.arc(x,y,r,0,2*Math.PI);
+    context.fillStyle=ink;
+    context.fill();
+  };
+  for (const head of heads) {
+    const {point:[x,y],color}=head;
+    const active=lightColors[color];
+    if (overview || compact.has(head.cross)) {
+      const r=Math.min(3.3,Math.max(1.6,pixels*.58));
+      disc(x,y,r+1.15,'#08131c');
+      disc(x,y,r,active??'#afc1cd');
+      continue;
+    }
+    context.beginPath();
+    context.roundRect(x-width/2,y-height/2,width,height,height*.44);
+    context.fillStyle='#0b151e';
+    context.fill();
+    context.strokeStyle='#97afbf';
+    context.lineWidth=1;
+    context.stroke();
+    for (const [i,lamp] of ['R','Y','G'].entries()) {
+      const cx=x+(i-1)*2.55*radius;
+      if (lamp===color) {
+        disc(cx,y,radius*1.28,active+'42');
+        disc(cx,y,radius,active);
+      } else disc(cx,y,radius*.87,active?'#354653':'#8298a6');
+    }
+  }
+  context.restore();
 }
 
 function drawCoordinateGrid(width,height,scale,ySign) {
@@ -2772,13 +2816,17 @@ function drawMap() {
     }
   }
   const ySign = frame?.berlin_trial ? 1 : -1;
-  const scene = layeredView && frame?.geometry?.links.length ? bridgeScene(frame.geometry,ySign) : null;
+  const layout = frame?.geometry?.links && deckLayout(frame.geometry);
+  const profile = layout?.geometry.links.length && (layeredView || layout.geometry.directed_import)
+    ? bridgeScene(layout.geometry,ySign) : null;
+  const scene = layeredView ? profile : null;
+  const cars = layout && frame.state ? layout.fleet(frame.state.vehicles) : [];
   if (spatialView && scene && frame.state && width && height) {
-    drawSpatialMap(scene,width,height);
+    drawSpatialMap(scene,width,height,layout,cars);
     return;
   }
-  const geometry = scene?.geometry ?? frame?.geometry;
-  const fleet = scene && frame.state ? scene.fleet(frame.state.vehicles) : frame?.state?.vehicles;
+  const geometry = scene?.geometry ?? profile?.plan ?? layout?.geometry;
+  const fleet = scene ? scene.fleet(cars) : cars;
   if (layeredView) {
     bridgeVehicles = fleet?.filter(v => v.under) ?? [];
     element('bridge-count').textContent = bridgeVehicles.length;
@@ -2821,7 +2869,8 @@ function drawMap() {
                        height / 2 + viewport.y + ySign * (y - (minY + maxY) / 2) * scale];
   mapToScreen = at;
   objectToScreen = (target,x,y) => {
-    if (!scene) return at(x,y);
+    if (target.kind==='link') [x,y]=layout.translate(target.id,x,y);
+    if (!scene && target.kind!=='vehicle') return at(x,y);
     if (target.kind === 'link') return at(...scene.onRoad(target.id,x,y));
     if (target.kind === 'junction') return at(...scene.onJunction(target.id,x,y));
     const car = fleet.find(v=>v.id===target.id);
@@ -2872,11 +2921,16 @@ function drawMap() {
     layerAt(node?.level ?? 0).junctions.push({junction, edges:node?.edges ?? []});
   }
   // Inside a junction the engine reports link_id = -1, including on elevated decks.
-  const vehicleLevel = v => (v.in_cross ? junctions.get(v.cross_id) : roads.get(v.link_id))?.level ?? 0;
+  const vehicleLevel = v => scene ? v.level : profile ? profile.vehicleLevel(v) :
+    (v.in_cross ? junctions.get(v.cross_id) : roads.get(v.link_id))?.level ?? 0;
   for (const v of fleet) layerAt(vehicleLevel(v)).vehicles.push(v);
   for (const approach of approaches) {
     const road = roads.get(approach.link_id);
-    if (road) layerAt(road.level).approaches.push(approach);
+    if (road && approach.head && approach.lane_id<road.link.lanes) {
+      const point = road.stripe(approach.centerLane).at(-1);
+      if (point[0]>=-20 && point[0]<=width+20 && point[1]>=-10 && point[1]<=height+10)
+        layerAt(road.level).approaches.push({point,color:approach.color,cross:approach.cross});
+    }
   }
   function highlight(focus, fill, color) {
     const road = roads.get(focus?.link_id), lane = focus?.lane_id;
@@ -2900,18 +2954,20 @@ function drawMap() {
   const marking=(points,ink)=>fillPolygon(points.map(p=>at(...p)),roadCSS[ink]);
   const visibleRoad=(a,b,margin)=>Math.min(a[0],b[0])<=width+margin && Math.max(a[0],b[0])>=-margin &&
     Math.min(a[1],b[1])<=height+margin && Math.max(a[1],b[1])>=-margin;
+  const rimLayer=rim=>(rim.kind==='link'?roads:junctions).get(rim.id)?.level??0;
   const junctionPaths=new Map();
   for (const layer of ordered) {
     const {level} = layer;
-    const pavement = '#56636b';
+
     if (level>0 && lanePixels>=3) for (const edge of mesh.borders) {
-      if (edge.a[2]===level && visibleRoad(at(...edge.a),at(...edge.b),lanePixels)) deckShadow(edge,at,lanePixels);
+      if (rimLayer(edge)===level && Math.max(edge.a[2],edge.b[2])>0 && visibleRoad(at(...edge.a),at(...edge.b),lanePixels)) deckShadow(edge,at,lanePixels);
     }
     if (scene && level > 0) drawBridgeSides(layer.roads, lanePixels);
     // Paint the next deck over the whole lower scene, including partially covered vehicles.
     for (const {junction, edges} of layer.junctions) {
       const center = at(junction.x, junction.y);
-      const fill = surface(selected('junction', junction.id) ? paintColors.selected : junction.z > 0 ? pavement : paintColors.road);
+      const color=pavementColor(null,paintColors.road,junction.z??level);
+      const fill = surface(selected('junction', junction.id) ? paintColors.selected : color);
       let path;
       if (edges.length >= 3) path = fillPolygon(convexHull([...edges, center]), fill);
       else if (junction.radius > 0) {
@@ -2926,8 +2982,10 @@ function drawMap() {
     }
     for (const {link, line, edge, stripe} of layer.roads) {
       const active = selected('link', link.id);
-      const roadFill=pavementColor(link,link.heights && level>0 ? pavement : paintColors.road);
-      const path=fillPolygon([...line,...edge.slice().reverse()],surface(active?paintColors.selected:link.truncated?'#594f6e':roadFill));
+      const solid=active?paintColors.selected:link.truncated?'#594f6e':null;
+      const gradient=solid ? null : roadGradient(link,line,edge,paintColors.road);
+      const roadFill=solid??pavementColor(link,paintColors.road,link.heights?.[0]);
+      const path=fillPolygon([...line,...edge.slice().reverse()],gradient??surface(roadFill));
       if (link.truncated) {
         for (const end of [link.start_junction == null ? 0 : null, link.end_junction == null ? line.length-1 : null]) {
           if (end != null) stroke([line[end],edge[end]], 3, '#e5c7ff', [4,2]);
@@ -2945,7 +3003,7 @@ function drawMap() {
       junctionPaths.get(id)?.addPath(path);
     }
     for (const rim of mesh.borders) {
-      if (rim.a[2]!==level) continue;
+      if (rimLayer(rim)!==level) continue;
       const a=at(...rim.a),b=at(...rim.b);
       if (!visibleRoad(a,b,lanePixels)) continue;
       const link=rim.kind==='link' ? roads.get(rim.id)?.link : null;
@@ -2986,15 +3044,7 @@ function drawMap() {
       drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
         level, Boolean(moving), nativeLength);
     }
-    for (const approach of layer.approaches) {
-      const road = roads.get(approach.link_id);
-      if (!road) continue;
-      const bar = [road.stripe(approach.lane_id).at(-1), road.stripe(approach.lane_id+1).at(-1)];
-      const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
-      stroke(bar, thickness + 1, '#152731');
-      stroke(bar, thickness, lightColors[approach.color]);
-      if (approach.head) drawSignalHead(...bar,approach.color,lanePixels);
-    }
+    drawSignalHeads(ctx,layer.approaches,lanePixels);
   }
   drawWatchBadges(roads,at,width,height,vehicleLevel,fleet);
   // Fixed-size markers can be wider than the entire deck at overview scale.
@@ -3107,7 +3157,9 @@ map.addEventListener('pointerup', async event => {
   const {vehicle, preview, boundary, paused, scenario} = drag;
   drag = undefined;
   if (!vehicle || !preview || !mapProjection) return;
-  const [x, y] = mapProjection(...pointOnMap(event));
+  const point = pointOnMap(event), surface = surfaceAt(point);
+  const raw = mapProjection(...point);
+  const [x,y] = surface?.kind==='link' ? deckLayout(frame.geometry).translate(surface.id,...raw,true) : raw;
   inspectObject(vehicle);
   const snapshot = boundary ?? await paused;
   const status = element('map-edit-status');

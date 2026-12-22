@@ -1113,15 +1113,21 @@
         ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : screenshot ? '#006ec9' : '#56c5ff';
         drawLine(ctx, path.points);
       });
+      const heads = [];
       for (const node of preview.junctions) {
+        if (signalEnabled(node)) {
+          heads.push({point:at(node.point),cross:node.id});
+          continue;
+        }
         ctx.beginPath();
         ctx.arc(...at(node.point), 3, 0, 2 * Math.PI);
-        ctx.fillStyle = signalEnabled(node) ? '#57efae' : '#ffa638';
+        ctx.fillStyle = '#ffa638';
         ctx.fill();
         ctx.strokeStyle = '#5b3815';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      drawSignalHeads(ctx,heads,(preview.lane_width??10)*scale);
       if (selected) {
         ctx.beginPath();
         ctx.arc(...at(selected), 8, 0, 2 * Math.PI);
@@ -1133,9 +1139,9 @@
       return;
     }
     const after = $('after').checked;
-    const pixels=preview.lane_width*scale;
+    const pixels=(preview.lane_width??10)*scale;
     const paint=!preview.image_size && pixels>=4 ? previewMarkings(preview,after) : null;
-    const junctionPoints = new Map();
+    const junctionPoints = new Map(), junctionLevels = new Map();
     previewHitPaths = [];
     const junctions = new Map(preview.junctions.map(j => [j.id, j]));
     ctx.lineCap = 'butt';
@@ -1153,7 +1159,7 @@
         const line = baseline.map(at);
         const edgeWidth = (preview.lane_width ?? 10) * edge.lanes * scale;
         const outer = roadStripe(line, -edgeWidth);
-        ctx.fillStyle = cropFill(road) ?? (road.layer === '0' ? '#40586a' : '#56677b');
+        ctx.fillStyle = cropFill(road) ?? pavementColor(road,'#40586a');
         ctx.beginPath();
         ctx.moveTo(...line[0]);
         [...line.slice(1), ...outer.slice().reverse()].forEach(point => ctx.lineTo(...point));
@@ -1175,6 +1181,8 @@
           if (!junction) continue;
           if (!junctionPoints.has(key)) junctionPoints.set(key, []);
           junctionPoints.get(key).push(line[index], outer[index]);
+          const level=Number(road.layer)||0;
+          junctionLevels.set(key,Math.max(level,junctionLevels.get(key)??level));
         }
       }
     }
@@ -1182,25 +1190,23 @@
       const point = at(j.point), edge = junctionPoints.get(j.id);
       if (edge?.length >= 3) {
         const outline = convexHull([...edge, point]);
-        ctx.fillStyle = '#40586a';
+        ctx.fillStyle = pavementColor(null,'#40586a',junctionLevels.get(j.id));
         ctx.beginPath();
         ctx.moveTo(...outline[0]);
         outline.slice(1).forEach(p => ctx.lineTo(...p));
         ctx.fill();
       }
     }
+    // No live phase in the editor. Show the same housing with neutral lenses.
+    const heads = [];
     for (const road of preview.roads) for (const edge of road.edges) {
       const junction = junctions.get(edge.target);
-      if (!junction) continue;
+      if (!junction || !signalEnabled(junction) ||
+          (junction.signal.approaches && !junction.signal.approaches.includes(edge.id))) continue;
       const line = (after ? edge.gates ?? edge.points : edge.points).map(at);
-      const outer = roadStripe(line, -(preview.lane_width ?? 10) * edge.lanes * scale);
-      if (signalEnabled(junction) && (!junction.signal.approaches || junction.signal.approaches.includes(edge.id))) {
-        ctx.beginPath();
-        ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);
-        ctx.fillStyle = '#ffd070';
-        ctx.fill();
-      }
+      heads.push({point:roadStripe(line,-pixels*edge.lanes/2).at(-1),cross:junction.id});
     }
+    drawSignalHeads(ctx,heads,pixels);
     drawBoundaries(ctx,at);
     if (selected) {
       ctx.beginPath();

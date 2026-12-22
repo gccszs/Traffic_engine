@@ -6,10 +6,43 @@ const materials=new Map([
   ['paving_stones','#68655f'], ['gravel','#726857'], ['unpaved','#70634f']
 ]);
 
-function pavementColor(link,base) {
-  if (link.osm?.tunnel) return '#1c2c39';
-  if (link.osm?.bridge) return '#53626c';
-  return materials.get(link.osm?.surface) ?? base;
+// Keep the material at street level. Higher decks are slightly cooler and
+// lighter, underpasses darker. Fractional levels blend on the same ramp mesh.
+function pavementColor(link,base,height=Number(link?.layer)||0) {
+  const material=materials.get(link?.osm?.surface)??base;
+  if (!height) return link?.osm?.tunnel ? '#263440' : material;
+  const ground=parseInt(base.slice(1),16);
+  const amount=Math.abs(height);
+  const weight=Math.min(1,amount);
+  const delta=Math.min(30,10*Math.max(0,amount-1));
+  const channel=(shift,offset)=>{
+    const street=(ground>>shift)&255;
+    const level=height>0 ? Math.min(204,street+offset+delta) : Math.max(18,street-18-delta);
+    const start=(parseInt(material.slice(1),16)>>shift)&255;
+    return Math.round(start+(level-start)*weight);
+  };
+  const rgb=(channel(16,14)<<16)|(channel(8,18)<<8)|channel(0,22);
+  return '#'+rgb.toString(16).padStart(6,'0');
+}
+
+// The same height samples drive the orbit mesh and both plan projections.
+function roadGradient(link,line,edge,base) {
+  const heights=link.heights;
+  if (!heights || heights.every(h=>h===heights[0])) return null;
+  const at=i=>[(line.at(i)[0]+edge.at(i)[0])/2,(line.at(i)[1]+edge.at(i)[1])/2];
+  const [x,y]=at(0),[u,v]=at(-1);
+  const dx=u-x,dy=v-y,len=dx*dx+dy*dy;
+  if (len<1e-6) return null;
+  const gradient=ctx.createLinearGradient(x,y,u,v);
+  let last=-1;
+  for (const [i,h] of heights.entries()) {
+    const [a,b]=at(i);
+    const t=Math.min(1,Math.max(0,((a-x)*dx+(b-y)*dy)/len));
+    if (t<=last && i!==heights.length-1) continue;
+    gradient.addColorStop(t,pavementColor(link,base,h));
+    last=t;
+  }
+  return gradient;
 }
 
 function planMesh(geometry) {
@@ -20,7 +53,7 @@ function planMesh(geometry) {
     if (points.length<2) continue;
     const edge=link.deckEdge??roadStripe(points,(geometry.directed_import?1:-1)*lane*link.lanes);
     const level=Number(link.layer)||0;
-    sections.set(link.id,points.map((p,i)=>[p,edge[i],level]));
+    sections.set(link.id,points.map((p,i)=>[p,edge[i],link.heights?.[i]??level]));
     for (const [id,i] of [[link.start_junction,0],[link.end_junction,points.length-1]]) {
       if (id==null) continue;
       if (!nodes.has(id)) nodes.set(id,{links:[],ends:[],z:level});
@@ -32,7 +65,10 @@ function planMesh(geometry) {
   }
   for (const j of geometry.junctions) {
     const node=nodes.get(j.id);
-    if (node) node.face=planFace(convexHull([...node.ends,[j.x,j.y]]),node.z);
+    if (node) {
+      if (j.z!=null && node.links.some(l=>l.heights)) node.z=j.z;
+      node.face=planFace(convexHull([...node.ends,[j.x,j.y]]),node.z);
+    }
   }
   const mesh=spatialMesh({source:geometry,nodes,sections:id=>sections.get(id)??[]},true);
   planMeshes.set(geometry,mesh);

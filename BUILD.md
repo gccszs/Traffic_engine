@@ -80,9 +80,10 @@ side and to the legacy engine's road and boundary counts.
 
 The preview shows road direction, lane count, level, turns, signal sources,
 and reasons an object or movement was excluded. Toggle the gate repair at the
-same zoom to compare entry markings. Missing left-turn markings default to
-disabled for the trial. The switch can be changed after testing and takes
-effect when loading a new trial. Existing OSM bans still apply.
+same zoom to compare entry markings. New map previews allow unmarked left turns by
+default, using the leftmost eligible motor vehicle lane. Clear the option to
+disable inferred left turns. OSM restrictions and lane markings still apply.
+Changing the option rebuilds the preview and can change the available exits.
 
 The OSM editor defaults to **沿原路补全**. It follows a clipped way to the next
 shared node or way endpoint. Beyond 150 metres or 128 outside points, the
