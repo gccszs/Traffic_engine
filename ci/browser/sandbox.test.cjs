@@ -16,10 +16,15 @@ async function checkLayerOcclusion(page) {
     const saved = {frame, viewport, mapFitScale, selection, vehiclePoses, layeredView};
     const lower = {id: 101, link_id: 1, speed: 0, x: 0, y: 0};
     const upper = {...lower, id: 102, link_id: 2};
+    // Repeated readback on the live canvas can change Edge's rendering
+    // backend and dither an unchanged gradient differently between frames.
+    const sample = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+    sample.globalCompositeOperation = 'copy';
     const pixel = x => {
       const [px, py] = mapToScreen(x, 0);
       const ratio = window.devicePixelRatio;
-      return ctx.getImageData(px * ratio, py * ratio, 1, 1).data.join(',');
+      sample.drawImage(map, Math.floor(px * ratio), Math.floor(py * ratio), 1, 1, 0, 0, 1, 1);
+      return sample.getImageData(0, 0, 1, 1).data.join(',');
     };
     const pick = x => vehicleAt(mapToScreen(x, 0))?.id ?? null;
     try {
