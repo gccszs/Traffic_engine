@@ -154,6 +154,113 @@ class NeighborhoodTests(unittest.TestCase):
         return neighborhood(nodes + ways + list(relations), (-.002, -.002, .002, .002),
                             complete_edges=True, allow_left=allow_left)
 
+    def junction_fixture(self, pairs, nodes=None, ways=None, signal=False, rate=30):
+        points = nodes or [(-110,0),(0,0),(110,0),(0,-110),(0,110)]
+        refs = ways or [[1,2],[2,3],[3,2],[2,1],[4,2],[2,5]]
+        elements = [dict(type='node', id=i, lon=x/111195, lat=y/111195)
+                    for i,(x,y) in enumerate(points,1)]
+        if signal:
+            elements[1]['tags'] = {'highway':'traffic_signals'}
+        elements.extend(dict(type='way', id=i+100, nodes=path,
+                             tags={'highway':'primary','oneway':'yes','lanes':'1'})
+                        for i,path in enumerate(refs))
+        data = prepare_gates(neighborhood(elements, (-.002,-.002,.002,.002),allow_left=True))
+        ids = [r['edges'][0]['id'] for r in data['roads']]
+        data['boundary_assignments'] = [dict(entry=ids[a],exit=ids[b],rate=rate) for a,b in pairs]
+        return data
+
+    def test_short_signal_link_is_coordinated_without_adding_lights(self):
+        from neighborhood_compile import signal_slots
+        edges = {name: dict(target=target, lanes=lanes, gates=[(0, 0), (10, 0)])
+                 for name, target, lanes in [('a', 'A', 3), ('b', 'A', 1), ('c', 'B', 1),
+                                             ('d', 'B', 1), ('exit', 'C', 1)]}
+        ids = {name: i for i, name in enumerate(edges)}
+        moves = {'A': [dict(source='a', target='d', turn='left'),
+                       dict(source='b', target='d', turn='through')],
+                 'B': [dict(source=k, target='exit', turn='through') for k in ('c', 'd')]}
+        crosses = {k: dict(signal=dict(tagged=k!='C', green=30, yellow=3, all_red=2))
+                   for k in 'ABC'}
+        plan = signal_slots(crosses, moves, edges, ids)
+        self.assertEqual(plan, {'A': {'a': 0, 'b': 1}, 'B': {'c': 1, 'd': 0}})
+        crosses['B']['signal']['source'] = '手动配置'
+        self.assertEqual(signal_slots(crosses, moves, edges, ids)['B']['d'], 1)
+        del crosses['B']['signal']['source']
+        edges['d']['gates'][1] = (120, 0)
+        self.assertEqual(signal_slots(crosses, moves, edges, ids)['B']['d'], 1)
+
+    def test_signal_defaults_follow_controlled_approaches_and_manual_plan(self):
+        from neighborhood_compile import configure_signals, initialize_signals
+        data = self.junction_fixture([(0,1)],signal=True)
+        j, = data['junctions']
+        s = j['signal']
+        self.assertEqual((s['green'],s['yellow'],s['all_red']), (25,3,2))
+        s['approaches'] = [data['roads'][i]['edges'][0]['id'] for i in (0,2)]
+        initialize_signals(data)
+        self.assertEqual((s['green'],s['yellow'],s['all_red']), (30,3,2))
+        s['approaches'].pop()
+        initialize_signals(data)
+        self.assertEqual((s['green'],s['yellow'],s['all_red']), (35,3,12))
+        configure_signals(data,[dict(id=j['id'],enabled=True,green=16,yellow=4,all_red=3)])
+        prepare_gates(data)
+        self.assertEqual((s['green'],s['yellow'],s['all_red']), (16,4,3))
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_conflict_free_concurrency_and_merge_fairness(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        for pairs, signal in [([(0,1),(2,3),(4,5)],False), ([(0,1),(4,1)],False),
+                              ([(0,1),(2,3),(4,5)],True)]:
+            with self.subTest(pairs=pairs,signal=signal), TemporaryDirectory() as temp:
+                data = self.junction_fixture(pairs,signal=signal)
+                compile_neighborhood(data,temp)
+                with EngineClient(exe, Path(temp), seed=723) as engine:
+                    seen, passed, entered, concurrent = {}, defaultdict(int), set(), False
+                    for _ in range(360):
+                        lights = {a['link_id']:p['color'] for s in engine.get_signals()['signals']
+                                  for p in s['phases'] for a in p['approaches']} if signal else {}
+                        active = []
+                        for v in engine.step()['vehicles']:
+                            if not v['in_cross']:
+                                seen[v['id']] = v['link_id']
+                                continue
+                            active.append(seen[v['id']])
+                            if v['id'] not in entered:
+                                if signal:
+                                    self.assertEqual(lights[seen[v['id']]], 'G')
+                                passed[seen[v['id']]] += 1
+                                entered.add(v['id'])
+                        if len(active)>1:
+                            self.assertFalse(signal)
+                            self.assertEqual(sorted(active), [0,2])
+                            concurrent = True
+                    self.assertEqual(concurrent, len(pairs)==3 and not signal)
+                    self.assertTrue(all(passed[a]>=8 for a,b in pairs),passed)
+                    if len(pairs)==2:
+                        self.assertLessEqual(abs(passed[0]-passed[4]),3,passed)
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_congested_ring_drains_without_deleting_cars(self):
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        ring = [(-22,-22),(22,-22),(22,22),(-22,22)]
+        points = ring + [(x*5,y*5) for x,y in ring]
+        ways = [[1,2],[2,3],[3,4],[4,1]]
+        for i in range(1,5):
+            ways.extend([[i+4,i],[i,i+4]])
+        data = self.junction_fixture([(4,11),(6,5),(8,7),(10,9)],points,ways,rate=18)
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(data,temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                for _ in range(10):
+                    s = engine.step(120)
+                    self.assertEqual(s['active_vehicles']+s['exited_vehicles'],s['generated_vehicles'])
+                    self.assertGreater(s['exited_vehicles'],0)
+                for entry in s['editable_origins']:
+                    engine.set_demand(entry['link_id'],0,s['step'])
+                end = engine.step(1200)
+                self.assertEqual(end['active_vehicles'],0)
+                self.assertEqual(end['exited_vehicles'],s['generated_vehicles'])
+                self.assertEqual(sum(end['exits_by_link'].values()),end['exited_vehicles'])
+                self.assertEqual({int(k) for k,v in end['exits_by_link'].items() if v},{5,7,9,11})
+
     def test_lane_rules_follow_signs_then_apply_right_hand_fallback(self):
         def turns(tags, *restrictions, **options):
             preview = self.approach(tags, *restrictions, **options)

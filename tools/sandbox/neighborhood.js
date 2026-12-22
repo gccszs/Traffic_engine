@@ -902,7 +902,7 @@
     if ($('category').value === 'signals') return junctions.map(junction => ({
       label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
       detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') +
-        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，单车依次通过。')
+        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，按等待顺序避让冲突，可同时通过互不冲突的车道。')
     }));
     return [
       ...issues.map(issue => ({label: issue.id, detail: issue.reason, point: issue.point})),
@@ -951,7 +951,9 @@
     };
     data.junctions.forEach((junction, index) => {
       const id = junction.id;
-      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled).map(m=>m.source)).size;
+      const defaults = junction.signal;
+      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled &&
+        (!defaults.approaches || defaults.approaches.includes(m.source))).map(m=>m.source)).size;
       const row = document.createElement('div'), locate = document.createElement('button');
       const label = document.createElement('label'), toggle = document.createElement('input');
       const total = document.createElement('output');
@@ -971,10 +973,10 @@
       if (nodes.length) label.title = 'OSM 信号节点 '+nodes.join('、');
       row.append(locate,label);
       const inputs = {};
-      for (const [key,name,value,min,max] of [['green','绿灯',8,5,300],['yellow','黄灯',2,1,30],['all_red','全红',2,1,30]]) {
+      for (const [key,name,min,max] of [['green','绿灯',5,300],['yellow','黄灯',1,30],['all_red','全红',1,30]]) {
         const field = document.createElement('input'), caption = document.createElement('label');
         field.type = 'number'; field.min = min; field.max = max; field.required = true;
-        field.value = value;
+        field.value = defaults[key];
         field.setAttribute('aria-label', '路口 '+index+' '+name+'秒数');
         caption.append(name+' / s',field);
         inputs[key] = field;
@@ -988,11 +990,12 @@
         for (const [key,input] of Object.entries(inputs)) {
           input.disabled = !enabled;
           change[key] = input.valueAsNumber;
-          if (!enabled) change[key] = key === 'green' ? 8 : 2;
+          if (!enabled) change[key] = defaults[key];
           duration += change[key];
         }
         total.textContent = !count ? '没有可用入口' : !enabled ? '未设灯' :
-          Object.values(inputs).every(input=>input.validity.valid) ? count+' 个入口 · 总周期 '+count*duration+' 秒' : '配时无效';
+          Object.values(inputs).every(input=>input.validity.valid) ?
+            count+' 个入口 · 总周期 '+count*duration+' 秒 · 每个进口红灯 '+(count*duration-change.green-change.yellow)+' 秒' : '配时无效';
         if (event) {
           signalChanges.set(id,change);
           summary();
@@ -1191,7 +1194,7 @@
       if (!junction) continue;
       const line = (after ? edge.gates ?? edge.points : edge.points).map(at);
       const outer = roadStripe(line, -(preview.lane_width ?? 10) * edge.lanes * scale);
-      if (signalEnabled(junction)) {
+      if (signalEnabled(junction) && (!junction.signal.approaches || junction.signal.approaches.includes(edge.id))) {
         ctx.beginPath();
         ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);
         ctx.fillStyle = '#ffd070';

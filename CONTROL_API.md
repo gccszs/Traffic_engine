@@ -11,6 +11,12 @@ Responses use the existing frontend envelope; result payload is in data.
 | step | Count (positive integer) | step_ok; advances Count complete steps and pauses at the target |
 | setfollowing | Model: G or D; optional ExpectedStep | command_queued then command_applied with command_id, effective_step, model, version |
 
+For explicit road layouts, `getstate.exits_by_link` maps destination link IDs
+(string keys) to cumulative vehicle departures in the current simulation.
+A stopped vehicle may report `junction_wait` as `boundary_queue`,
+`downstream` or `conflict`. The field is absent when there is no recorded
+junction hold. Signal colors remain available through `getsignals`.
+
 Examples:
 
 ```json

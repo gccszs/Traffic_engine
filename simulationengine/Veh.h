@@ -18,6 +18,10 @@ public:
     static constexpr double CoachLengthM = 14.0;
     double BodyLengthM() const { return Veh_Type == 3 ? CoachLengthM : VEHICLE_LENGTH; }
     int merge_tail_cross = -1;
+    const char* junction_wait = nullptr;
+    int metered_since = -1;
+    int junction_arrival = -1;
+    bool junction_requested = false;
     int last_lane_change = -100;
     bool TryMobil(int link, int lane, int cell, int next, double speed, bool required);
     int trial_origin_ordinal = 0;

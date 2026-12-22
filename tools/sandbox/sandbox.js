@@ -1015,7 +1015,11 @@ function renderSignals() {
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
     state.textContent = preview || (startup && !junction.cycle_seconds) ? '未开始' : colors[phase.color] ?? phase.color;
-    if (phase.green != null) state.closest('.signal-phase-row').querySelector('.signal-duration').textContent = '绿灯 '+phase.green+' 秒';
+    if (phase.green != null) {
+      const red = junction.cycle_seconds - phase.green - junction.yellow;
+      state.closest('.signal-phase-row').querySelector('.signal-duration').textContent =
+        '绿灯 '+phase.green+' 秒'+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒' : '');
+    }
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
     if (button) button.dataset.reason = preview || startup ? '' : phaseBlockedReason(junction, phase.id, frame.state.step);
@@ -1282,12 +1286,17 @@ function renderSelection() {
       `X ${localX.toFixed(1)} · Y ${localY.toFixed(1)}` : '暂无坐标';
     const light = !vehicle.in_cross && approachLight(vehicle.link_id,vehicle.lane_id);
     const held = vehicle.remaining_cells===0 && light && ['R','Y'].includes(light.color);
+    const waitReason = {
+      boundary_queue: '路网入口等待下游排队缓解',
+      downstream: '等候下游车道腾出空间',
+      conflict: '避让相交或合流车辆'
+    }[vehicle.junction_wait];
     metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
       objectMetric('当前位置',position,true),objectMetric(units?'路网坐标（m）':'路网坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
-        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : '停车，原因未判定') :
+        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : waitReason ?? '停车，原因未判定') :
         (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
     if (light) metrics.append(objectMetric('前方进口信号',light.text,true));
     const rules=!vehicle.in_cross && laneRuleText(frame.geometry.links.find(l=>l.id===vehicle.link_id),vehicle.lane_id);
@@ -1313,6 +1322,8 @@ function renderSelection() {
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
       objectMetric('末端静止',`${vehicles.filter(isApproachStop).length} 辆`),
       objectMetric(`平均速度（${display.label}）`,formattedSpeed(average),true));
+    const outCount = frame.state.exits_by_link?.[link.id];
+    if (outCount != null) metrics.append(objectMetric('本出口累计驶离',outCount+' 辆',true));
     const light=approachLight(link.id);
     if (light) metrics.append(objectMetric('末端进口信号',light.text,true));
     const anchors=frame.geometry.crossings?.filter(c=>c.links.includes(link.id));

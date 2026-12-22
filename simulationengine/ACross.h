@@ -33,7 +33,7 @@ public:
 	int Cross_type;                    //判断交叉口类型，0表示十字路口，1表示T路口，2表示环形四路口，3表示环形5路口
 	int Missing_Direction;             //针对T型路口缺失的方向做标记(-1表示无S，-2表示无N，-3表示无W,-4表示无E)
 	int Explicit_Signal_Approaches = 0;
-    int Signal_Green = 8, Signal_Yellow = 2, Signal_All_Red = 2;
+    int Signal_Green = 25, Signal_Yellow = 3, Signal_All_Red = 2;
     int Signal_Epoch = 0;
     std::vector<int> Signal_Plan;
     int GreenTime(int slot) const { return Signal_Plan.empty() ? Signal_Green : Signal_Plan.at(slot); }

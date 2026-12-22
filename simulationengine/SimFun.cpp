@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SimFun.h"
+#include "JunctionFlow.h"
 #include <cstdlib>
 #include <cmath>
 #include <stdexcept>
@@ -3672,6 +3673,8 @@ std::string CSimuFun::Simu_Go_A_Step(CSimuFun::SimContext* context, int delay)
 		}
 		if (!is_sim_step) context->run_veh_id = -3;
 	}
+
+    ResolveJunctionRequests();
 
 	//iterate every controller work
 	if (controller_cross_i == -2) controller_cross_i = 0;

@@ -120,6 +120,10 @@ class Issue24(unittest.TestCase):
 
     def test_13_red_approach(self):
         self.scene('duboce')
+        # Keep the original timing fixture for the step-specific braking checks.
+        road = ET.parse(self.path/'road.xml')
+        road.find('Cross[Object_ID="20"]').attrib.update(green='8',yellow='2',all_red='2')
+        road.write(self.path/'road.xml', encoding='utf-8')
         with self.engine() as e:
             e.get_state(initialize=True)
             e.step(25)
@@ -134,9 +138,16 @@ class Issue24(unittest.TestCase):
             self.assertLess(max(a-b for a, b in zip(speeds, speeds[1:])), 6, speeds)
             self.assertLessEqual(speeds[-1], 1, speeds)
             self.assertTrue(all(a >= b for a, b in zip(speeds[4:], speeds[5:])), speeds)
-            self.assertGreater(vehicle(e.step(2), 1)['speed'], speeds[-1])
+            # After the signal changes, allow a reaction step and the lead car to start.
+            for _ in range(3):
+                moving = vehicle(e.step(), 1)
+                if moving['speed'] > speeds[-1]:
+                    break
+            self.assertGreater(moving['speed'], speeds[-1])
+            self.assertEqual([p['color'] for c in e.get_signals()['signals'] for p in c['phases']
+                              if any(a['link_id'] == 76 for a in p['approaches'])], ['G'])
 
-        # With the corrected connector speed the normal green starts just before a full stop.
+        # The normal green starts after braking to a stop.
         # Extend the other phases to verify a sustained stop without repeated starts.
         with self.engine() as e:
             e.get_state(initialize=True)
@@ -159,7 +170,16 @@ class Issue24(unittest.TestCase):
             for link in (2, 4):
                 e.set_demand(link, 0, 1)
             self.assertEqual(vehicle(e.step(34), 1)['link_id'], 76)
-            self.assertTrue(any(vehicle(e.step(), 1)['in_cross'] for _ in range(8)))
+            # The 8-second green starts at step 36. The turn may still have
+            # to yield until the preceding vehicle clears its connector.
+            for _ in range(9):
+                signal = next(p for c in e.get_signals()['signals'] for p in c['phases']
+                              if any(a['link_id'] == 76 for a in p['approaches']))
+                if vehicle(e.step(), 1)['in_cross']:
+                    self.assertEqual(signal['color'], 'G')
+                    break
+            else:
+                self.fail('missed the first green on the isolated approach')
 
     def test_14_missed_lane_change(self):
         self.scene('junction')

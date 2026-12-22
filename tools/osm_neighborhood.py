@@ -730,7 +730,7 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                                                   if key in road['endpoints'] and 'name' in road['tags']}) > 1,
                               signal=dict(source='原始数据' if signals else '试跑默认值',
                                           tagged_nodes=([key] if direct else []) + nearby,
-                                          tagged=signals, policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if signals else '单车依次通过',
+                                          tagged=signals, policy='入口轮换' if signals else '按等待顺序避让冲突',
                                           reason='现场配时未知，使用试跑配时。' if signals else None), stop=tags.get('highway') == 'stop'))
 
         if key in midblock:
