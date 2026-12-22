@@ -136,7 +136,7 @@ async function checkMapSignals(page) {
     const links=[{id:1,lanes:1,points:[[-45,0],[5,0]],end_junction:2},
       {id:2,lanes:1,points:[[15,0],[65,0]],start_junction:2}];
     try {
-      const samples=[];
+      const samples=[], multiLane=[];
       selection=undefined;
       for (const view of [0,1,2]) {
         switchView(view>0,view===2);
@@ -169,11 +169,30 @@ async function checkMapSignals(page) {
         frame.signals=[{...signal,enabled:true,stage:'green',cycle_seconds:undefined}];
         values.push(sample());
         samples.push(values);
+
+        // One housing at the midpoint of the three lanes. A colored stop bar
+        // would also light up the outer lanes and fail the side samples.
+        frame.geometry={...frame.geometry,links:[{...links[0],lanes:3},links[1]]};
+        frame.signals=[{...signal,phases:[{...phase,color:'R',
+          approaches:[2,0,1].map(lane_id=>({...a,lane_id}))}]}];
+        drawMap();
+        viewport.zoom=4/mapFitScale;
+        drawMap();
+        const redAt=(offset)=>{
+          const [x,y]=mapToScreen(5,offset), k=ctx.getTransform().a;
+          const data=ctx.getImageData((x-13)*k,(y-6)*k,26*k,12*k).data;
+          for (let i=0;i<data.length;i+=4) {
+            if (data[i]>220 && data[i+1]<145 && data[i+2]<145) return true;
+          }
+          return false;
+        };
+        multiLane.push([-4,-15,-26].map(redAt));
       }
       const twin={...a,lane_id:1};
       const grouped=mapSignals([{...signal,phases:[{...phase,approaches:[a,twin,a]}]}]);
+      const split=mapSignals([{...signal,phases:[phase,{...phase,id:1,approaches:[twin]}]}]);
       frame.signals=[signal];
-      return {samples,heads:grouped.map(a=>a.head),light:approachLight(1,0),opposite:approachLight(2,0)};
+      return {samples,multiLane,heads:grouped.map(a=>a.head),centers:split.map(a=>a.centerLane),light:approachLight(1,0),opposite:approachLight(2,0)};
     } finally {
       ({frame,viewport,mapFitScale,selection}=saved);
       switchView(saved.layeredView,saved.spatialView);
@@ -181,7 +200,9 @@ async function checkMapSignals(page) {
     }
   });
   for (const row of result.samples) assert.deepEqual(row,['','R','G','Y','R','R','','R']);
+  for (const row of result.multiLane) assert.deepEqual(row,[false,true,false]);
   assert.deepEqual(result.heads,[false,true]);
+  assert.deepEqual(result.centers,[.5,1.5]);
   assert.equal(result.opposite,null);
   assert.equal(result.light.text,'红灯 · 路口 2 · 仿真周期 12 秒');
 }

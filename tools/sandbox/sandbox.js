@@ -738,6 +738,19 @@ function phaseDiagram(phase,geometry,ySign) {
   return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
 }
 
+// Keep separate phases stationary when they happen to show the same color.
+// The center is a fractional lane coordinate, measured from the left edge.
+function groupSignalLanes(lanes) {
+  const adjacent = (a,i) => lanes.get(`${a.link_id}/${i}`)?.phase === a.phase;
+  for (const a of lanes.values()) {
+    a.head = !adjacent(a,a.lane_id+1);
+    if (!a.head) continue;
+    let first = a.lane_id;
+    while (first>0 && adjacent(a,first-1)) first--;
+    a.centerLane = (first+a.lane_id+1)/2;
+  }
+}
+
 // "enabled" reports external control. Imported OSM cycles and native
 // fixed plans continue to gate traffic even without a manual controller.
 function mapSignals(signals) {
@@ -749,14 +762,11 @@ function mapSignals(signals) {
       if (!Object.hasOwn(colors,phase.color)) continue;
       for (const a of phase.approaches) {
         const key = `${a.link_id}/${a.lane_id}`;
-        lanes.set(key,{...a, color:phase.color, cross:j.cross_id, cycle});
+        lanes.set(key,{...a, phase, color:phase.color, cross:j.cross_id, cycle});
       }
     }
   }
-  // One head for adjacent lanes sharing a light, one bar per lane.
-  for (const a of lanes.values()) {
-    a.head = lanes.get(`${a.link_id}/${a.lane_id+1}`)?.color !== a.color;
-  }
+  groupSignalLanes(lanes);
   return [...lanes.values()];
 }
 
@@ -2563,27 +2573,60 @@ function drawVehicle(vehicle, center, selected, lanePixels, level, preview = fal
 
 const lightColors = {R:'#ff615d',Y:'#ffcc43',G:'#49ef94'};
 
-// A screen-space indicator at the outer end of the controlled lanes.
-// Keep its red/yellow/green order independent of camera rotation.
-function drawSignalHead([x0,y0],[x,y],color,pixels) {
-  const dx=x-x0, dy=y-y0, span=Math.hypot(dx,dy);
-  if (pixels<13 || span<7) {
-    const radius=Math.min(3,Math.max(1.2,pixels*.27));
-    circle(x,y,radius+.8,'#091821');
-    circle(x,y,radius,lightColors[color]);
-    return;
+// Anchor each housing to its lane group, with no leader or colored road stripe.
+// In crowded projections collapse the whole housing to a single lens in place.
+function drawSignalHeads(context,heads,pixels) {
+  if (!heads.length) return;
+  const radius = Math.min(3.75,1.65+pixels*.09);
+  const width = 8.4*radius, height = 3.55*radius;
+  const compact = new Set();
+  const overview = pixels < 8;
+  if (!overview) {
+    const ordered = heads.slice().sort((a,b)=>a.point[0]-b.point[0]);
+    for (let i=0; i<ordered.length; ++i) {
+      const a=ordered[i];
+      for (let j=i-1; j>=0; --j) {
+        const b=ordered[j];
+        if (a.point[0]-b.point[0] > width+3) break;
+        if (Math.abs(a.point[1]-b.point[1]) < height+3) {
+          compact.add(a.cross);
+          compact.add(b.cross);
+        }
+      }
+    }
   }
-  const r=Math.min(3.6,2+pixels*.05);
-  const offset=r*(2+2.6*Math.abs(dx)/span);
-  const cx=x+offset*dx/span, cy=y+offset*dy/span;
-  ctx.beginPath();
-  ctx.roundRect(cx-4.35*r,cy-1.8*r,8.7*r,3.6*r,1.1*r);
-  ctx.fillStyle='#08131c';
-  ctx.fill();
-  ctx.strokeStyle='#859dab';
-  ctx.lineWidth=1;
-  ctx.stroke();
-  ['R','Y','G'].forEach((c,i)=>circle(cx+(i-1)*2.65*r,cy,r,c===color?lightColors[c]:'#334651'));
+  context.save();
+  const disc=(x,y,r,ink)=>{
+    context.beginPath();
+    context.arc(x,y,r,0,2*Math.PI);
+    context.fillStyle=ink;
+    context.fill();
+  };
+  for (const head of heads) {
+    const {point:[x,y],color}=head;
+    const active=lightColors[color];
+    if (overview || compact.has(head.cross)) {
+      const r=Math.min(3.3,Math.max(1.6,pixels*.58));
+      disc(x,y,r+1.15,'#08131c');
+      disc(x,y,r,active??'#afc1cd');
+      continue;
+    }
+    context.beginPath();
+    context.roundRect(x-width/2,y-height/2,width,height,height*.44);
+    context.fillStyle='#0b151e';
+    context.fill();
+    context.strokeStyle='#97afbf';
+    context.lineWidth=1;
+    context.stroke();
+    for (const [i,lamp] of ['R','Y','G'].entries()) {
+      const cx=x+(i-1)*2.55*radius;
+      if (lamp===color) {
+        disc(cx,y,radius*1.28,active+'42');
+        disc(cx,y,radius,active);
+      } else disc(cx,y,radius*.87,active?'#354653':'#8298a6');
+    }
+  }
+  context.restore();
 }
 
 function drawCoordinateGrid(width,height,scale,ySign) {
@@ -2876,7 +2919,11 @@ function drawMap() {
   for (const v of fleet) layerAt(vehicleLevel(v)).vehicles.push(v);
   for (const approach of approaches) {
     const road = roads.get(approach.link_id);
-    if (road) layerAt(road.level).approaches.push(approach);
+    if (road && approach.head && approach.lane_id<road.link.lanes) {
+      const point = road.stripe(approach.centerLane).at(-1);
+      if (point[0]>=-20 && point[0]<=width+20 && point[1]>=-10 && point[1]<=height+10)
+        layerAt(road.level).approaches.push({point,color:approach.color,cross:approach.cross});
+    }
   }
   function highlight(focus, fill, color) {
     const road = roads.get(focus?.link_id), lane = focus?.lane_id;
@@ -2986,15 +3033,7 @@ function drawMap() {
       drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
         level, Boolean(moving), nativeLength);
     }
-    for (const approach of layer.approaches) {
-      const road = roads.get(approach.link_id);
-      if (!road) continue;
-      const bar = [road.stripe(approach.lane_id).at(-1), road.stripe(approach.lane_id+1).at(-1)];
-      const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
-      stroke(bar, thickness + 1, '#152731');
-      stroke(bar, thickness, lightColors[approach.color]);
-      if (approach.head) drawSignalHead(...bar,approach.color,lanePixels);
-    }
+    drawSignalHeads(ctx,layer.approaches,lanePixels);
   }
   drawWatchBadges(roads,at,width,height,vehicleLevel,fleet);
   // Fixed-size markers can be wider than the entire deck at overview scale.

@@ -602,11 +602,10 @@ function drawSpatialMap(scene,width,height) {
   for (const a of mapSignals(frame.signals)) {
     const road=byId.get(a.link_id), end=road?.edges.at(-1);
     if (!end) continue;
-    const fraction=1/road.link.lanes;
-    const left=mix(...end,a.lane_id*fraction), right=mix(...end,(a.lane_id+1)*fraction);
-    mark(left,right,Math.max(1.5,Math.min(4,pixels*.16)),parseInt(lightColors[a.color].slice(1),16));
-    if (a.head && visible(right) && !covers.some(f=>f.target.level>road.target.level &&
-        depthAt(f,right[0],right[1])>right[2])) heads.push([left,right,a.color]);
+    if (!a.head || a.lane_id>=road.link.lanes) continue;
+    const point=mix(...end,a.centerLane/road.link.lanes);
+    if (visible(point) && !covers.some(f=>f.target.level>road.target.level &&
+        depthAt(f,point[0],point[1])>point[2])) heads.push({point,color:a.color,cross:a.cross});
   }
 
   const pins=[], vehiclePoints=new Map(), cars=[];
@@ -699,7 +698,7 @@ function drawSpatialMap(scene,width,height) {
   }
 
   renderer.flush(width,height,extentZ+4*lane,shadows,pixels);
-  for (const head of heads) drawSignalHead(...head,pixels);
+  drawSignalHeads(ctx,heads,pixels);
   function nearestFace(x,y) {
     let nearest=null, depth=-Infinity;
     for (const face of faces) {
