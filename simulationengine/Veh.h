@@ -19,6 +19,7 @@ public:
     double BodyLengthM() const { return Veh_Type == 3 ? CoachLengthM : VEHICLE_LENGTH; }
     int merge_tail_cross = -1;
     const char* junction_wait = nullptr;
+    int blocking_vehicle = -1;
     int metered_since = -1;
     int junction_arrival = -1;
     bool junction_requested = false;

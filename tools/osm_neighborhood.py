@@ -1,6 +1,6 @@
 """Normalize OSM extracts and derive a directed, auditable sandbox road network."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 import json
 import math
 from pathlib import Path
@@ -14,6 +14,7 @@ MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_ELEMENTS = 300_000
 DEFAULT_ALLOW_UNMARKED_LEFT = True
 HIGHWAYS = set(DRIVABLE.split('|')) | {'service', 'road'}
+MAIN_ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'}
 DENIED = {'no', 'private'}
 DIRECTION = {
     'yes': (1,), 'true': (1,), '1': (1,), '-1': (-1,),
@@ -282,15 +283,23 @@ def extend_way(index, step, previous, refs, coords, nodes, references, bounds, p
     """Trace from the exact frame crossing out to the first verified terminal."""
     added, distance = [], 0.
     first = index
+    crossing = previous
     while 0 <= index < len(refs):
         ref, point = refs[index], coords[index]
         if type(ref) is not int or point is None:
             return None, '缺少框外 OSM 节点或坐标'
-        if inside(point, bounds) or (index != first and clip(previous, point, bounds)):
-            return None, '道路重新进入选框，无法确定独立端点'
         tags = nodes.get(ref, {}).get('tags', {})
         if tags_forbidden(tags) or tags.get('barrier'):
             return None, '框外存在通行限制'
+        # A verified excursion has two distinct frame crossings. Keep each
+        # local, even when the way returns via the same exterior vertex.
+        # A backtrack to the exact same gate is not an independent boundary.
+        reentry = clip(previous, point, bounds) if index != first else None
+        if reentry and project(reentry[0]) != project(crossing):
+            return dict(points=None, node=refs[index-step], length_m=round(distance, 1),
+                        reentry=True), None
+        if inside(point, bounds) or reentry:
+            return None, '原路在同一边界点折返，无法核实独立出入口'
         distance += math.hypot((point[0]-previous[0])*lon_scale, (point[1]-previous[1])*111195)
         if added is not None:
             if distance > MAX_EXTENSION_M or len(added) >= MAX_EXTENSION_POINTS:
@@ -358,6 +367,66 @@ def marked_crossings(nodes, ways, bounds, lon_scale):
         if layer is None and path.get('tunnel') not in (None, 'no'):
             layer = '-1'
         result[str(ref)] = dict(node=ref, point=position(ref), way=way, axis=axis, layer=layer)
+    return result
+
+
+def connected_ramps(roads, issues, ways, nodes, bounds, selected):
+    """Flood from retained carriageways along real, in-frame shared nodes."""
+    incident = defaultdict(list)
+    keep = set()
+    for i, road in enumerate(roads):
+        if not road['edges']:
+            continue
+        if road['tags']['highway'] in MAIN_ROADS:
+            keep.add(i)
+        for endpoint in road['endpoints']:
+            incident[endpoint].append(i)
+    queue = deque(keep)
+    while queue:
+        for endpoint in roads[queue.popleft()]['endpoints']:
+            for i in incident.pop(endpoint, ()):
+                if i not in keep:
+                    keep.add(i)
+                    queue.append(i)
+    # Classify excluded chains using the original node IDs. An external
+    # attachment is useful for diagnosis, never a turn in the cropped graph.
+    excluded = {r['way_id'] for i, r in enumerate(roads)
+                if i not in keep and r['tags']['highway'].endswith('_link')}
+    if not excluded:
+        return roads
+    ramps, external = {}, set()
+    for way in ways:
+        kind = way.get('tags', {}).get('highway')
+        refs = way.get('nodes')
+        if kind not in selected or not isinstance(refs, list):
+            continue
+        if kind in MAIN_ROADS:
+            for ref in refs:
+                point = coordinate(nodes.get(ref, {})) if type(ref) is int else None
+                if point and not inside(point, bounds):
+                    external.add(ref)
+        elif way['id'] in excluded:
+            ramps[way['id']] = [ref for ref in refs if type(ref) is int]
+    by_node = defaultdict(list)
+    for way, refs in ramps.items():
+        for ref in refs:
+            by_node[ref].append(way)
+    queue = deque(external.intersection(by_node))
+    outside = set()
+    while queue:
+        for way in by_node.pop(queue.popleft(), ()):
+            if way not in outside:
+                outside.add(way)
+                queue.extend(ramps[way])
+    result = []
+    for i, road in enumerate(roads):
+        if i in keep or not road['tags']['highway'].endswith('_link'):
+            result.append(road)
+        else:
+            reason = ('匝道链仅在框外与所选道路共享节点，已排除。' if road['way_id'] in outside else
+                      '匝道链在数据范围内未接入所选道路，已排除。')
+            issues.append(dict(kind='ramp', id=str(road['way_id']), point=road['points'][0],
+                               reason=reason))
     return result
 
 
@@ -588,6 +657,8 @@ def neighborhood(elements, bounds, *, allow_left=DEFAULT_ALLOW_UNMARKED_LEFT, so
                             shape = shape + added if side else added[::-1] + shape
                         completed.append(dict(node=extra['node'], length_m=extra['length_m'],
                                               side=side, at_crop=added is None))
+                        if extra.get('reentry'):
+                            completed[-1]['reentry'] = True
                     shape = [pt for j, pt in enumerate(shape) if not j or pt != shape[j-1]]
                     ends = tuple(f"outer:{extensions[node]['node']}:{node[4:]}" if node in extensions else node
                                  for node in ends)
@@ -668,6 +739,10 @@ def neighborhood(elements, bounds, *, allow_left=DEFAULT_ALLOW_UNMARKED_LEFT, so
             if crossings:
                 roads[-1]['crossings'] = list(crossings.values())
 
+    related = bool(selected & MAIN_ROADS) and all(
+        kind in MAIN_ROADS or kind.endswith('_link') for kind in selected)
+    if related:
+        roads = connected_ramps(roads, issues, ways, nodes, bounds, selected)
     if center_only and truncated:
         roads = connected_center(roads, project(((w+e)/2, (s+n)/2)), issues)
     incoming, outgoing, neighbors = defaultdict(list), defaultdict(list), defaultdict(set)
@@ -802,9 +877,11 @@ def neighborhood(elements, bounds, *, allow_left=DEFAULT_ALLOW_UNMARKED_LEFT, so
                 movements.append(movement)
 
     return dict(source=source, bounds=bounds, roads=roads, junctions=junctions, movements=movements,
+                excluded_ramps=sorted({i['id'] for i in issues if i['kind'] == 'ramp'}),
                 road_types=sorted(selected), road_type_counts=dict(type_counts),
                 reference_size=project((e, n)),
-                reference_paths=[[points[node] for node in run] for _, _, _, run in pieces],
+                reference_paths=([r['points'] for r in roads] if related else
+                                 [[points[node] for node in run] for _, _, _, run in pieces]),
                 issues=issues, attribution='© OpenStreetMap contributors', center_only=center_only,
                 complete_edges=complete_edges)
 

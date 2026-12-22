@@ -6,6 +6,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { test } = require('node:test');
 const { chromium } = require('playwright-core');
+const checkMesh = require('./check-mesh.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const evidence = path.join(root, 'build', 'verification', 'browser');
@@ -422,6 +423,7 @@ async function checkSpatialJoints(page) {
       id,lanes:1,points:[[-100,5],[100,5]]
     })),[]),-1));
     const records=[1,2].map(link_id=>Object.freeze({x:0,y:0,link_id,lane_id:0}));
+    checks.push(parallel.depthSlots.get(1)!==parallel.depthSlots.get(2));
     const close=fitTrafficBodies(records.map(v=>({...car(0,0),v})),10,parallel);
     checks.push(close.every((c,i)=>c.source===records[i] && c.fit>.5 &&
       Math.abs(c.v.y)<=2 && parallel.contains(c.v,c.v.x,c.v.y)));
@@ -448,7 +450,50 @@ async function checkSpatialJoints(page) {
     checks.push(gateCar.fit>0 && gateCar.fit*6<4);
     return checks;
   });
-  assert.deepEqual(result,Array(16).fill(true));
+  assert.deepEqual(result,Array(17).fill(true));
+}
+
+// A narrow off-ramp shares a deck mouth, turns alongside its outside
+// lane and then descends to a different street. Exercise the reverse merge too.
+async function checkRampMesh(page) {
+  for (const reverse of [false,true]) {
+    const road=(id,points,start,end,lanes,layer)=>({
+      id,segment_id:id,points:reverse?points.map(([x,y])=>[x,-y]).reverse():points,
+      lanes,layer,osm:{bridge:!!layer,way:id},movements:[],
+      start_junction:reverse?end:start,end_junction:reverse?start:end
+    });
+    const geometry={lane_width:4,directed_import:true,links:[
+      road(1,[[-80,0],[-4,0]],null,10,3,1),
+      road(2,[[4,0],[200,0]],10,null,3,1),
+      road(3,[[4,-2],[65,-3],[126,-4]],10,11,1,1),
+      road(4,[[132,-4],[190,-5]],11,null,1,0)
+    ],junctions:[{id:10,x:0,y:0},{id:11,x:129,y:reverse?4:-4}]};
+    const result=await page.evaluate(checkMesh,{geometry});
+    assert.ok(result.faces>0);
+    assert.deepEqual(result.failures,[]);
+    assert.deepEqual(result.contacts,[]);
+    const heights=await page.evaluate(g=>bridgeScene(deckLayout(g).geometry,-1).sections(3).map(s=>s[2]),geometry);
+    assert.equal(heights.at(reverse?-1:0),1);
+    assert.equal(heights.at(reverse?0:-1),0);
+    assert.ok(heights.some(z=>z>0 && z<1));
+    const bad=await page.evaluate(checkMesh,{geometry,frames:[[1,[{
+      id:17,link_id:2,lane_id:0,x:50,y:500
+    }]]]});
+    assert.equal(bad.failures[0].kind,'off_lane');
+    // An independent parallel street grazes a ramp before it reaches
+    // the ground. Also verify that the detector catches the unshifted case.
+    const taper={...geometry,links:[
+      road(1,[[-90,0],[-3,0]],null,10,2,1),
+      road(2,[[3,0],[100,0]],10,null,2,0),
+      road(3,[[-75,-7],[130,-7]],null,null,1,0)
+    ],junctions:[{id:10,x:0,y:0}]};
+    const raw=await page.evaluate(checkMesh,{geometry:{...taper,
+      links:taper.links.map(l=>({...l,segment_id:1}))}});
+    assert.ok(raw.contacts.length);
+    const adjusted=await page.evaluate(checkMesh,{geometry:taper});
+    assert.deepEqual(adjusted.failures,[]);
+    assert.deepEqual(adjusted.contacts,[]);
+  }
 }
 
 // The camera must change the visible surface, but never the simulated coordinates.
@@ -458,6 +503,7 @@ async function checkSpatialView(page) {
   await checkSpatialJoints(page);
   await checkViaductRendering(page);
   await checkDividedBridges(page);
+  await checkRampMesh(page);
   const checkControls = async (view, expected) => {
     await page.locator('#view-' + view).click();
     await page.waitForFunction(({view, expected}) => {

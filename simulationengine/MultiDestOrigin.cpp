@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Global.h"
 #include "MultiDestOrigin.h"
+#include "JunctionFlow.h"
 #include <random>
 #include <assert.h>
 
@@ -34,7 +35,11 @@ CMultiDestOrigin::CMultiDestOrigin(int Located_Link_ID, int Located_Cell_ID, int
 
 std::shared_ptr<Struct_Shortest_Path> CMultiDestOrigin::Get_Veh_SPI()
 {
-	return Get_Shortest_Path(Located_Link_ID, Get_End_Link());
+	const int dest = Get_End_Link();
+    auto path = Get_Shortest_Path(Located_Link_ID, dest);
+    if (!rotation.empty() && path && Link_Array[Located_Link_ID]->Explicit_Approach)
+        return DepartureRoute(std::move(path));
+    return path;
 }
 
 void CMultiDestOrigin::Set_Trial_Destinations(int straight, int left, int left_percent)

@@ -271,11 +271,20 @@ function spatialMesh(scene, plan=false) {
   }
   // Keep the clipping pass local, even on an imported city network.
   const ordered=surfaces.sort((a,b)=>a.left-b.left), nearby=new Set();
+  const coplanar=new Map();
   for (const f of ordered) {
     f.candidates=[];
     for (const prev of nearby) {
       if (prev.right+1e-6<f.left) {nearby.delete(prev);continue;}
       if (prev.top+1e-6<f.bottom || f.top+1e-6<prev.bottom) continue;
+      if (!plan && f.road && prev.road && f.id!==prev.id &&
+          f.heights[0]===f.heights[1] && prev.heights[0]===prev.heights[1] &&
+          f.heights[0]===prev.heights[0] && sharedArea(f,prev).length) {
+        for (const [a,b] of [[f.id,prev.id],[prev.id,f.id]]) {
+          if (!coplanar.has(a)) coplanar.set(a,new Set());
+          coplanar.get(a).add(b);
+        }
+      }
       if (prev.parts) f.candidates.push(...prev.parts);
       else f.candidates.push(prev);
       if (f.parts) prev.candidates.push(...f.parts);
@@ -312,6 +321,16 @@ function spatialMesh(scene, plan=false) {
   // Separate OSM approaches can share part of a lane before they meet.
   // Only build the lane footprint when two symbols would almost coincide.
   const lanes=new Map(scene.source.links.map(l=>[l.id,l.lanes])), paths=new Map();
+  // Keep ties local. Adjacent patches at a merge may have different OSM
+  // materials. Assign distinct depth slots below the markings in consistent
+  // lane-count order. Drawing and picking use the same vertices.
+  const depthSlots=new Map();
+  for (const id of [...coplanar.keys()].sort((a,b)=>lanes.get(a)-lanes.get(b)||a-b)) {
+    const used=new Set([...coplanar.get(id)].map(k=>depthSlots.get(k)));
+    let slot=0;
+    while (used.has(slot)) slot++;
+    depthSlots.set(id,slot);
+  }
   let test;
   function contains(v,x,y) {
     const key=v.in_cross ? 'j'+v.cross_id : v.link_id+'/'+v.lane_id;
@@ -334,7 +353,7 @@ function spatialMesh(scene, plan=false) {
   }
   const {borders,corners}=streetCorners(outlines,scene.nodes,scene.source.lane_width??10);
   const piers=plan?[]:bridgePiers(scene,strips,surfaces,corners,scene.source.lane_width??10);
-  scene.mesh={strips,joints,outlines,borders,corners,rails,contains,piers};
+  scene.mesh={strips,joints,outlines,borders,corners,rails,contains,piers,depthSlots};
   return scene.mesh;
 }
 
@@ -633,7 +652,8 @@ function drawSpatialMap(scene,width,height,layout,carsOnMap) {
   const roads=geometry.links.map(link=>{
     const sections=mesh.strips.get(link.id);
     const target={kind:'link',id:link.id,level:Number(link.layer)||0};
-    const bias=chosen('link',link.id)?3:link.truncated?2:link.completed?.length?1:0;
+    const slot=mesh.depthSlots.get(link.id)??0;
+    const bias=chosen('link',link.id)?3:(link.truncated?2:link.completed?.length?1:0)+.95*slot/(slot+1);
     const edges=sections.map(([a,b,z])=>{
       const ink=tint(link,link.heights ? z : Number(link.layer)||0);
       const left=pavement(a,z*rise,bias,0),right=pavement(b,z*rise,bias,link.lanes);

@@ -170,7 +170,7 @@ class NeighborhoodTests(unittest.TestCase):
         return data
 
     def test_short_signal_link_is_coordinated_without_adding_lights(self):
-        from neighborhood_compile import signal_slots
+        from neighborhood_compile import signal_offsets, signal_slots
         edges = {name: dict(target=target, lanes=lanes, gates=[(0, 0), (10, 0)])
                  for name, target, lanes in [('a', 'A', 3), ('b', 'A', 1), ('c', 'B', 1),
                                              ('d', 'B', 1), ('exit', 'C', 1)]}
@@ -182,10 +182,20 @@ class NeighborhoodTests(unittest.TestCase):
                    for k in 'ABC'}
         plan = signal_slots(crosses, moves, edges, ids)
         self.assertEqual(plan, {'A': {'a': 0, 'b': 1}, 'B': {'c': 1, 'd': 0}})
+        edges['d']['speed_mps'] = 8
+        for move in moves['A']:
+            move['lanes'] = [0]
+        offsets = signal_offsets(crosses, moves, edges, plan)
+        # The one-lane receiving link must be able to drain after either phase.
+        for slot in plan['A'].values():
+            lag = (slot*35+1+offsets['B']-offsets['A']) % 70
+            self.assertLess(min(lag, 70-lag), 30)
         crosses['B']['signal']['source'] = '手动配置'
+        self.assertFalse(any(signal_offsets(crosses, moves, edges, plan).values()))
         self.assertEqual(signal_slots(crosses, moves, edges, ids)['B']['d'], 1)
         del crosses['B']['signal']['source']
         edges['d']['gates'][1] = (120, 0)
+        self.assertFalse(any(signal_offsets(crosses, moves, edges, plan).values()))
         self.assertEqual(signal_slots(crosses, moves, edges, ids)['B']['d'], 1)
 
     def test_signal_defaults_follow_controlled_approaches_and_manual_plan(self):
@@ -259,6 +269,8 @@ class NeighborhoodTests(unittest.TestCase):
                 self.assertEqual(end['active_vehicles'],0)
                 self.assertEqual(end['exited_vehicles'],s['generated_vehicles'])
                 self.assertEqual(sum(end['exits_by_link'].values()),end['exited_vehicles'])
+                self.assertEqual(sum(end['generated_by_link'].values()),end['generated_vehicles'])
+                self.assertTrue(all(end['generated_by_link'].values()))
                 self.assertEqual({int(k) for k,v in end['exits_by_link'].items() if v},{5,7,9,11})
 
     def test_lane_rules_follow_signs_then_apply_right_hand_fallback(self):
@@ -383,6 +395,38 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertEqual(filtered['roads'][0]['completed'][0]['node'], 4)
         self.assertEqual(len(filtered['reference_paths']), 1)
         self.assertEqual(filtered['movements'], [])
+
+    def test_ramp_chains_require_a_real_connection(self):
+        coords = [(0, 0), (.001, 0), (.001, .001), (.002, .001),
+                  (.0005, -.001), (.0005, .001), (.0005, .002)]
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x,y) in enumerate(coords)]
+        ways = [dict(type='way', id=i, nodes=refs,
+                     tags=dict(highway='primary' if i == 10 else 'primary_link'))
+                for i, refs in enumerate([[0,1], [1,2], [2,3], [4,5], [5,6]], 10)]
+        result = neighborhood(nodes+ways, (-.003,-.003,.003,.003),
+                              road_types=['primary','primary_link'], complete_edges=True)
+        self.assertEqual([r['way_id'] for r in result['roads']], [10, 11, 12])
+        self.assertEqual(result['excluded_ramps'], ['13', '14'])
+        nodes.append(dict(type='node', id=7, lon=.0005, lat=.004))
+        ways[-1]['nodes'].append(7)
+        ways[0]['nodes'].append(7)
+        result = neighborhood(nodes+ways, (-.003,-.003,.003,.003),
+                              road_types=['primary','primary_link'], complete_edges=True)
+        self.assertEqual(result['excluded_ramps'], ['13', '14'])
+        self.assertEqual(sum('仅在框外' in i['reason'] for i in result['issues']), 2)
+
+    def test_same_link_trial_is_opt_in_only_when_through_routes_exist(self):
+        street = dict(name='local', edges=[dict(id='only', source='a', target='b')])
+        preview = dict(roads=[street], movements=[], junctions=[])
+        self.assertEqual(select_routes(preview)[0], {'only':['only']})
+        preview['roads'].append(dict(name='main', edges=[dict(id='in', source='c', target='j'),
+                                                       dict(id='out', source='j', target='d')]))
+        preview['junctions'].append(dict(id='j'))
+        preview['movements'].append(dict(enabled=True, source='in', target='out'))
+        self.assertTrue(boundary_options(preview)['entries'][0]['isolated'])
+        self.assertEqual(select_routes(preview)[0], {'in':['out']})
+        preview['boundary_assignments'] = [dict(entry='only', exits=['only'], rate=3)]
+        self.assertEqual(select_routes(preview), ({'only':['only']}, {'only':3}))
 
     def test_road_types_reuse_original_data_and_preserve_turn_rules(self):
         with TemporaryDirectory() as temp, closing(Sandbox(Path(temp) / 'engine.exe', data_dir=temp)) as sandbox:
@@ -635,6 +679,23 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertTrue(missing['roads'][0]['truncated'])
         self.assertFalse(boundary_options(missing)['entries'])
         self.assertIn('缺少', missing['roads'][0]['cut_reason'])
+
+    def test_reentry_preserves_distinct_gates_without_an_exterior_turn(self):
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i, (x,y) in enumerate(
+            [(.001,.001), (-.0003,.0015), (.001,.002)])]
+        way = dict(type='way', id=10, nodes=[0,1,2], tags=dict(highway='primary'))
+        def read():
+            return neighborhood(nodes+[way], (0,0,.003,.003), complete_edges=True)
+        data = read()
+        self.assertEqual(len(data['roads']), 2)
+        self.assertFalse(data['junctions'])
+        self.assertEqual(len(boundary_options(data)['entries']), 4)
+        for r in data['roads']:
+            self.assertFalse(r['truncated'])
+            self.assertTrue(r['completed'][0]['reentry'])
+            self.assertTrue(r['completed'][0]['at_crop'])
+        nodes[1]['tags'] = dict(barrier='gate')
+        self.assertFalse(boundary_options(read())['entries'])
 
     def test_completion_checks_the_whole_tail_after_distance_or_point_limit(self):
         bounds = (0, 0, .003, .003)

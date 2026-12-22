@@ -421,7 +421,12 @@ std::string HandleOpe(std::string msg, std::string addition)
                 item["last_tail_block_step"] = v->last_tail_block_step;
             }
             item["speed"] = v->Cur_Spd;
-            if (v->junction_wait && v->Cur_Spd == 0) item["junction_wait"] = v->junction_wait;
+            if (v->junction_wait && v->Cur_Spd == 0) {
+                item["junction_wait"] = v->junction_wait;
+                if (v->Current_Link_Index >= 0 && v->Current_Link_Index+1 < MAX_ROUTE_LENGTH)
+                    item["receiving_link_id"] = v->Current_Route_Array[v->Current_Link_Index+1];
+                if (v->blocking_vehicle >= 0) item["blocking_vehicle_id"] = v->blocking_vehicle;
+            }
             if (calibrated) {
                 const double pitch = v->is_in_cross ?
                     Cross_Lane_Array[v->cross_id][v->cross_lane_id]->Cell_Length_Coordinate * meters_per_coordinate :
@@ -465,6 +470,7 @@ std::string HandleOpe(std::string msg, std::string addition)
         state["offset"] = offset;
         state["vehicles"] = std::move(vehicles);
         boost::json::array origins(&snapshot);
+        boost::json::object generated(&snapshot);
         boost::json::object departures(&snapshot);
         for (int link_id = 0; link_id < G_Link_Number; ++link_id) {
             auto* link = Link_Array[link_id];
@@ -473,8 +479,10 @@ std::string HandleOpe(std::string msg, std::string addition)
             if (!link || !link->Is_Origin || link->Origin_Number != 1 || !link->Origin_Array[0] ||
                 link->Origin_Array[0]->Online_Flag || link->Origin_Array[0]->Is_Real) continue;
             origins.push_back(boost::json::object{{"link_id", link_id}, {"vehicles_per_minute", link->Origin_Array[0]->Demand}});
+            if (link->Explicit_Layout) generated[std::to_string(link_id)] = link->Origin_Array[0]->generated_count;
         }
         state["editable_origins"] = std::move(origins);
+        if (!generated.empty()) state["generated_by_link"] = std::move(generated);
         if (!departures.empty()) state["exits_by_link"] = std::move(departures);
         SendOpeMsg(boost::json::serialize(state), "handleope");
     }
@@ -664,7 +672,7 @@ std::string HandleOpe(std::string msg, std::string addition)
             const auto id=ope_args.at("Cross").as_int64();
             if (id<0 || id>=G_Cross_Number || !Cross_Array[id]) throw std::invalid_argument("Invalid junction");
             auto* cross=Cross_Array[id];
-            if (!cross->Explicit_Signal_Approaches || (simu_time-cross->Signal_Epoch)%cross->CycleTime()!=0)
+            if (!cross->Explicit_Signal_Approaches || (simu_time && (simu_time-cross->Signal_Epoch)%cross->CycleTime()!=0))
                 throw std::invalid_argument("Expected the start of a signal cycle");
             const auto& values=ope_args.at("Green").as_array();
             if (values.size()!=cross->Explicit_Signal_Approaches) throw std::invalid_argument("Invalid cycle size");

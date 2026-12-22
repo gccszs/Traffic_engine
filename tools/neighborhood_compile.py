@@ -187,6 +187,66 @@ def signal_slots(crosses, moves_at, edges, edge_ids):
     return slots
 
 
+def signal_offsets(crosses, moves_at, edges, slots):
+    """Share the green of a short receiving link among competing feeders.
+
+    Offsets are elapsed cycle seconds at t=0. Keep manual plans untouched.
+    Score the whole incident group on each update so a second short link
+    cannot silently undo the first pair's coordination.
+    """
+    groups = defaultdict(list)
+    for node, plan in slots.items():
+        signal = crosses[node]['signal']
+        if len(plan) < 2 or signal.get('source') == '手动配置':
+            continue
+        green = signal['green']
+        phase = green + signal['yellow'] + signal['all_red']
+        period = len(plan) * phase
+        for move in moves_at[node]:
+            src, dst = move['source'], move['target']
+            edge = edges[dst]
+            other = edge['target']
+            if src not in plan or dst not in slots.get(other, {}) or other == node:
+                continue
+            nxt = crosses[other]['signal']
+            if (nxt.get('source') == '手动配置' or nxt['green'] != green or
+                    (green + nxt['yellow'] + nxt['all_red']) * len(slots[other]) != period):
+                continue
+            path = edge['gates']
+            length = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+            if length > 25:
+                continue
+            travel = max(1, round(length / min(8, edge['speed_mps'])))
+            delay = plan[src]*phase + travel - slots[other][dst]*(period//len(slots[other]))
+            weight = len(move['lanes']) / max(1, length * edge['lanes'] / 8)
+            group = (node, other, period, green, delay, weight)
+            groups[node].append(group)
+            groups[other].append(group)
+
+    offsets = dict.fromkeys(slots, 0)
+    for _ in range(4):
+        changed = False
+        for node, incident in groups.items():
+            period = incident[0][2]
+            def score(value):
+                benefit = 0.
+                for a, b, _, green, delay, weight in incident:
+                    lag = (delay + (value if b == node else offsets[b])
+                           - (value if a == node else offsets[a])) % period
+                    overlap = max(0, green - min(lag, period-lag))
+                    # The first seconds of green prevent spillback even for
+                    # a lightly used turn. Longer windows have diminishing value.
+                    benefit += weight * math.log1p(overlap)
+                return benefit
+            best = max(range(period), key=score)
+            if score(best) > score(offsets[node]) + 1e-8:
+                offsets[node] = best
+                changed = True
+        if not changed:
+            break
+    return offsets
+
+
 def compile_neighborhood(preview, output):
     if any('gates' not in edge for road in preview['roads'] for edge in road['edges']):
         prepare_gates(preview)
@@ -208,6 +268,7 @@ def compile_neighborhood(preview, output):
             moves_at[move['node']].append(move)
 
     slots = signal_slots(crosses, moves_at, edges, edge_ids)
+    offsets = signal_offsets(crosses, moves_at, edges, slots)
     options = boundary_options(preview)
     destinations, rates = select_routes(preview, options=options)
     trial_internal = options['internal']
@@ -226,6 +287,8 @@ def compile_neighborhood(preview, output):
         if signal.get('enabled', signal['tagged']):
             for field in ('green', 'yellow', 'all_red'):
                 cross.set(field, str(signal[field]))
+            if offsets[key]:
+                cross.set('cycle_offset', str(offsets[key]))
             for source, slot in sorted(slots[key].items(), key=lambda pair: pair[1]):
                 ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
         for move in moves_at[key]:

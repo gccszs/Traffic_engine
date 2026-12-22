@@ -356,7 +356,7 @@
   function explainBorder() {
     const mode = $('border').value;
     $('border-help').textContent = mode === 'complete' ?
-      '沿原路查到共享节点或端点。框外超过 150 米或 128 个折点时，车辆在选框边缘进出。紫色表示无法核实的路段。' :
+      '沿原路追踪至共享节点、端点或下一处入框点。框外超过 150 米、128 个折点或重新入框时，在框边进出。紫色表示缺少可靠通行依据。' :
       mode === 'keep' ? '紫色截断段可驶出，不生成来车。只有完整路段可作为入口。' :
       (screenshot ? '截图没有框外 OSM 节点。' : '') + '移除截断路段，保留靠近中心的连通路网。';
   }
@@ -370,6 +370,8 @@
     }
     if (!enabled && complete.disabled) $('border').value = osmBorder;
     complete.hidden = complete.disabled = enabled;
+    const keep = $('border').querySelector('[value="keep"]');
+    keep.hidden = keep.disabled = !enabled;
     explainBorder();
     map.classList.toggle('is-image', enabled);
     $('tiles').hidden = $('coordinate').hidden = $('bounds').disabled = enabled;
@@ -624,6 +626,8 @@
     }
     $('types-all').onclick = () => select(() => true);
     $('types-main').onclick = () => select(type => grades.slice(0, 5).some(([id]) => id === type));
+    $('types-connected').onclick = () => select(type => type.endsWith('_link') ||
+      grades.slice(0, 6).some(([id]) => id === type));
     $('types-none').onclick = () => select(() => false);
     dialog.onchange = update;
     update();
@@ -635,7 +639,7 @@
       return false;
     }
     const types = chosen();
-    const changed = Object.keys(counts).some(key => types.includes(key) !== data.road_types.includes(key));
+    const changed = data.road_types.length!==types.length || types.some(key=>!data.road_types.includes(key));
     if (changed) {
       $('feedback').textContent = '正在按所选等级重建路网…';
       data = await apiPost('/api/roadnet/neighborhood/preview',
@@ -691,10 +695,13 @@
   function checkRoutes(){
     const active=assignments();
     const enabled=active.filter(r=>r.rate>0);
+    const same=enabled.filter(r=>r.exits.includes(r.entry)).length;
+    const trips=enabled.reduce((n,r)=>n+r.exits.length,0);
     const valid=active.length && active.some(r=>r.rate>0) &&
       active.every(r=>Number.isInteger(r.rate)&&r.rate>=0&&r.rate<=60);
     $('route-status').textContent=valid?'已启用 '+enabled.length+' 个入口 · 合计 '+
-      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分 · '+new Set(enabled.flatMap(r=>r.exits)).size+' 个出口':!routeRows.length && preview?.roads.some(road => road.truncated)
+      active.reduce((sum,r)=>sum+r.rate,0)+' 辆/分 · '+new Set(enabled.flatMap(r=>r.exits)).size+' 个出口'+
+      ' · 同段 '+same+' 对 · 跨段 '+(trips-same)+' 对':!routeRows.length && preview?.roads.some(road => road.truncated)
       ? '没有可发车的完整道路。请扩大选框。' : '至少保留一个有流量的可达入口，每分钟 0–60 辆。';
     $('run').disabled = $('start').disabled = busy || !valid;
     return valid;
@@ -705,12 +712,13 @@
       entries.length+' 个候选入口 · '+exits.length+' 个候选出口';
     $('route-help').textContent = internal ?
       '没有可达的边界入口，暂从完整路段内部发车。默认使用一个推断终点，可多选轮流前往。' :
-      '青色为入口，橙色为出口。每个入口默认 6 辆/分，车辆轮流前往所有勾选的可达出口。展开可多选，清空即停用该入口。';
+      '青色为入口，橙色为出口。每个入口默认 6 辆/分，车辆轮流前往所有勾选的可达出口。展开可多选，清空即停用该入口。' +
+      (entries.some(e=>e.isolated) ? '孤立同段行程默认停用，可展开勾选。' : '');
     routeRows=entries.map(entry=>{
       const row=document.createElement('div'),label=document.createElement('button');
       const dest=document.createElement('details'),rate=document.createElement('input');
       label.type='button';
-      label.textContent='入 R'+entry.link_id+' · '+entry.name;
+      label.textContent='入 R'+entry.link_id+' · '+entry.name+(entry.isolated?'（孤立同段）':'');
       const focus=()=>{
         const edge=preview.roads.flatMap(r=>r.edges).find(e=>e.id===entry.id);
         selected=edge?.points[0];
@@ -730,7 +738,7 @@
       const all=entry.reachable.length>1 ? checkbox('全选',false) : null;
       const choices=entry.reachable.map((id,index)=>{
         const out=byId.get(id);
-        const input=checkbox('出 R'+out.link_id+' · '+out.name,!internal || index===0);
+        const input=checkbox('出 R'+out.link_id+' · '+out.name,!entry.isolated && (!internal || index===0));
         input.value=id;
         return input;
       });
@@ -1027,6 +1035,8 @@
     const directed = data.roads.reduce((count, road) => count + road.edges.length, 0);
     const named = data.junctions.filter(j => j.arms >= 3 && j.named_crossing).length;
     $('feedback').textContent = directed ? (data.boundaries.internal ? '已生成预览，使用推断的内部起终点。' : '已生成街区预览。') : '选区内没有完整的可用路段，请扩大选框或更换区域。';
+    if (data.excluded_ramps?.length) $('feedback').textContent +=
+      ' 已排除框内未接入所选道路的匝道（OSM）' + data.excluded_ramps.join('、') + '。';
     if (data.automatic && data.issues.some(issue => issue.kind === 'layer')) {
       $('feedback').textContent += ' 检测到疑似跨层道路，已单独识别。请用 OSM 核对桥隧和匝道。';
     }
