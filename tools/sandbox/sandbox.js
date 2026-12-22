@@ -2839,6 +2839,7 @@ function drawMap() {
   const marking=(points,ink)=>fillPolygon(points.map(p=>at(...p)),roadCSS[ink]);
   const visibleRoad=(a,b,margin)=>Math.min(a[0],b[0])<=width+margin && Math.max(a[0],b[0])>=-margin &&
     Math.min(a[1],b[1])<=height+margin && Math.max(a[1],b[1])>=-margin;
+  const junctionPaths=new Map();
   for (const layer of ordered) {
     const {level} = layer;
     const pavement = '#56636b';
@@ -2858,6 +2859,7 @@ function drawMap() {
         ctx.fillStyle = fill;
         ctx.fill(path);
       }
+      junctionPaths.set(junction.id,path);
       hitTargets.push({kind:'junction', id:junction.id, level, path, center,
         radius: Math.max(5, ...edges.map(p => Math.hypot(p[0] - center[0], p[1] - center[1])))});
     }
@@ -2878,7 +2880,8 @@ function drawMap() {
       const center=at(...pivot);
       if (!visibleRoad(center,center,lanePixels)) continue;
       const path=fillPolygon([pivot,...arc].map(p=>at(...p)),surface(selected('junction',id)?paintColors.selected:paintColors.road));
-      hitTargets.push({kind:'junction',id,level,path,center,radius:lanePixels});
+      // One hit target per junction, including the rounded approaches.
+      junctionPaths.get(id)?.addPath(path);
     }
     for (const rim of mesh.borders) {
       if (rim.a[2]!==level) continue;
