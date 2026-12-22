@@ -316,6 +316,68 @@ async function checkViaductRendering(page) {
   for (const [key,value] of Object.entries(result)) assert.equal(value,true,key);
 }
 
+async function checkDividedBridges(page) {
+  const checks=await page.evaluate(()=>{
+    const deck=(id,points,lanes=3,layer=1)=>({
+      id,segment_id:id,points,lanes,layer,osm:{bridge:true,way:id},movements:[]
+    });
+    // Opposite directions with separate OSM nodes, different sampling and
+    // a layer change. The two 10.5 m carriageways have only 6 m between axes.
+    const a=deck(1,[[0,0],[40,0],[90,0]]), b=deck(2,[[90,6],[0,6]]);
+    const c=deck(3,[[110,0],[152,2],[210,7]],3,2);
+    const d=deck(4,[[210,13],[162,9],[110,6]],2,2);
+    a.end_junction=c.start_junction=7;
+    d.end_junction=b.start_junction=8;
+    a.movements.push({target:3,lanes:[0,1,2],turn:'through'});
+    const geometry={directed_import:true,lane_width:3.5,links:[a,b,c,d],
+      junctions:[{id:7,x:100,y:0},{id:8,x:100,y:6}]};
+    const original=JSON.stringify(geometry);
+    const layout=deckLayout(geometry), scene=bridgeScene(layout.geometry,-1);
+    const native=[{link_id:1,lane_id:0,x:40,y:-1.75},{link_id:2,lane_id:0,x:40,y:7.75},
+      {in_cross:true,cross_id:7,cross_lane_id:0,x:100,y:-1.75}];
+    const cars=layout.fleet(native);
+    function clear(mesh,vehicles) {
+      const faces=id=>mesh.strips.get(id).slice(1).map(([p,q],i)=>{
+        const [u,v]=mesh.strips.get(id)[i];
+        return planFace([u,p,q,v],0);
+      });
+      const side=(a,b,j)=>[...faces(a),...faces(b),planFace(mesh.joints.get(j),0)];
+      const other=side(2,4,8);
+      return side(1,3,7).every(f=>other.every(g=>!sharedArea(f,g).length)) &&
+        vehicles.every(v=>mesh.contains(v,v.x,v.y));
+    }
+    function unchanged(neighbor) {
+      const test=deckLayout({...geometry,links:[a,neighbor]}).geometry.links[0];
+      return test.points[0][1]===5.25 && test.deckEdge[0][1]===-5.25;
+    }
+    // Only one half passes over another street as the divided bridge
+    // comes down. Independent landing heights would overlap in 2.5D.
+    const landing=bridgeScene(deckLayout({...geometry,links:[
+      {...deck(10,[[0,0],[120,0]],2),end_junction:20},
+      {...deck(11,[[120,8],[0,8]],2),start_junction:21},
+      {id:12,lanes:1,points:[[130,0],[200,0]],start_junction:20},
+      {id:13,lanes:1,points:[[200,8],[130,8]],end_junction:21},
+      {id:14,lanes:1,points:[[114,-20],[114,1]]}
+    ],junctions:[{id:20,x:125,y:0},{id:21,x:125,y:8}]}).geometry,-1);
+    return {
+      plan:clear(planMesh(scene.plan),cars),
+      oblique:clear(planMesh(scene.geometry),scene.fleet(cars)),
+      spatial:clear(spatialMesh(scene),cars),
+      landings:landing.nodes.get(20).z>0 && landing.nodes.get(20).z===landing.nodes.get(21).z,
+      widths:layout.geometry.links.every(link=>link.points.every(([x,y],i)=>{
+        const [u,v]=link.deckEdge[i];
+        return Math.abs(Math.hypot(u-x,v-y)-link.lanes*3.5)<.01;
+      })),
+      picking:cars.slice(0,2).every((v,i)=>Math.abs(layout.translate(v.link_id,v.x,v.y,true)[1]-native[i].y)<1e-6),
+      independent:unchanged({...b,layer:2}) && unchanged({...b,points:b.points.slice().reverse()}) &&
+        unchanged(deck(7,[[200,6],[90,6]])) &&
+        unchanged(deck(5,[[90,15],[0,15]])) && unchanged(deck(6,[[40,45],[40,-45]])),
+      immutable:original===JSON.stringify(geometry)
+    };
+  });
+  for (const [key,ok] of Object.entries(checks)) assert.ok(ok,'divided bridge '+key);
+}
+
 // A ramp may start above another road before the OSM bridge tag begins.
 // Verify the actual mesh, including the walls and the space between cars.
 async function checkSpatialJoints(page) {
@@ -395,6 +457,7 @@ async function checkSpatialView(page) {
   await checkRoadPaint(page);
   await checkSpatialJoints(page);
   await checkViaductRendering(page);
+  await checkDividedBridges(page);
   const checkControls = async (view, expected) => {
     await page.locator('#view-' + view).click();
     await page.waitForFunction(({view, expected}) => {
