@@ -126,7 +126,7 @@ def planar_network(paths, width, height, issues, center_only):
         if len(outgoing) < 2:
             continue
         junctions.append(dict(id=node, point=point, arms=len(outgoing),
-                              signal=dict(tagged=False, source='试跑默认值', policy='单车依次通过')))
+                              signal=dict(tagged=False, source='试跑默认值', policy='按等待顺序避让冲突')))
         for reverse in outgoing:
             x, y = (point[0]-reverse['points'][1][0], point[1]-reverse['points'][1][1])
             options = {}
@@ -211,7 +211,7 @@ def review_screenshot(base, reviews, connections):
             raise ValueError('多个连接无法收敛到同一位置，请检查截图端点。')
         node_id = f'img-node-{len(junctions) + 1}'
         junctions.append(dict(id=node_id, point=point, arms=len(group),
-                              signal=dict(tagged=False, source='试跑默认值', policy='单车依次通过')))
+                              signal=dict(tagged=False, source='试跑默认值', policy='按等待顺序避让冲突')))
         for side, road_id in group:
             edge = edges[road_id]
             road = roads[road_id]

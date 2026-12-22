@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include "CoachTrial.h"
+#include "JunctionFlow.h"
 #include "Mobil.h"
 #include "Cell.h"
 //#include "traffic.h"
@@ -344,6 +345,18 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
 
     // A later lane in the traversal may encounter a car that already moved.
     if (last_lane_change == simu_time) return;
+    junction_wait = nullptr;
+    if (Cell_ID == 0 && Current_Link_Index == 0 && Link_Array[Link_ID]->Explicit_Approach &&
+        Link_Array[Link_ID]->Is_Origin && Link_Array[Link_ID]->Start_Object->Object_Type == 'M' &&
+        !coach_trial.enabled && BoundaryQueueFull(*this)) {
+        if (metered_since < 0) metered_since = simu_time;
+        // Never postpone a departure indefinitely, even under sustained load.
+        if (simu_time - metered_since < 300) {
+            junction_wait = "boundary_queue";
+            Update_Loc_And_Spd(this, 0.);
+            return;
+        }
+    }
 
 	//2021.12 动态路径规划
 	const int reverse = Link_Array[Link_ID]->Next_UTurn_Link;
@@ -496,7 +509,15 @@ void CVeh::Drive_on_Dest_Lane(int Link_ID, int Lane_ID, int Cell_ID)
 	if (Able_To_Enter_Cross(Link_ID, Lane_ID, Cell_ID, Cur_Location))
 	{
 		int Cross_ID = Link_Array[Link_ID]->End_Object->Object_ID;
-		int Cross_Lane_ID = Choose_Cross_Lane(Cross_ID, Link_ID, Lane_ID);
+        if (Link_Array[Link_ID]->Explicit_Approach && !(coach_trial.enabled && Cross_ID == coach_trial.cross)) {
+            // Commit together once every approach has made its driving decision.
+            if (junction_arrival < 0) junction_arrival = simu_time;
+            junction_requested = true;
+            // Do not discard this tick's usable approach speed at the stop line.
+            Update_Loc_And_Spd(this,Cur_Speed);
+            return;
+        }
+        int Cross_Lane_ID = Choose_Cross_Lane(Cross_ID, Link_ID, Lane_ID);
 		if (Cross_Lane_ID >= 0 && Have_Space_Next_Link(Cross_ID, Cross_Lane_ID))
 		{
 			Enter_Cross(Link_ID, Lane_ID, Cell_ID, Cross_Lane_ID);
@@ -790,6 +811,7 @@ bool CVeh::Leave_Net_Or_Not(int Link_ID, int Lane_ID, int Start_Cell_ID, int End
 		extern std::mutex out_vehicle_number;
 		std::unique_lock<std::mutex> lck(out_vehicle_number);
 		Out_Veh_Number++;
+        ++Link_Array[Link_ID]->Dest->exited_count;
 		lck.release()->unlock();
 
 #ifdef _DEBUG
@@ -858,26 +880,6 @@ int CVeh::Choose_Cross_Lane(int Cross_ID, int Current_Link_ID, int Current_Lane_
 	if (Current_Link_Index < 0 || Current_Link_Index >= MAX_ROUTE_LENGTH - 2) return -1;
 	Next_Link_ID = Current_Route_Array[Current_Link_Index + 1];
 	if (Next_Link_ID < 0 || Next_Link_ID >= G_Link_Number || !Link_Array[Next_Link_ID]) return -1;
-	if (Link_Array[Current_Link_ID]->Explicit_Approach)
-	{
-		const int after = Current_Route_Array[Current_Link_Index + 2];
-		int best = -1, distance = INT_MAX;
-		for (int i : candidates)
-		{
-			const auto* lane = Cross_Lane_Array[Cross_ID][i];
-			if (lane->Start_Link_ID != Current_Link_ID || lane->Start_Lane_ID != Current_Lane_ID ||
-				lane->End_Link_ID != Next_Link_ID) continue;
-			if (after >= 0 && Link_Array[Next_Link_ID]->Explicit_Approach &&
-				!Allows_Explicit_Turn(Next_Link_ID, lane->End_Lane_ID, after)) continue;
-			const int difference = std::abs(lane->End_Lane_ID - Current_Lane_ID);
-			if (difference < distance && Have_Space_In_Target_Lane(Next_Link_ID, lane->End_Lane_ID, 0))
-			{
-				best = i;
-				distance = difference;
-			}
-		}
-		return best;
-	}
 	Turn_Direction = Get_Turn_Direction(Current_Link_ID, Next_Link_ID);
 
 	if (Turn_Direction == 1 || Link_Array[Current_Link_ID]->Next_UTurn_Link == Next_Link_ID)
@@ -932,19 +934,6 @@ bool CVeh::Have_Space_Next_Link(int Front_Cross_ID, int Front_Cross_Lane_ID)
             return true;
         }
     }
-	if (Cross_Array[Front_Cross_ID]->Cross_type == EXPLICIT_MOVEMENT_CROSS)
-	{
-		const auto* connector = Cross_Lane_Array[Front_Cross_ID][Front_Cross_Lane_ID];
-		if (Explicit_Signal_Color(connector->Start_Link_ID, simu_time) != 'G') return false;
-		// Imported intersections yield to existing vehicles in any connector.
-		for (int i = 0; i < Cross_Array[Front_Cross_ID]->Cross_Lane_Number; ++i)
-		{
-			const auto* lane = Cross_Lane_Array[Front_Cross_ID][i];
-			for (int cell = 0; cell < lane->Cell_Number; ++cell)
-				if (lane->Cross_Lane_Cell[cell]->IsVehInCell()) return false;
-		}
-		return Have_Space_In_Target_Lane(connector->End_Link_ID, connector->End_Lane_ID, 0);
-	}
 	const auto* movement = Cross_Lane_Array[Front_Cross_ID][Front_Cross_Lane_ID];
 	if (Link_Array[movement->Start_Link_ID]->Next_UTurn_Link == movement->End_Link_ID &&
 		!Have_Space_In_Target_Lane(movement->End_Link_ID, movement->End_Lane_ID, 0)) return false;
@@ -1253,7 +1242,23 @@ void CVeh::Enter_Link(int Cross_id, int Cell_ID, int Cross_Lane_ID)
 	{
 		//move vehicle to the j th cell in the lane of next link.
 		p = Delete_Current_Cross_Cell_Veh(Cross_id, Cross_Lane_ID, Cell_ID);
-		Move_Veh_on_Link(p, next_link, next_line, 0);
+        const auto* path = Cross_Lane_Array[Cross_id][Cross_Lane_ID];
+        const bool explicitFlow = Cross_Array[Cross_id]->Cross_type == EXPLICIT_MOVEMENT_CROSS &&
+            !(coach_trial.enabled && Cross_id == coach_trial.cross);
+        const double pitch = path->Cell_Length_Coordinate / Pixel_Per_Cell;
+        int entry = 0;
+        double speed = pitch;
+        if (explicitFlow) {
+            // Carry the unused part of the tick into the receiving lane.
+            // Never jump a leader or cross a second junction in one tick.
+            const int last = Lane_Array[next_link][next_line]->Cell_Number-1;
+            const int scan = std::min(last, int(Cur_Spd*pitch)+VEHICLE_LENGTH);
+            const auto* leader = Get_Front_Veh_on_Link(next_link,next_line,0,scan);
+            const int gap = leader ? std::max(0,leader->Cell_Loc-VEHICLE_LENGTH) : last;
+            entry = std::clamp(int((Cell_ID+Cur_Spd-path->Cell_Number)*pitch), 0, gap);
+            speed = std::min(Cur_Spd*pitch,double(gap));
+        }
+        Move_Veh_on_Link(p, next_link, next_line, entry);
         if (coach_trial.enabled) merge_tail_cross = Cross_id;
 
 		Clear_Dest_Lane_Array();
@@ -1263,8 +1268,7 @@ void CVeh::Enter_Link(int Cross_id, int Cell_ID, int Cross_Lane_ID)
 		Veh_State = 0;  //enter link, then change the state into 0
 		Current_Link_Index++;
 		Receive_Guidance = -1;
-		Cur_Spd = std::min({double(Max_Speed), double(Link_Array[next_link]->Limited_Speed),
-            Cross_Lane_Array[Cross_id][Cross_Lane_ID]->Cell_Length_Coordinate / Pixel_Per_Cell});
+        Cur_Spd = std::min({double(Max_Speed), double(Link_Array[next_link]->Limited_Speed), speed});
 		Re_Route_Flag = false;
 	}
 	else
@@ -1721,6 +1725,20 @@ void CVeh::Veh_in_Cross(int Cross_ID, int Cross_Lane_ID, int Cell_ID)
 {
 	
     const auto* lane = Cross_Lane_Array[Cross_ID][Cross_Lane_ID];
+    if (Cross_Array[Cross_ID]->Cross_type == EXPLICIT_MOVEMENT_CROSS &&
+        !(coach_trial.enabled && Cross_ID == coach_trial.cross)) {
+        // An explicit connector is reserved exclusively until the vehicle exits.
+        const int advance = ConnectorAdvance(*lane, Cur_Spd);
+        if (Cell_ID + advance >= lane->Cell_Number) {
+            Cur_Spd = advance;
+            Enter_Link(Cross_ID, Cell_ID, Cross_Lane_ID);
+            Detected_Flag = -1;
+        } else {
+            Veh_Run_in_Cross(Cross_ID, Cross_Lane_ID, Cell_ID, Cross_Lane_ID, Cell_ID + advance);
+            Cur_Spd = advance;
+        }
+        return;
+    }
     const int next_cell = Cell_ID + SPEED_IN_CROSS;
     CCell* Current_Cell = lane->Cross_Lane_Cell[Cell_ID];
     CCell* Prob_Next_Cell = next_cell < lane->Cell_Number ? lane->Cross_Lane_Cell[next_cell] : nullptr;

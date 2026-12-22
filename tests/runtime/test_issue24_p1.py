@@ -145,7 +145,7 @@ class P1Regression(unittest.TestCase):
         self.assertEqual(whole, run([row(1, 12)], resend=True))
         self.assertEqual(whole[-1][0], 1)
 
-    def ring_scene(self, first_length, reverse_zero_weight=False):
+    def ring_scene(self, first_length, reverse_zero_weight=False, gate=5):
         road, od = ET.Element('Data'), ET.Element('Data')
         corners = [(0,0),(300,0),(300,300),(0,300)]
         points = corners + [(x+650,y) for x,y in corners]
@@ -160,10 +160,11 @@ class P1Regression(unittest.TestCase):
         for i,(x,y) in enumerate(points):
             j = (i//4)*4 + (i+1)%4
             nx,ny = points[j]
-            end_x = x+first_length if i==0 else nx-(nx-x)//60
-            end_y = ny-(ny-y)//60
+            dx,dy = (nx-x)*gate//300, (ny-y)*gate//300
+            end_x = x+first_length if i==0 else nx-dx
+            end_y = ny-dy
             row(road,'Baseline',Path_ID=i,Point_Count=2,
-                Points=f'{x+(nx-x)//60} {y+(ny-y)//60},{end_x} {end_y}')
+                Points=f'{x+dx} {y+dy},{end_x} {end_y}')
             link = row(road,'Link', Object_ID=i,Object_Label=f'R{i}',Road_ID=i,Path_ID=i,
                        Lane_Number=1,Lane_Width=3,Explicit_Layout=1,Guidance_or_Not=0,
                        Is_Origin=int(i==7),Is_Dest=int(i==4),Is_Curve=0,Limited_Speed=16)
@@ -204,7 +205,9 @@ class P1Regression(unittest.TestCase):
         self.assertEqual(runs, [runs[0]]*3)
 
     def test_06_connector_speed_matches_native_displacement(self):
-        with EngineClient(EXE,self.ring_scene(35),seed=723) as engine:
+        # The former 5 m gates can now clear in a single tick. Use a longer
+        # connector to observe actual displacements over successive frames.
+        with EngineClient(EXE,self.ring_scene(35,gate=20),seed=723) as engine:
             previous = None
             measured = 0
             for _ in range(45):
@@ -215,7 +218,7 @@ class P1Regression(unittest.TestCase):
                     self.assertAlmostEqual(current['speed_mps'],distance, places=6)
                     measured += 1
                 previous = current
-            self.assertGreater(measured, 0)
+            self.assertGreaterEqual(measured, 2)
 
     def test_07_configured_green_lengths_wrap_at_cycle_boundary(self):
         variants = [('junction', self.scene('junction'), 0)]

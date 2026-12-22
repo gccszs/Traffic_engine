@@ -896,12 +896,13 @@
     if ($('category').value === 'turns') return movements.map(move => ({
       label: move.source + ' → ' + move.target,
       detail: ({left: '左转', through: '直行', right: '右转'})[move.turn] + '（' + move.provenance + '）。' +
-        (move.reason ?? '接入试跑。'), point: node(move.node)
+        (move.reason ?? (move.lane_rule ? (move.lane_rule === 'osm' ? 'OSM 标注' : '仿真规则') +
+          ' · 车道 ' + move.lanes.join('、') + '（从左侧 0 起）' : '接入试跑。')), point: node(move.node)
     }));
     if ($('category').value === 'signals') return junctions.map(junction => ({
       label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
       detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') +
-        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，单车依次通过。')
+        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，按等待顺序避让冲突，可同时通过互不冲突的车道。')
     }));
     return [
       ...issues.map(issue => ({label: issue.id, detail: issue.reason, point: issue.point})),
@@ -950,7 +951,9 @@
     };
     data.junctions.forEach((junction, index) => {
       const id = junction.id;
-      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled).map(m=>m.source)).size;
+      const defaults = junction.signal;
+      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled &&
+        (!defaults.approaches || defaults.approaches.includes(m.source))).map(m=>m.source)).size;
       const row = document.createElement('div'), locate = document.createElement('button');
       const label = document.createElement('label'), toggle = document.createElement('input');
       const total = document.createElement('output');
@@ -970,10 +973,10 @@
       if (nodes.length) label.title = 'OSM 信号节点 '+nodes.join('、');
       row.append(locate,label);
       const inputs = {};
-      for (const [key,name,value,min,max] of [['green','绿灯',8,5,300],['yellow','黄灯',2,1,30],['all_red','全红',2,1,30]]) {
+      for (const [key,name,min,max] of [['green','绿灯',5,300],['yellow','黄灯',1,30],['all_red','全红',1,30]]) {
         const field = document.createElement('input'), caption = document.createElement('label');
         field.type = 'number'; field.min = min; field.max = max; field.required = true;
-        field.value = value;
+        field.value = defaults[key];
         field.setAttribute('aria-label', '路口 '+index+' '+name+'秒数');
         caption.append(name+' / s',field);
         inputs[key] = field;
@@ -987,11 +990,12 @@
         for (const [key,input] of Object.entries(inputs)) {
           input.disabled = !enabled;
           change[key] = input.valueAsNumber;
-          if (!enabled) change[key] = key === 'green' ? 8 : 2;
+          if (!enabled) change[key] = defaults[key];
           duration += change[key];
         }
         total.textContent = !count ? '没有可用入口' : !enabled ? '未设灯' :
-          Object.values(inputs).every(input=>input.validity.valid) ? count+' 个入口 · 总周期 '+count*duration+' 秒' : '配时无效';
+          Object.values(inputs).every(input=>input.validity.valid) ?
+            count+' 个入口 · 总周期 '+count*duration+' 秒 · 每个进口红灯 '+(count*duration-change.green-change.yellow)+' 秒' : '配时无效';
         if (event) {
           signalChanges.set(id,change);
           summary();
@@ -1019,7 +1023,7 @@
     renderSignalEditor(data);
     showRoutes(data.boundaries);
     $('result').hidden = false;
-    $('left-help').hidden = Boolean(screenshot) && !data.automatic;
+    $('left-help').hidden = Boolean(screenshot);
     const directed = data.roads.reduce((count, road) => count + road.edges.length, 0);
     const named = data.junctions.filter(j => j.arms >= 3 && j.named_crossing).length;
     $('feedback').textContent = directed ? (data.boundaries.internal ? '已生成预览，使用推断的内部起终点。' : '已生成街区预览。') : '选区内没有完整的可用路段，请扩大选框或更换区域。';
@@ -1039,6 +1043,31 @@
     if (pane.clientHeight && $('result-map').getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
       pane.scrollTop += $('feedback').getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
     }
+  }
+
+  // Use the same lane order and OSM node coordinates as the running map.
+  // The two preview modes differ only in the trimming at junction gates.
+  const previewPaint=new WeakMap();
+  function previewMarkings(data,after) {
+    if (!previewPaint.has(data)) previewPaint.set(data,new Map());
+    const cache=previewPaint.get(data);
+    if (cache.has(after)) return cache.get(after);
+    const nodes=new Map(data.junctions.map(j=>[j.id,{id:j.id,x:j.point[0],y:j.point[1]}]));
+    const markings=new Map(),links=[];
+    for (const road of data.roads) for (const edge of road.edges) {
+      links.push({id:edge.id,lanes:edge.lanes,layer:road.layer,points:after?edge.gates:edge.points,
+        start_junction:nodes.get(edge.source)?.id,end_junction:nodes.get(edge.target)?.id,
+        osm:{turns:edge.lane_turns,lane_markings:road.tags?.lane_markings}});
+      for (const c of road.crossings??[]) {
+        if (!markings.has(c.node)) markings.set(c.node,{...c,links:[]});
+        markings.get(c.node).links.push(edge.id);
+      }
+    }
+    const g={lane_width:data.lane_width,directed_import:true,links,
+      junctions:[...nodes.values()],crossings:[...markings.values()]};
+    const paint=streetPaint(g,planMesh(g));
+    cache.set(after,paint);
+    return paint;
   }
 
   function paintResult() {
@@ -1084,15 +1113,21 @@
         ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : screenshot ? '#006ec9' : '#56c5ff';
         drawLine(ctx, path.points);
       });
+      const heads = [];
       for (const node of preview.junctions) {
+        if (signalEnabled(node)) {
+          heads.push({point:at(node.point),cross:node.id});
+          continue;
+        }
         ctx.beginPath();
         ctx.arc(...at(node.point), 3, 0, 2 * Math.PI);
-        ctx.fillStyle = signalEnabled(node) ? '#57efae' : '#ffa638';
+        ctx.fillStyle = '#ffa638';
         ctx.fill();
         ctx.strokeStyle = '#5b3815';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      drawSignalHeads(ctx,heads,(preview.lane_width??10)*scale);
       if (selected) {
         ctx.beginPath();
         ctx.arc(...at(selected), 8, 0, 2 * Math.PI);
@@ -1104,7 +1139,9 @@
       return;
     }
     const after = $('after').checked;
-    const junctionPoints = new Map();
+    const pixels=(preview.lane_width??10)*scale;
+    const paint=!preview.image_size && pixels>=4 ? previewMarkings(preview,after) : null;
+    const junctionPoints = new Map(), junctionLevels = new Map();
     previewHitPaths = [];
     const junctions = new Map(preview.junctions.map(j => [j.id, j]));
     ctx.lineCap = 'butt';
@@ -1122,7 +1159,7 @@
         const line = baseline.map(at);
         const edgeWidth = (preview.lane_width ?? 10) * edge.lanes * scale;
         const outer = roadStripe(line, -edgeWidth);
-        ctx.fillStyle = cropFill(road) ?? (road.layer === '0' ? '#40586a' : '#56677b');
+        ctx.fillStyle = cropFill(road) ?? pavementColor(road,'#40586a');
         ctx.beginPath();
         ctx.moveTo(...line[0]);
         [...line.slice(1), ...outer.slice().reverse()].forEach(point => ctx.lineTo(...point));
@@ -1131,11 +1168,21 @@
         ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : '#a8c1d0';
         ctx.lineWidth = 1;
         drawLine(ctx, line);
+        for (const mark of paint?.get(edge.id)??[]) {
+          if (pixels<mark.min) continue;
+          ctx.beginPath();
+          for (const point of mark.points) ctx.lineTo(...at(point));
+          ctx.closePath();
+          ctx.fillStyle=roadCSS[mark.ink];
+          ctx.fill();
+        }
         for (const [key, index] of [[edge.source, 0], [edge.target, line.length - 1]]) {
           const junction = junctions.get(key);
           if (!junction) continue;
           if (!junctionPoints.has(key)) junctionPoints.set(key, []);
           junctionPoints.get(key).push(line[index], outer[index]);
+          const level=Number(road.layer)||0;
+          junctionLevels.set(key,Math.max(level,junctionLevels.get(key)??level));
         }
       }
     }
@@ -1143,28 +1190,23 @@
       const point = at(j.point), edge = junctionPoints.get(j.id);
       if (edge?.length >= 3) {
         const outline = convexHull([...edge, point]);
-        ctx.fillStyle = '#40586a';
+        ctx.fillStyle = pavementColor(null,'#40586a',junctionLevels.get(j.id));
         ctx.beginPath();
         ctx.moveTo(...outline[0]);
         outline.slice(1).forEach(p => ctx.lineTo(...p));
         ctx.fill();
       }
     }
+    // No live phase in the editor. Show the same housing with neutral lenses.
+    const heads = [];
     for (const road of preview.roads) for (const edge of road.edges) {
       const junction = junctions.get(edge.target);
-      if (!junction) continue;
+      if (!junction || !signalEnabled(junction) ||
+          (junction.signal.approaches && !junction.signal.approaches.includes(edge.id))) continue;
       const line = (after ? edge.gates ?? edge.points : edge.points).map(at);
-      const outer = roadStripe(line, -(preview.lane_width ?? 10) * edge.lanes * scale);
-      ctx.strokeStyle = '#d9e8ed';
-      ctx.lineWidth = 1.5;
-      drawLine(ctx, [line.at(-1), outer.at(-1)]);
-      if (signalEnabled(junction)) {
-        ctx.beginPath();
-        ctx.arc(...outer.at(-1), 3.5, 0, 2 * Math.PI);
-        ctx.fillStyle = '#ffd070';
-        ctx.fill();
-      }
+      heads.push({point:roadStripe(line,-pixels*edge.lanes/2).at(-1),cross:junction.id});
     }
+    drawSignalHeads(ctx,heads,pixels);
     drawBoundaries(ctx,at);
     if (selected) {
       ctx.beginPath();

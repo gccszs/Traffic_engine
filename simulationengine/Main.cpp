@@ -1,6 +1,7 @@
 #include "DLLExport.h"
 #include "Global.h"
 #include "pch.h"
+#include "Dest.h"
 #include "CoachTrial.h"
 #include "TrafficSim.h"
 #include <fstream>
@@ -416,6 +417,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 item["last_tail_block_step"] = v->last_tail_block_step;
             }
             item["speed"] = v->Cur_Spd;
+            if (v->junction_wait && v->Cur_Spd == 0) item["junction_wait"] = v->junction_wait;
             if (calibrated) {
                 const double pitch = v->is_in_cross ?
                     Cross_Lane_Array[v->cross_id][v->cross_lane_id]->Cell_Length_Coordinate * meters_per_coordinate :
@@ -459,13 +461,17 @@ std::string HandleOpe(std::string msg, std::string addition)
         state["offset"] = offset;
         state["vehicles"] = std::move(vehicles);
         boost::json::array origins(&snapshot);
+        boost::json::object departures(&snapshot);
         for (int link_id = 0; link_id < G_Link_Number; ++link_id) {
             auto* link = Link_Array[link_id];
+            if (link && link->Explicit_Layout && link->Is_Dest && link->Dest)
+                departures[std::to_string(link_id)] = link->Dest->exited_count;
             if (!link || !link->Is_Origin || link->Origin_Number != 1 || !link->Origin_Array[0] ||
                 link->Origin_Array[0]->Online_Flag || link->Origin_Array[0]->Is_Real) continue;
             origins.push_back(boost::json::object{{"link_id", link_id}, {"vehicles_per_minute", link->Origin_Array[0]->Demand}});
         }
         state["editable_origins"] = std::move(origins);
+        if (!departures.empty()) state["exits_by_link"] = std::move(departures);
         SendOpeMsg(boost::json::serialize(state), "handleope");
     }
     else if (ope == "movevehicle") {
@@ -567,6 +573,9 @@ std::string HandleOpe(std::string msg, std::string addition)
             vehicle->Cur_Spd = vehicle->Last_Spd = 0;
             vehicle->Veh_State = 0;
             vehicle->Waiting_Time = 0;
+            vehicle->junction_wait = nullptr;
+            vehicle->metered_since = vehicle->junction_arrival = -1;
+            vehicle->junction_requested = false;
             vehicle->Receive_Guidance = -1;
             vehicle->Detected_Flag = -1;
             vehicle->Simutime_Passing_Detector_Middle = -1;

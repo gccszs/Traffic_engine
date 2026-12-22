@@ -8,4 +8,5 @@ public:
 
 	int Located_Link_ID;
 	int Located_Cell_ID;
+    int exited_count = 0;
 };
