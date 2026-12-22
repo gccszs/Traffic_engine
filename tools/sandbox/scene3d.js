@@ -46,6 +46,64 @@ function sharedArea(strip, other) {
   return inside.some((p,i) => i>1 && Math.abs(cross(inside[0],inside[i-1],p)) > 1e-6) ? inside : [];
 }
 
+// Opposite OSM axes can be closer than the two half widths. Limit how much
+// pavement each side extends towards the median, without narrowing lanes.
+// Use the tightest section of each link so its offset stays parallel through
+// bends. The junction gates below interpolate between successive offsets.
+function separateDecks(shifts,lane) {
+  const spans=[], landings=[];
+  for (const deck of shifts.values()) {
+    const {original,half}=deck;
+    const padding=half+lane/2;
+    for (let i=1;i<original.length;i++) {
+      const a=original[i-1], b=original[i], dx=b[0]-a[0], dy=b[1]-a[1];
+      const length=Math.hypot(dx,dy);
+      spans.push({deck,a,b,dx:dx/length,dy:dy/length,length,
+        left:Math.min(a[0],b[0])-padding,right:Math.max(a[0],b[0])+padding,
+        bottom:Math.min(a[1],b[1])-padding,top:Math.max(a[1],b[1])+padding});
+    }
+  }
+  // Measure the signed distance only where the two spans run alongside
+  // one another. The nearest point may be a vertex on either polyline.
+  function gap(s,[x,y]) {
+    x-=s.a[0]; y-=s.a[1];
+    const along=s.dx*x+s.dy*y;
+    return along>=0 && along<=s.length ? s.dx*y-s.dy*x : Infinity;
+  }
+  function matchEnds(s,t) {
+    if (s.a!==s.deck.original[0] || t.b!==t.deck.original.at(-1)) return;
+    const a=s.deck.start,b=t.deck.end;
+    if (a==null || b==null || a===b) return;
+    const dx=t.b[0]-s.a[0],dy=t.b[1]-s.a[1];
+    if (Math.abs(dx*s.dx+dy*s.dy)<lane) landings.push([a,b]);
+  }
+  const nearby=new Set();
+  for (const s of spans.sort((a,b)=>a.left-b.left)) {
+    for (const t of nearby) {
+      if (t.right<s.left) {nearby.delete(t);continue;}
+      const a=s.deck, b=t.deck;
+      if (a===b || a.level!==b.level || s.top<t.bottom || t.top<s.bottom ||
+          s.dx*t.dx+s.dy*t.dy>-.95) continue;
+      // End-to-end spans with no common longitudinal interval are unrelated.
+      const along=p=>s.dx*(p[0]-s.a[0])+s.dy*(p[1]-s.a[1]);
+      if (along(t.a)<=0 || along(t.b)>=s.length) continue;
+      const distance=Math.min(gap(s,t.a),gap(s,t.b),gap(t,s.a),gap(t,s.b));
+      const width=a.half+b.half;
+      if (!(distance>=0 && distance<width+lane)) continue;
+      matchEnds(s,t);
+      matchEnds(t,s);
+      if (distance>=width) continue;
+      // Leave a narrow median (about 56 cm for a 3.5 m lane). Never
+      // move the inner edge past the native baseline, even for coincident axes.
+      const ratio=Math.max(0,distance-.16*lane)/width;
+      a.inside=Math.min(a.inside,ratio*a.half);
+      b.inside=Math.min(b.inside,ratio*b.half);
+    }
+    nearby.add(s);
+  }
+  return landings;
+}
+
 // One-way OSM ways on a divided viaduct describe the carriageway centre.
 // Native cells instead use its left edge as the baseline. Reconcile them only
 // for display. A shared two-way way already uses the median as its baseline.
@@ -54,17 +112,29 @@ function deckLayout(source) {
   if (deckLayouts.has(source)) return deckLayouts.get(source);
   const lane=source.lane_width??10, counts=new Map(), shifts=new Map();
   for (const l of source.links) counts.set(l.segment_id,(counts.get(l.segment_id)??0)+1);
-  const links=source.links.map(link=>{
+  for (const link of source.links) {
     if (!source.directed_import || !link.osm?.bridge || !(Number(link.layer)>0) ||
-        link.lanes<2 || link.segment_id==null || counts.get(link.segment_id)!==1) return link;
+        link.lanes<2 || link.segment_id==null || counts.get(link.segment_id)!==1) continue;
     const original=link.points.filter(([x,y],i,a)=>!i||x!==a[i-1][0]||y!==a[i-1][1]);
-    if (original.length<2) return link;
+    if (original.length<2) continue;
     const half=link.lanes*lane/2;
-    const points=roadStripe(original,-half), deckEdge=roadStripe(original,half);
-    shifts.set(link.id,{original,points,deckEdge});
+    shifts.set(link.id,{original,half,inside:half,level:Number(link.layer),
+      start:link.start_junction,end:link.end_junction});
+  }
+  const deckLandings=separateDecks(shifts,lane);
+  const links=source.links.map(link=>{
+    const shift=shifts.get(link.id);
+    if (!shift) return link;
+    const {original,inside,half}=shift;
+    const points=roadStripe(original,-inside), deckEdge=roadStripe(original,2*half-inside);
+    // Picking and vehicle placement must use corresponding centre lines even
+    // when the displayed centre no longer coincides with the OSM axis.
+    shift.native=inside===half ? deckEdge : roadStripe(original,half);
+    shift.display=inside===half ? original : roadStripe(original,half-inside);
+    Object.assign(shift,{points,deckEdge});
     return {...link,points,deckEdge};
   });
-  const geometry=shifts.size ? {...source,links} : source;
+  const geometry=shifts.size ? {...source,links,deckLandings} : source;
   const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
   const ratio=(x,y,a,b)=>{
     const dx=b[0]-a[0],dy=b[1]-a[1];
@@ -73,8 +143,8 @@ function deckLayout(source) {
   function translate(id,x,y,inverse=false) {
     const shift=shifts.get(id);
     if (!shift) return [x,y];
-    const {original,points,deckEdge}=shift;
-    const line=inverse ? original : deckEdge;
+    const {original,points}=shift;
+    const line=inverse ? shift.display : shift.native;
     let nearest=Infinity,delta;
     for (let i=1;i<line.length;i++) {
       const t=ratio(x,y,line[i-1],line[i]);
@@ -283,6 +353,14 @@ function bridgeScene(geometry, ySign) {
       if (node.shared) node.z = node.shared;
       else if (node.transition && Math.abs(node.z)<Math.abs(level)*(1-gap/ramp)) node.z = level*(1-gap/ramp);
     }
+  }
+  // At paired bridge ends only one carriageway may cover a lower road.
+  // Share its clearance before limiting approach grades. Different heights
+  // here would project one carriageway across the median in the oblique view.
+  for (const [i,j] of geometry.deckLandings??[]) {
+    const a=nodes.get(i), b=nodes.get(j);
+    if (a?.transition && b?.transition && a.links.length===2 && b.links.length===2)
+      a.z=b.z=Math.max(a.z,b.z);
   }
   // A short approach cannot take a full storey of rise in a few metres.
   // Keep clearance at the crossing and share the remaining grade with the
