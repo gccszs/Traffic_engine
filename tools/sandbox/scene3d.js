@@ -46,6 +46,145 @@ function sharedArea(strip, other) {
   return inside.some((p,i) => i>1 && Math.abs(cross(inside[0],inside[i-1],p)) > 1e-6) ? inside : [];
 }
 
+// One-way OSM ways on a divided viaduct describe the carriageway centre.
+// Native cells instead use its left edge as the baseline. Reconcile them only
+// for display. A shared two-way way already uses the median as its baseline.
+const deckLayouts = new WeakMap();
+function deckLayout(source) {
+  if (deckLayouts.has(source)) return deckLayouts.get(source);
+  const lane=source.lane_width??10, counts=new Map(), shifts=new Map();
+  for (const l of source.links) counts.set(l.segment_id,(counts.get(l.segment_id)??0)+1);
+  const links=source.links.map(link=>{
+    if (!source.directed_import || !link.osm?.bridge || !(Number(link.layer)>0) ||
+        link.lanes<2 || link.segment_id==null || counts.get(link.segment_id)!==1) return link;
+    const original=link.points.filter(([x,y],i,a)=>!i||x!==a[i-1][0]||y!==a[i-1][1]);
+    if (original.length<2) return link;
+    const half=link.lanes*lane/2;
+    const points=roadStripe(original,-half), deckEdge=roadStripe(original,half);
+    shifts.set(link.id,{original,points,deckEdge});
+    return {...link,points,deckEdge};
+  });
+  const geometry=shifts.size ? {...source,links} : source;
+  const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+  const ratio=(x,y,a,b)=>{
+    const dx=b[0]-a[0],dy=b[1]-a[1];
+    return Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy||1)));
+  };
+  function translate(id,x,y,inverse=false) {
+    const shift=shifts.get(id);
+    if (!shift) return [x,y];
+    const {original,points,deckEdge}=shift;
+    const line=inverse ? original : deckEdge;
+    let nearest=Infinity,delta;
+    for (let i=1;i<line.length;i++) {
+      const t=ratio(x,y,line[i-1],line[i]);
+      const [u,v]=mix(line[i-1],line[i],t);
+      const d=(x-u)**2+(y-v)**2;
+      if (d>=nearest) continue;
+      nearest=d;
+      const [a,b]=mix(original[i-1],original[i],t), [p,q]=mix(points[i-1],points[i],t);
+      delta=inverse ? [a-p,b-q] : [p-a,q-b];
+    }
+    return [x+delta[0],y+delta[1]];
+  }
+
+  // Match the native explicit connector order. Interpolate between the two
+  // lane gates: a car changes reference frames gradually as it merges.
+  const connectors=new Map();
+  if (shifts.size) {
+    const byId=new Map(source.links.map(l=>[l.id,l])), affected=new Set();
+    for (const id of shifts.keys()) {
+      affected.add(byId.get(id).start_junction);
+      affected.add(byId.get(id).end_junction);
+    }
+    const gate=(link,laneId,end)=>{
+      const raw=link.points, i=end ? raw.length-1 : 0;
+      const a=raw[i],b=raw[i+(end?-1:1)];
+      const dx=b[0]-a[0],dy=b[1]-a[1];
+      const k=(end?-1:1)*lane*(laneId+.5)/(Math.hypot(dx,dy)||1);
+      const p=[a[0]+dy*k,a[1]-dx*k];
+      const shift=shifts.get(link.id);
+      if (!shift) return [p,p];
+      const j=end ? -1 : 0;
+      return [p,mix(shift.points.at(j),shift.deckEdge.at(j),(laneId+.5)/link.lanes)];
+    };
+    for (const l of [...source.links].sort((a,b)=>a.id-b.id)) {
+      const node=l.end_junction;
+      if (node==null || !affected.has(node)) continue;
+      if (!connectors.has(node)) connectors.set(node,[]);
+      for (const m of [...(l.movements??[])].sort((a,b)=>a.target-b.target)) {
+        const out=byId.get(m.target);
+        if (!out || out.start_junction!==node) continue;
+        for (const i of m.lanes) for (let j=0;j<out.lanes;j++) {
+          connectors.get(node).push([gate(l,i,true),gate(out,j,false)]);
+        }
+      }
+    }
+  }
+  function vehicle(v) {
+    if (!v.in_cross) {
+      if (!shifts.has(v.link_id)) return v;
+      const [x,y]=translate(v.link_id,v.x,v.y);
+      return {...v,x,y};
+    }
+    const path=connectors.get(v.cross_id)?.[v.cross_lane_id];
+    if (!path) return v;
+    const [[a,p],[b,q]]=path;
+    if (a===p && b===q) return v;
+    const t=ratio(v.x,v.y,a,b),[x,y]=mix(p,q,t);
+    return {...v,x,y};
+  }
+  let last,displayed;
+  const fleet=cars=>{
+    if (!shifts.size) return cars;
+    if (last!==cars) {last=cars; displayed=cars.map(vehicle);}
+    return displayed;
+  };
+  const layout={geometry,translate,fleet};
+  deckLayouts.set(source,layout);
+  return layout;
+}
+
+// Along a mapped ramp, keep the overlap with the through deck level, then
+// ease into the grade. Work uphill in either travel direction. Only surfaces
+// physically joined at the high end can extend the common landing.
+function rampProfile(profile,highNode,profiles,start,end,lane,knots) {
+  const {distances,points,strips,level,spans}=profile;
+  const length=distances.at(-1), low=Math.min(start,end), high=Math.max(start,end);
+  const uphill=d=>end>start ? d : length-d;
+  const deck=highNode?.links.filter(l=>Number(l.layer)===high && profiles.get(l.id)!==profile)??[];
+  const surfaces=deck.flatMap(l=>profiles.get(l.id)?.strips??[]);
+  if (highNode?.face) surfaces.push(highNode.face);
+  let landing=0;
+  for (const [i,strip] of strips.entries()) {
+    const [x,y]=points[i], [u,v]=points[i+1], len=distances[i+1]-distances[i];
+    for (const other of surfaces) {
+      const area=sharedArea(strip,other);
+      if (!area.length) continue;
+      const retreat=area.map(([a,b])=>length-uphill(distances[i]+((a-x)*(u-x)+(b-y)*(v-y))/len));
+      if (Math.min(...retreat)<lane*10) landing=Math.max(landing,...retreat);
+    }
+  }
+  let run=length-Math.min(length*.4,landing>0 ? landing+lane : 0);
+  // The lower road must be clear by the first independent crossing.
+  if (level>low && spans.length) {
+    const first=Math.min(...spans.flat().map(uphill));
+    const ratio=(level-low)/(high-low);
+    const t=.5-Math.sin(Math.asin(1-2*ratio)/3);
+    // A contact near a gate may be its own adjoining footprint. Do not
+    // force an entire storey of rise into the first few metres.
+    run=Math.min(run,Math.max(12*lane*(high-low),first/t));
+  }
+  for (let i=1;i<=12;i++) {
+    const d=uphill(run*(i/12));
+    if (d>0 && d<length && !distances.some(k=>Math.abs(k-d)<1e-6)) knots.add(d);
+  }
+  return d=>{
+    const t=Math.max(0,Math.min(1,uphill(d)/run));
+    return low+(high-low)*t*t*(3-2*t);
+  };
+}
+
 function bridgeScene(geometry, ySign) {
   if (lastBridgeScene?.source === geometry && lastBridgeScene.ySign === ySign) return lastBridgeScene;
   const lane = geometry.lane_width ?? 10;
@@ -58,7 +197,7 @@ function bridgeScene(geometry, ySign) {
     const level = Number(link.layer) || 0;
     const points = link.points.filter(([x,y],i,a) => !i || x !== a[i-1][0] || y !== a[i-1][1]);
     if (points.length < 2) continue;
-    const edge = roadStripe(points, (geometry.directed_import ? 1 : -1) * lane * link.lanes);
+    const edge = link.deckEdge ?? roadStripe(points, (geometry.directed_import ? 1 : -1) * lane * link.lanes);
     for (const [id,i] of [[link.start_junction,0], [link.end_junction,points.length-1]]) {
       if (id == null) continue;
       if (!nodes.has(id)) nodes.set(id, {level, shared:level, z:0, ends:[], links:[]});
@@ -88,6 +227,22 @@ function bridgeScene(geometry, ySign) {
     node.transition = ground.length===1 && elevated.length>0 && elevated.every(l=>
       (l.end_junction===j.id)!==(ground[0].end_junction===j.id) &&
       Math.sign(l.layer)===Math.sign(elevated[0].layer));
+    // A continuing viaduct sets the elevation of a merge or fork. Taking
+    // the minimum tag of all arms creates a dip at every lower ramp.
+    if (elevated.length && !ground.length && elevated.every(l=>l.osm?.bridge && Number(l.layer)>0)) {
+      const through = elevated.filter(a=>a.end_junction===j.id && elevated.some(b=>
+        b.start_junction===j.id && Number(a.layer)===Number(b.layer) &&
+        (a.osm.way===b.osm.way || a.movements?.some(m=>m.target===b.id && m.turn==='through'))));
+      if (through.length) node.shared=Math.max(...through.map(l=>Number(l.layer)));
+      else if (elevated.length===2 && elevated.some(l=>l.start_junction===j.id) &&
+               elevated.some(l=>l.end_junction===j.id)) {
+        // Across a tag change keep the shorter span level. The longer
+        // neighbour has room to absorb the grade without an abrupt step.
+        const length=l=>profiles.get(l.id).distances.at(-1);
+        node.shared=Number(elevated.slice().sort((a,b)=>length(a)-length(b))[0].layer);
+      }
+      node.z=node.shared;
+    }
     const hull = convexHull([...node.ends,[j.x,j.y]]);
     if (hull.length >= 3) {
       node.face = planFace(hull,node.shared);
@@ -161,6 +316,8 @@ function bridgeScene(geometry, ySign) {
     const startNode = nodes.get(link.start_junction), endNode = nodes.get(link.end_junction);
     const boundary = (d,other) => {
       if (!level) return 0;
+      if (link.osm?.bridge && other>0 && (other===level ||
+          (other>level && length<run*(other-level)))) return other;
       // A crop is not the foot of a bridge. Its continuation may still
       // run above the neighbouring carriageway beyond the visible edge.
       if (link.completed?.some(c=>c.at_crop && c.side===(d===0?0:1)) &&
@@ -175,7 +332,9 @@ function bridgeScene(geometry, ySign) {
     // back to zero at each OSM split used to cut through the lower road.
     const knots = new Set(distances);
     let height = d => start+(end-start)*d/length;
-    if (spans.length) {
+    if (link.osm?.bridge && level>0 && Math.min(start,end)>=0 && Math.max(start,end)>=level) {
+      if (start!==end) height=rampProfile(profile,start>end?startNode:endNode,profiles,start,end,lane,knots);
+    } else if (spans.length) {
       const first = Math.min(...spans.map(s=>s[0])), last = Math.max(...spans.map(s=>s[1]));
       const climb = Math.min(length*.5,Math.abs(level-start)*run);
       const drop = Math.min(length*.5,Math.abs(level-end)*run);
@@ -270,7 +429,7 @@ function bridgeScene(geometry, ySign) {
     for (const link of links) {
       const profile = profiles.get(link.id);
       if (!profile) continue;
-      const raised = lifted && link.deckEdge;
+      const raised = lifted && link.heights;
       const line = raised ? link.points : profile.points, edge = raised ? link.deckEdge : profile.edge;
       add([...line,...edge.slice().reverse()],profile.level);
       if (raised && profile.level>0) {
@@ -289,11 +448,18 @@ function bridgeScene(geometry, ySign) {
       y>=c.bottom && y<=c.top && test.isPointInPath(c.path,x,y));
   }
   const inPlan = masks(false), inScene = masks(true);
+  const vehicleLevel=v=>{
+    if (v.in_cross) return nodes.get(v.cross_id)?.level??0;
+    const profile=profiles.get(v.link_id);
+    if (!profile) return 0;
+    const h=profile.heightAt?.(v.x,v.y)??0;
+    return Math.max(profile.level,Math.floor(h+1e-6));
+  };
   let previous, projected;
   function fleet(vehicles) {
     if (vehicles === previous) return projected;
     projected = vehicles.map(v => {
-      const layer = (v.in_cross ? nodes.get(v.cross_id) : profiles.get(v.link_id))?.level ?? 0;
+      const layer = vehicleLevel(v);
       const [x,y] = v.in_cross ? onJunction(v.cross_id,v.x,v.y) : onRoad(v.link_id,v.x,v.y);
       const under = inPlan(v.x,v.y,layer) || inScene(x,y,layer);
       const displayed = {...v,x,y,under,level:layer};
@@ -310,8 +476,14 @@ function bridgeScene(geometry, ySign) {
     return profile.sections ??= profile.points.map((a,i) => [a,profile.edge[i],0]);
   };
   const crossings=geometry.crossings?.map(c=>({...c,point:onRoad(c.links[0],...c.point)}));
-  lastBridgeScene = {source:geometry, geometry:{...geometry,links,junctions,crossings}, ySign, onRoad, onJunction, fleet,
-    sections, roadHeight, nodes, inPlan};
+  const plan={...geometry,links:geometry.links.map(link=>{
+    const profile=profiles.get(link.id);
+    if (!profile?.heightAt) return link;
+    return {...link,points:profile.sections.map(s=>s[0]),deckEdge:profile.sections.map(s=>s[1]),
+      heights:profile.sections.map(s=>s[2])};
+  }),junctions:geometry.junctions.map(j=>({...j,z:nodes.get(j.id)?.z??0}))};
+  lastBridgeScene = {source:geometry, plan, geometry:{...geometry,links,junctions,crossings}, ySign, onRoad, onJunction, fleet,
+    sections, roadHeight, nodes, inPlan, vehicleLevel};
   return lastBridgeScene;
 }
 

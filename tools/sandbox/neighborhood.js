@@ -1141,7 +1141,7 @@
     const after = $('after').checked;
     const pixels=(preview.lane_width??10)*scale;
     const paint=!preview.image_size && pixels>=4 ? previewMarkings(preview,after) : null;
-    const junctionPoints = new Map();
+    const junctionPoints = new Map(), junctionLevels = new Map();
     previewHitPaths = [];
     const junctions = new Map(preview.junctions.map(j => [j.id, j]));
     ctx.lineCap = 'butt';
@@ -1159,7 +1159,7 @@
         const line = baseline.map(at);
         const edgeWidth = (preview.lane_width ?? 10) * edge.lanes * scale;
         const outer = roadStripe(line, -edgeWidth);
-        ctx.fillStyle = cropFill(road) ?? (road.layer === '0' ? '#40586a' : '#56677b');
+        ctx.fillStyle = cropFill(road) ?? pavementColor(road,'#40586a');
         ctx.beginPath();
         ctx.moveTo(...line[0]);
         [...line.slice(1), ...outer.slice().reverse()].forEach(point => ctx.lineTo(...point));
@@ -1181,6 +1181,8 @@
           if (!junction) continue;
           if (!junctionPoints.has(key)) junctionPoints.set(key, []);
           junctionPoints.get(key).push(line[index], outer[index]);
+          const level=Number(road.layer)||0;
+          junctionLevels.set(key,Math.max(level,junctionLevels.get(key)??level));
         }
       }
     }
@@ -1188,7 +1190,7 @@
       const point = at(j.point), edge = junctionPoints.get(j.id);
       if (edge?.length >= 3) {
         const outline = convexHull([...edge, point]);
-        ctx.fillStyle = '#40586a';
+        ctx.fillStyle = pavementColor(null,'#40586a',junctionLevels.get(j.id));
         ctx.beginPath();
         ctx.moveTo(...outline[0]);
         outline.slice(1).forEach(p => ctx.lineTo(...p));
