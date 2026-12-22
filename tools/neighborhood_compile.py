@@ -146,7 +146,10 @@ def compile_neighborhood(preview, output):
         if signal.get('enabled', signal['tagged']):
             for field, default in [('green', 8), ('yellow', 2), ('all_red', 2)]:
                 cross.set(field, str(signal.get(field, default)))
-            approaches = sorted({move['source'] for move in moves_at[key]}, key=edge_ids.get)
+            approaches = {move['source'] for move in moves_at[key]}
+            if 'approaches' in signal:
+                approaches.intersection_update(signal['approaches'])
+            approaches = sorted(approaches, key=edge_ids.get)
             for slot, source in enumerate(approaches):
                 ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
         for move in moves_at[key]:

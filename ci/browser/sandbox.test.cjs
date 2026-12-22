@@ -127,6 +127,65 @@ async function checkLayerOcclusion(page) {
     tunnel:true, junction:true, onDeck:true});
 }
 
+async function checkMapSignals(page) {
+  const result=await page.evaluate(()=>{
+    const saved={frame,viewport,mapFitScale,selection,layeredView,spatialView};
+    const a={link_id:1,lane_id:0,x:4.5,y:-5};
+    const phase={id:0,approaches:[a],color:'R'};
+    const signal={cross_id:2,stage:'fixed',cycle_seconds:12,enabled:false,phases:[phase]};
+    const links=[{id:1,lanes:1,points:[[-45,0],[5,0]],end_junction:2},
+      {id:2,lanes:1,points:[[15,0],[65,0]],start_junction:2}];
+    try {
+      const samples=[];
+      selection=undefined;
+      for (const view of [0,1,2]) {
+        switchView(view>0,view===2);
+        orbit.reset();
+        frame={geometry:{links,junctions:[{id:2,x:10,y:0}],directed_import:true,lane_width:10},
+          state:{vehicles:[]},signals:[]};
+        viewport={x:0,y:0,zoom:1};
+        drawMap();
+        viewport.zoom=3/mapFitScale;
+        const sample=()=>{
+          drawMap();
+          const [x,y]=mapToScreen(5,-5), dpr=ctx.getTransform().a;
+          const data=ctx.getImageData((x-9)*dpr,(y-9)*dpr,18*dpr,18*dpr).data;
+          const found=new Set();
+          for (let i=0;i<data.length;i+=4) {
+            const [r,g,b]=[data[i],data[i+1],data[i+2]];
+            if (r>220 && g<145 && b<145) found.add('R');
+            if (r>220 && g>165 && b<120) found.add('Y');
+            if (r<125 && g>210 && b<180) found.add('G');
+          }
+          return [...found].join('');
+        };
+        const values=[sample()];
+        frame.signals=[signal];
+        for (phase.color of ['R','G','Y','R']) values.push(sample());
+        frame.signals=[{...signal,stage:'legacy',native_cycle:42}];
+        values.push(sample());
+        frame.signals=[{...signal,stage:'legacy',cycle_seconds:undefined}];
+        values.push(sample());
+        frame.signals=[{...signal,enabled:true,stage:'green',cycle_seconds:undefined}];
+        values.push(sample());
+        samples.push(values);
+      }
+      const twin={...a,lane_id:1};
+      const grouped=mapSignals([{...signal,phases:[{...phase,approaches:[a,twin,a]}]}]);
+      frame.signals=[signal];
+      return {samples,heads:grouped.map(a=>a.head),light:approachLight(1,0),opposite:approachLight(2,0)};
+    } finally {
+      ({frame,viewport,mapFitScale,selection}=saved);
+      switchView(saved.layeredView,saved.spatialView);
+      drawMap();
+    }
+  });
+  for (const row of result.samples) assert.deepEqual(row,['','R','G','Y','R','R','','R']);
+  assert.deepEqual(result.heads,[false,true]);
+  assert.equal(result.opposite,null);
+  assert.equal(result.light.text,'红灯 · 路口 2 · 仿真周期 12 秒');
+}
+
 async function checkRoadPaint(page) {
   const result=await page.evaluate(()=>{
     const base={lane_width:3.5,directed_import:true,junctions:[],links:[
@@ -259,6 +318,7 @@ async function checkSpatialJoints(page) {
 
 // The camera must change the visible surface, but never the simulated coordinates.
 async function checkSpatialView(page) {
+  await checkMapSignals(page);
   await checkRoadPaint(page);
   await checkSpatialJoints(page);
   const controls=async()=>page.evaluate(()=>['bridge-locate','orbit-mode','pan-mode'].map(id=>{

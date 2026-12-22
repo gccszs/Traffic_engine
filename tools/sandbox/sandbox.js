@@ -738,6 +738,39 @@ function phaseDiagram(phase,geometry,ySign) {
   return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
 }
 
+// "enabled" reports external control. Imported OSM cycles and native
+// fixed plans continue to gate traffic even without a manual controller.
+function mapSignals(signals) {
+  const lanes = new Map();
+  for (const j of signals ?? []) {
+    const cycle = j.stage === 'fixed' ? j.cycle_seconds : j.native_cycle;
+    if (j.enabled === false && !(cycle > 0)) continue;
+    for (const phase of j.phases) {
+      if (!Object.hasOwn(colors,phase.color)) continue;
+      for (const a of phase.approaches) {
+        const key = `${a.link_id}/${a.lane_id}`;
+        lanes.set(key,{...a, color:phase.color, cross:j.cross_id, cycle});
+      }
+    }
+  }
+  // One head for adjacent lanes sharing a light, one bar per lane.
+  for (const a of lanes.values()) {
+    a.head = lanes.get(`${a.link_id}/${a.lane_id+1}`)?.color !== a.color;
+  }
+  return [...lanes.values()];
+}
+
+function approachLight(linkId,laneId) {
+  const lights = mapSignals(frame.signals).filter(a=>a.link_id===linkId &&
+    (laneId == null || a.lane_id===laneId));
+  if (!lights.length) return null;
+  const {cross,cycle,color} = lights[0];
+  const same = lights.every(a=>a.color===color);
+  const label = same ? colors[color] : lights.map(a=>`车道 ${a.lane_id} ${colors[a.color]}`).join('、');
+  return {color:same ? color : null,
+    text:`${label} · 路口 ${cross}` + (cycle>0 ? ` · 仿真周期 ${cycle} 秒` : '')};
+}
+
 function signalCountdown(c,step,policy) {
   if(!Number.isInteger(c.earliest_switch_time)||c.earliest_switch_time<0||c.stage==='legacy'||c.stage==='fixed')return '';
   let deadline=c.earliest_switch_time;
@@ -1247,12 +1280,16 @@ function renderSelection() {
     const [localX,localY] = localXY(vehicle.x,vehicle.y);
     const coordinates = Number.isFinite(vehicle.x) && Number.isFinite(vehicle.y) ?
       `X ${localX.toFixed(1)} · Y ${localY.toFixed(1)}` : '暂无坐标';
+    const light = !vehicle.in_cross && approachLight(vehicle.link_id,vehicle.lane_id);
+    const held = vehicle.remaining_cells===0 && light && ['R','Y'].includes(light.color);
     metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
       objectMetric('当前位置',position,true),objectMetric(units?'路网坐标（m）':'路网坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
-        (vehicle.in_cross ? '路口内静止' : '停车，原因未判定') : (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : '停车，原因未判定') :
+        (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
+    if (light) metrics.append(objectMetric('前方进口信号',light.text,true));
     const rules=!vehicle.in_cross && laneRuleText(frame.geometry.links.find(l=>l.id===vehicle.link_id),vehicle.lane_id);
     if (rules) metrics.append(objectMetric('所在车道转向',rules,true));
     metrics.hidden = speedChart.hidden = false;
@@ -1276,6 +1313,8 @@ function renderSelection() {
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
       objectMetric('末端静止',`${vehicles.filter(isApproachStop).length} 辆`),
       objectMetric(`平均速度（${display.label}）`,formattedSpeed(average),true));
+    const light=approachLight(link.id);
+    if (light) metrics.append(objectMetric('末端进口信号',light.text,true));
     const anchors=frame.geometry.crossings?.filter(c=>c.links.includes(link.id));
     if (anchors?.length) metrics.append(objectMetric('OSM 人行横道节点',anchors.map(c=>c.node).join('、'),true));
     metrics.hidden = laneChart.hidden = speedChart.hidden = false;
@@ -2511,17 +2550,29 @@ function drawVehicle(vehicle, center, selected, lanePixels, level, preview = fal
     center:hitCenter, heading, halfLength:length / 2, halfWidth:width / 2});
 }
 
-function signalBar(point, endpoint, previous, lanePixels) {
-  const dx = endpoint[0] - previous[0], dy = endpoint[1] - previous[1];
-  const length = Math.hypot(dx, dy);
-  if (!length) return null;
-  const ux = dx / length, uy = dy / length;
-  // The engine supplies the center of the last approach cell. Place the
-  // marker just across the stop line, clear of waiting vehicle bodies.
-  const gap = Math.min(4, lanePixels * .18);
-  const span = Math.min(7, lanePixels * .30);
-  const x = point[0] + ux * gap, y = point[1] + uy * gap;
-  return [[x - uy * span, y + ux * span], [x + uy * span, y - ux * span]];
+const lightColors = {R:'#ff615d',Y:'#ffcc43',G:'#49ef94'};
+
+// A screen-space indicator at the outer end of the controlled lanes.
+// Keep its red/yellow/green order independent of camera rotation.
+function drawSignalHead([x0,y0],[x,y],color,pixels) {
+  const dx=x-x0, dy=y-y0, span=Math.hypot(dx,dy);
+  if (pixels<13 || span<7) {
+    const radius=Math.min(3,Math.max(1.2,pixels*.27));
+    circle(x,y,radius+.8,'#091821');
+    circle(x,y,radius,lightColors[color]);
+    return;
+  }
+  const r=Math.min(3.6,2+pixels*.05);
+  const offset=r*(2+2.6*Math.abs(dx)/span);
+  const cx=x+offset*dx/span, cy=y+offset*dy/span;
+  ctx.beginPath();
+  ctx.roundRect(cx-4.35*r,cy-1.8*r,8.7*r,3.6*r,1.1*r);
+  ctx.fillStyle='#08131c';
+  ctx.fill();
+  ctx.strokeStyle='#859dab';
+  ctx.lineWidth=1;
+  ctx.stroke();
+  ['R','Y','G'].forEach((c,i)=>circle(cx+(i-1)*2.65*r,cy,r,c===color?lightColors[c]:'#334651'));
 }
 
 function drawCoordinateGrid(width,height,scale,ySign) {
@@ -2769,8 +2820,7 @@ function drawMap() {
   mapProjection = (x, y) => [(x - width / 2 - viewport.x) / scale + (minX + maxX) / 2,
                             ySign * (y - height / 2 - viewport.y) / scale + (minY + maxY) / 2];
   const selected = (kind, id) => selection?.kind === kind && selection.id === id;
-  const approaches = frame.signals.filter(j=>j.enabled!==false).flatMap(junction => junction.phases.flatMap(phase =>
-    phase.approaches.map(approach => ({...approach, color: phase.color}))));
+  const approaches = mapSignals(frame.signals);
   const stopByLink = new Map(approaches.map(approach => [approach.link_id, [approach.x, approach.y]]));
   const roads = new Map(), junctions = new Map(), layers = new Map();
   function layerAt(level) {
@@ -2925,19 +2975,14 @@ function drawMap() {
       drawVehicle(vehicle, center, moving || inspected || subject, nativeLength ? lanePixels : vehicleLanePixels,
         level, Boolean(moving), nativeLength);
     }
-    const lightColors = {G: '#a7ed6a', Y: '#ffd070', R: '#ff716d'};
-    const marked = new Set();
     for (const approach of layer.approaches) {
       const road = roads.get(approach.link_id);
-      const key = `${approach.link_id}:${approach.lane_id}`;
-      if (!road || marked.has(key) || !Number.isFinite(approach.x) || !Number.isFinite(approach.y)) continue;
-      marked.add(key);
-      const position = scene ? scene.onRoad(approach.link_id, approach.x, approach.y) : [approach.x, approach.y];
-      const bar = signalBar(at(...position), road.line.at(-1), road.line.at(-2), lanePixels);
-      if (!bar) continue;
+      if (!road) continue;
+      const bar = [road.stripe(approach.lane_id).at(-1), road.stripe(approach.lane_id+1).at(-1)];
       const thickness = Math.max(1.2, Math.min(4, lanePixels * .22));
       stroke(bar, thickness + 1, '#152731');
-      stroke(bar, thickness, lightColors[approach.color] ?? '#a9a9a9');
+      stroke(bar, thickness, lightColors[approach.color]);
+      if (approach.head) drawSignalHead(...bar,approach.color,lanePixels);
     }
   }
   drawWatchBadges(roads,at,width,height,vehicleLevel,fleet);

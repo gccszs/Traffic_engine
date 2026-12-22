@@ -508,22 +508,59 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
     def near_node(key):
         return nodes.get(int(key), {}).get('tags', {}) if key.lstrip('-').isdigit() else {}
 
+    # Match by distance along the incoming way. A wide, divided junction
+    # can have a tagged stop more than 25 m from its shared OSM node.
+    # Keep separate mid-block signals at their own node; never move one to
+    # the next intersection just because the intervening road is long.
+    occurrences = Counter(key for _, _, _, run in pieces for key in run)
+    midblock = {}
+
+    def signal_splits(run, cuts, signs):
+        split, approaches = set(), {}
+        for first, last in zip(cuts, cuts[1:]):
+            candidates = []
+            length = 0
+            for i in range(first + 1, last + 1):
+                length += math.dist(points[run[i-1]], points[run[i]])
+                tag = near_node(run[i])
+                if (i == last or tag.get('highway') != 'traffic_signals' or 'crossing' in tag
+                        or tag.get('traffic_signals') in ('crossing', 'pedestrian_crossing')):
+                    continue
+                direction = tag.get('traffic_signals:direction')
+                allowed = [s for s in signs if not direction or direction == ('forward' if s == 1 else 'backward')]
+                if allowed:
+                    candidates.append((i, length, allowed))
+            for index, (i, offset, allowed) in enumerate(candidates):
+                for sign in allowed:
+                    endpoint = last if sign == 1 else first
+                    distance = length-offset if sign == 1 else offset
+                    nearest = index == (len(candidates)-1 if sign == 1 else 0)
+                    # Without direction on a two-way road only a short,
+                    # unambiguous approach can be assigned to either end.
+                    close = distance <= 60 if len(allowed) == 1 else distance <= 25 and distance < length/2
+                    if nearest and close and occurrences[run[endpoint]] > 1:
+                        approaches[endpoint, sign] = run[i]
+                        break
+                else:
+                    split.add(i)
+                    midblock[run[i]] = allowed
+        return split, approaches
+
     for way_id, tags, signs, run in pieces:
         # A standalone ring (or a ring with only one access) would otherwise
         # become a self-link. Use existing OSM nodes to keep the loop routable.
         ring_splits = set()
         if run[0] == run[-1] and len(run) >= 4:
             ring_splits = {(len(run)-1)//3, 2*(len(run)-1)//3}
-        start = 0
-        for i in range(1, len(run)):
-            if (i < len(run)-1 and i not in ring_splits and touches[run[i]] == 1
-                    and run[i] not in via_nodes and not near_node(run[i]).get('barrier')):
-                continue
+        cuts = [0, *(i for i in range(1, len(run)-1) if i in ring_splits or touches[run[i]] > 1
+                      or run[i] in via_nodes or near_node(run[i]).get('barrier')), len(run)-1]
+        extra_cuts, approaches = signal_splits(run, cuts, signs)
+        cuts = sorted(set(cuts) | extra_cuts)
+        for start, i in zip(cuts, cuts[1:]):
             ends = run[start], run[i]
             segment_nodes = run[start:i+1]
             shape = [points[key] for key in run[start:i+1]]
             shape = [point for j, point in enumerate(shape) if j == 0 or point != shape[j-1]]
-            start = i
             cut = any((way_id, node) in truncated for node in ends)
             if center_only and cut:
                 note('road', way_id, '裁剪边界或数据缺口截断了路段，已丢弃。', shape[0])
@@ -584,23 +621,10 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                 speed = round(int(speed_match[1]) * (.44704 if speed_match[2] == 'mph' else 1/3.6)) if speed_match else 14
                 u, v = ends if sign == 1 else ends[::-1]
                 edge_id = f'osm-{way_id}-{len(roads)}-{"f" if sign == 1 else "b"}'
-                # Some OSM signals sit on the approach just before the shared junction node.
-                # Follow the same way in travel order, never snap across a parallel road.
-                approach_signal = None
-                chain = segment_nodes[::sign]
-                distance = 0
-                for k in range(len(chain)-2, 0, -1):
-                    distance += math.dist(points[chain[k]], points[chain[k+1]])
-                    if distance > 25 or v != chain[-1]:
-                        break
-                    tag = near_node(chain[k])
-                    signal_direction = tag.get('traffic_signals:direction')
-                    if (tag.get('highway') == 'traffic_signals' and 'crossing' not in tag
-                            and tag.get('traffic_signals') not in ('crossing', 'pedestrian_crossing')
-                            and (signal_direction == suffix[1:] or
-                                 (not signal_direction and distance < math.dist(points[chain[k]], points[chain[0]])))):
-                        approach_signal = chain[k]
-                        break
+                approach_signal = approaches.get((i if sign == 1 else start, sign))
+                if v in midblock:
+                    # Turn markings refer to the actual junction downstream.
+                    turns = []
                 lanes.append(dict(id=edge_id, source=u, target=v, sign=sign, lanes=count, lane_source=provenance,
                                   lane_turns=turns, motorcar_lanes=usable, speed_mps=max(1, min(40, speed)),
                                   speed_source='原始数据' if speed_match and 1 <= speed <= 40 else '试跑默认值'))
@@ -705,9 +729,13 @@ def neighborhood(elements, bounds, *, allow_left=False, source='OpenStreetMap',
                               named_crossing=len({road['tags']['name'] for road in roads
                                                   if key in road['endpoints'] and 'name' in road['tags']}) > 1,
                               signal=dict(source='原始数据' if signals else '试跑默认值',
-                                          tagged_nodes=[key] if direct else nearby,
+                                          tagged_nodes=([key] if direct else []) + nearby,
                                           tagged=signals, policy='入口轮换（绿 8 秒、黄 2 秒、全红 2 秒）' if signals else '单车依次通过',
                                           reason='现场配时未知，使用试跑配时。' if signals else None), stop=tags.get('highway') == 'stop'))
+
+        if key in midblock:
+            junctions[-1]['signal']['approaches'] = [
+                edge['id'] for edge in incoming[key] if edge['sign'] in midblock[key]]
 
     def structure(tags):
         return any(tags.get(tag) not in {None, 'no'} for tag in ('bridge', 'tunnel'))

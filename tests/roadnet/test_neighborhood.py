@@ -342,6 +342,28 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertFalse(signal(crossing='traffic_signals')['tagged'])
         nodes[1]['lon'] = -.0004
         self.assertFalse(signal()['tagged'])
+        self.assertEqual(signal(**{'traffic_signals:direction':'forward'})['tagged_nodes'], ['2'])
+        ways[0]['tags']['oneway'] = 'yes'
+        self.assertEqual(signal()['tagged_nodes'], ['2'])
+        self.assertFalse(signal(**{'traffic_signals:direction':'backward'})['tagged'])
+
+    def test_midblock_signal_keeps_its_own_position_and_travel_direction(self):
+        nodes = [dict(type='node', id=i, lon=x, lat=y) for i,(x,y) in enumerate(
+            [(-.003,0),(-.0015,0),(-.0003,0),(0,0),(.001,0),(0,-.001),(0,.001)],1)]
+        for i in (1,2):
+            nodes[i]['tags'] = {'highway':'traffic_signals','traffic_signals:direction':'forward'}
+        ways = [dict(type='way', id=i, nodes=path, tags={'highway':'primary'})
+                for i,path in enumerate([[1,2,3,4,5],[6,4,7]],10)]
+        data = neighborhood(nodes+ways, (-.004,-.002,.002,.002))
+        signals = {j['id']:j['signal'] for j in data['junctions'] if j['signal']['tagged']}
+        self.assertEqual({k:s['tagged_nodes'] for k,s in signals.items()}, {'2':['2'],'4':['3']})
+        with TemporaryDirectory() as folder:
+            compile_neighborhood(data, Path(folder))
+            xml = ET.parse(Path(folder)/'road.xml')
+            lights = xml.findall(".//Cross[Object_Label='2']/SignalApproach")
+            self.assertEqual(len(lights), 1)
+            source = xml.findall('Link')[int(lights[0].get('source'))]
+            self.assertTrue(source.findtext('Object_Label').endswith('-f'))
 
     def test_duboce_crossings_and_restrictions(self):
         preview = self.preview()
