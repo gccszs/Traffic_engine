@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from engine_client import EngineClient
 from boundary_routes import boundary_options, select_routes
-from neighborhood_compile import compile_neighborhood, prepare_gates
+from neighborhood_compile import compile_neighborhood, forward_lane_path, prepare_gates, repair_cached_lanes
 from osm_neighborhood import HIGHWAYS, apply_change, neighborhood, read_extract
 from osm_roadnet import windows_https_proxy
 from sandbox_server import Sandbox, load_geometry
@@ -1090,6 +1090,77 @@ class NeighborhoodTests(unittest.TestCase):
                         state = engine.step(420)
                         self.assertGreater(state['generated_vehicles'], 0)
                         self.assertGreater(state['exited_vehicles'], 0)
+
+    def test_forward_lane_offsets_preserve_gates_and_valid_bends(self):
+        # A short final leg reverses the fourth lane but not the first.
+        turn = [(0, 0), (30, 0), (31, -1)]
+        self.assertEqual(forward_lane_path(turn, 4, 3.5), [turn[0], turn[-1]])
+        self.assertEqual(forward_lane_path(turn, 1, 3.5), turn)
+        # Reflect and reverse to put the kink at the entrance instead.
+        entry = [(x, -y) for x, y in reversed(turn)]
+        self.assertEqual(forward_lane_path(entry, 4, 3.5), [entry[0], entry[-1]])
+        # Backtracking of the kerb alone must not change lane lengths.
+        kerb = [(0, 0), (9, 16), (10, 17)]
+        self.assertEqual(forward_lane_path(kerb, 3, 3.5), kerb)
+        # Keep a real corner rather than cutting across the block.
+        corner = [(0, 0), (40, 0), (40, -10)]
+        self.assertEqual(forward_lane_path(corner, 4, 3.5), corner)
+        # Repair a series of short bends across the full lane width.
+        chain = [(0, 6), (156, 5), (165, 4), (171, 4), (172, 3), (183, 1), (184, 0)]
+        self.assertEqual(forward_lane_path(chain, 4, 3.5), chain[:4] + [chain[-1]])
+
+    def test_cached_lanes_before_metric_width(self):
+        road = ET.fromstring("""<Road>
+            <Baseline><Path_ID>7</Path_ID><Points>0 0,30 0,31 -1</Points><Point_Count>3</Point_Count></Baseline>
+            <Link><Path_ID>7</Path_ID><Lane_Number>1</Lane_Number>
+                <Explicit_Layout>1</Explicit_Layout><Is_Curve>1</Is_Curve></Link>
+        </Road>""")
+        self.assertFalse(repair_cached_lanes(road, {}))
+        old = {'profile':'osm-neighborhood-v1', 'provenance':{}}
+        self.assertTrue(repair_cached_lanes(road, old))
+        self.assertEqual(road.findtext('Baseline/Points'), '0 0,31 -1')
+        self.assertEqual(road.findtext('Baseline/Point_Count'), '2')
+        self.assertEqual(road.findtext('Link/Is_Curve'), '0')
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_old_and_new_neighborhood_use_the_same_forward_lanes(self):
+        preview = self.approach({'lanes':'4'})
+        edge = preview['roads'][0]['edges'][0]
+        edge['points'] = [(0, 222), (210, 234), (222, 222)]
+        prepare_gates(preview)
+        self.assertEqual(edge['gates'], [(0, 222), (211, 233)])
+        self.assertEqual(edge['points'][1], (210, 234))
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory() as temp, closing(Sandbox(exe, data_dir=temp)) as sandbox:
+            job = sandbox.map_jobs.submit_neighborhood(preview, lambda path: None)
+            request = dict(action='load_job', job_id=job['job_id'], seed=723)
+            path = sandbox.map_jobs.artifact(job['job_id'], 'road.xml')
+            fresh = sandbox.command(request)
+            expected = sandbox.command(dict(action='step', count=80))['state']
+            approach = [v for v in expected['vehicles'] if v['link_id'] == 0 and not v['in_cross']]
+            self.assertTrue(approach)
+            length = math.hypot(211, 11)
+            for car in approach:
+                x, y = car['x'], car['y'] - 222
+                self.assertTrue(0 < (211*x + 11*y)/length < length)
+                self.assertAlmostEqual((11*x - 211*y)/length, (car['lane_id']+.5)*3.5)
+
+            # Recreate a saved job from before the offset check. Load it
+            # through the normal API and leave the user's files intact.
+            manifest = path.with_name('manifest.json')
+            data = json.loads(manifest.read_bytes())
+            del data['provenance']['lane_offsets_checked']
+            manifest.write_text(json.dumps(data), encoding='utf-8')
+            tree = ET.parse(path)
+            tree.find('Baseline/Points').text = '0 222,210 234,211 233'
+            tree.find('Baseline/Point_Count').text = '3'
+            tree.find('Link/Is_Curve').text = '1'
+            tree.write(path, encoding='utf-8')
+            original = path.read_bytes()
+            cached = sandbox.command(request)
+            self.assertEqual(cached['geometry']['links'], fresh['geometry']['links'])
+            self.assertEqual(sandbox.command(dict(action='step', count=80))['state'], expected)
+            self.assertEqual(path.read_bytes(), original)
 
     def test_exact_compiled_movements_and_gates(self):
         preview = self.preview()
