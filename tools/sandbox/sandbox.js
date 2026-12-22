@@ -1302,14 +1302,19 @@ function renderSelection() {
     const waitReason = {
       boundary_queue: '路网入口等待下游排队缓解',
       downstream: '等候下游车道腾出空间',
+      storage: '等待下游队列腾出安全空位',
+      turn_lane: '等待可用转向车道',
+      reserved: '下游空位已预留',
       conflict: '避让相交或合流车辆'
     }[vehicle.junction_wait];
+    const waitingFor = (vehicle.receiving_link_id >= 0 ? ' · R'+vehicle.receiving_link_id : '') +
+      (vehicle.blocking_vehicle_id >= 0 ? ' · 前车 '+vehicle.blocking_vehicle_id : '');
     metrics.replaceChildren(...(fleetName ? [objectMetric('演示车型', fleetName)] : []),
       objectMetric('当前位置',position,true),objectMetric(units?'路网坐标（m）':'路网坐标',coordinates,true),
       objectMetric(`速度（${speedLabel}）`,formattedSpeed(vehicleSpeed)),objectMetric(units?'加速度（m/s²，估算）':'格/步²（估算）',
         Number.isFinite(acceleration)?acceleration.toFixed(2):'暂无'),
       objectMetric('观测状态',vehicle.speed === 0 ?
-        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : waitReason ?? '停车，原因未判定') :
+        (vehicle.in_cross ? '路口内静止' : held ? `停在进口，当前为${colors[light.color]}` : waitReason ? waitReason+waitingFor : '停车，原因未判定') :
         (vehicle.in_cross ? '通过路口' : '在路段行驶'),true));
     if (light) metrics.append(objectMetric('前方进口信号',light.text,true));
     const rules=!vehicle.in_cross && laneRuleText(frame.geometry.links.find(l=>l.id===vehicle.link_id),vehicle.lane_id);
@@ -1329,7 +1334,7 @@ function renderSelection() {
     const description = cropDescription(link);
     if (description) detail.textContent += ' · ' + description;
     mapSelectionNote(link.label ? `道路 ${link.id} · ${link.road_name ?? link.label}` : `道路 ${link.id}`,
-      `${link.lanes} 条车道 · 在道 ${vehicles.length} 辆` + (link.truncated ? ' · 截断禁发' : link.completed?.length ? ' · 原路补全' : ''));
+      `${link.lanes} 条车道 · 在道 ${vehicles.length} 辆` + (link.truncated ? ' · 边界待核实，仅驶出' : link.completed?.length ? ' · 原路补全' : ''));
     const mean = list => list.length ? list.reduce((sum,v)=>sum+(units?v.speed_mps:v.speed),0)/list.length : NaN;
     const average = mean(vehicles);
     metrics.replaceChildren(objectMetric('在道车辆',`${vehicles.length} 辆`),
@@ -2163,6 +2168,13 @@ function render() {
   element('queue').textContent = state ? metrics.approach_queue : '—';
   element('generated').textContent = state ? metrics.generated ?? state.generated_vehicles ?? '—' : '—';
   element('exited').textContent = state ? metrics.exited : '—';
+  const routes=frame?.geometry?.boundary_routes;
+  element('trip-counts').hidden=!(routes && state?.exits_by_link);
+  if (!element('trip-counts').hidden) {
+    const same=Object.entries(routes).reduce((sum,[id,dst])=>
+      sum+([].concat(dst).includes(Number(id)) ? state.exits_by_link[id]??0 : 0),0);
+    element('trip-exits').textContent=same+' / '+(state.exited_vehicles-same);
+  }
   element('flow').textContent = state && metrics.exit_rate_per_minute != null ? metrics.exit_rate_per_minute.toFixed(1) : '—';
   element('delay').textContent = state ? metrics.stopped_vehicle_steps : '—';
   element('conservation').textContent = state ? metrics.conservation_gap ?? '—' : '—';
@@ -2753,9 +2765,9 @@ function cropFill(road) {
 }
 
 function cropDescription(road) {
-  if (road.truncated) return '截断路段 · 禁止发车，允许驶出。' + (road.cut_reason ? road.cut_reason + '。' : '');
+  if (road.truncated) return '边界待核实 · 仅驶出。' + (road.cut_reason ? road.cut_reason + '。' : '');
   return (road.completed ?? []).map(end =>
-    '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node +
+    (end.reentry ? '已核实原路出框后再次入框' : '沿原路补全 ' + end.length_m + ' m 至 OSM 节点 ' + end.node) +
     (end.at_crop ? '，车辆在选框边缘进出，框外路段不计入行程。' : '。')).join('');
 }
 
@@ -2770,7 +2782,7 @@ function showCropKey(prefix, completed, truncated) {
     complete.title = action + '按物理路段计数。虚线为原选框，绿色表示已沿原路补全，较远的端点在框边收发车。';
   }
   if (truncated) {
-    cut.textContent = '截断禁发 ' + truncated;
+    cut.textContent = '边界待核实 ' + truncated;
     cut.title = action + '紫色路段不能生成来车，已在路网上的车辆仍可驶出。按物理路段计数。';
   }
 }

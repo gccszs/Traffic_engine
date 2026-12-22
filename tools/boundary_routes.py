@@ -82,6 +82,12 @@ def boundary_options(preview):
             targets.remove(origin)
         return {'entries':[{**info[origin], 'reachable':targets}],
                 'exits':[info[t] for t in targets], 'internal':True}
+    # A single street is useful for an isolated trial. In a mixed district
+    # keep such trips opt-in instead of counting them as through traffic.
+    if any(t != entry['id'] for entry in entries for t in entry['reachable']):
+        for entry in entries:
+            if entry['reachable'] == [entry['id']]:
+                entry['isolated'] = True
     return {'entries':entries, 'exits':exits, 'internal':False}
 
 
@@ -94,8 +100,8 @@ def select_routes(preview, *, options=None):
     selected = preview.get('boundary_assignments')
     if selected is None:
         # A closed network has one inferred trial pair, not real exits.
-        selected = [{'entry':key, 'exits':targets[:1] if options['internal'] else targets, 'rate':6}
-                    for key,targets in allowed.items() if targets]
+        selected = [{'entry':e['id'], 'exits':e['reachable'][:1] if options['internal'] else e['reachable'], 'rate':6}
+                    for e in options['entries'] if e['reachable'] and not e.get('isolated')]
     if not isinstance(selected,list) or len(selected)>len(allowed):
         raise ValueError('入口配置无效。')
     destinations, rates = {}, {}

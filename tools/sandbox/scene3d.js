@@ -122,6 +122,54 @@ function deckLayout(source) {
       start:link.start_junction,end:link.end_junction});
   }
   const deckLandings=separateDecks(shifts,lane);
+  // At a fork, offset a single-lane ramp to the side of the through
+  // carriageway if it would otherwise run inside the deck. Keep the same
+  // translation for the lane, connector gates, vehicle and inverse picking.
+  const mouths=new Map();
+  if (source.directed_import) for (const l of source.links) {
+    for (const [node,i] of [[l.start_junction,0],[l.end_junction,-1]]) {
+      if (node==null || l.points.length<2) continue;
+      if (!mouths.has(node)) mouths.set(node,[]);
+      mouths.get(node).push({l,i});
+    }
+  }
+  for (const arms of mouths.values()) for (const {l,i} of arms) {
+    if (shifts.has(l.id) || !l.osm?.bridge || l.lanes!==1 || counts.get(l.segment_id)!==1) continue;
+    for (const {l:other,i:j} of arms) {
+      const main=shifts.get(other.id);
+      if (!main || main.half<=lane/2 || j!==i || Number(other.layer)!==Number(l.layer)) continue;
+      const a=main.original.at(i), b=main.original.at(i?-2:1);
+      const dx=b[0]-a[0],dy=b[1]-a[1],norm=Math.hypot(dx,dy);
+      const normal=([x,y])=>((x-a[0])*dy-(y-a[1])*dx)*(i?-1:1)/norm;
+      const side=normal(l.points.at(i)), next=normal(l.points.at(i?-2:1));
+      if (!(side+lane>-main.inside && side<2*main.half-main.inside)) continue;
+      const outside=next+lane/2>main.half-main.inside ? 2*main.half-main.inside : -main.inside-lane;
+      const original=l.points.filter(([x,y],k,points)=>!k || x!==points[k-1][0] || y!==points[k-1][1]);
+      if (original.length<2) continue;
+      const offset=outside-side;
+      shifts.set(l.id,{original,inside:-offset,half:lane/2});
+      // A short untagged continuation often reconnects the ramp to a
+      // parallel service road. Preserve the gap on that side of the ramp
+      // too. Only adjust a one-way feeder with a verified common merge.
+      const at=i ? l.start_junction : l.end_junction;
+      for (const {l:tail,i:end} of mouths.get(at)??[]) {
+        if (end!==i || Number(tail.layer) || tail.points.length!==2) continue;
+        const [p,q]=tail.points;
+        if (Math.hypot(p[0]-q[0],p[1]-q[1])>lane*8) continue;
+        const joint=i ? tail.start_junction : tail.end_junction;
+        for (const {l:feeder,i:k} of mouths.get(joint)??[]) {
+          if (k===i || feeder===tail || Number(feeder.layer) || counts.get(feeder.segment_id)!==1 ||
+              shifts.has(feeder.id)) continue;
+          const a=feeder.points.at(k), b=feeder.points.at(k?-2:1);
+          const x=a[0]-b[0],y=a[1]-b[1];
+          if ((dx*x+dy*y)<.9*norm*Math.hypot(x,y)) continue;
+          const original=feeder.points.filter(([x,y],m,pts)=>!m || x!==pts[m-1][0] || y!==pts[m-1][1]);
+          if (original.length>=2) shifts.set(feeder.id,{original,inside:-offset,half:lane*feeder.lanes/2});
+        }
+      }
+      break;
+    }
+  }
   const links=source.links.map(link=>{
     const shift=shifts.get(link.id);
     if (!shift) return link;
@@ -215,44 +263,32 @@ function deckLayout(source) {
   return layout;
 }
 
-// Along a mapped ramp, keep the overlap with the through deck level, then
-// ease into the grade. Work uphill in either travel direction. Only surfaces
-// physically joined at the high end can extend the common landing.
-function rampProfile(profile,highNode,profiles,start,end,lane,knots) {
-  const {distances,points,strips,level,spans}=profile;
-  const length=distances.at(-1), low=Math.min(start,end), high=Math.max(start,end);
-  const uphill=d=>end>start ? d : length-d;
-  const deck=highNode?.links.filter(l=>Number(l.layer)===high && profiles.get(l.id)!==profile)??[];
-  const surfaces=deck.flatMap(l=>profiles.get(l.id)?.strips??[]);
-  if (highNode?.face) surfaces.push(highNode.face);
-  let landing=0;
-  for (const [i,strip] of strips.entries()) {
-    const [x,y]=points[i], [u,v]=points[i+1], len=distances[i+1]-distances[i];
-    for (const other of surfaces) {
-      const area=sharedArea(strip,other);
-      if (!area.length) continue;
-      const retreat=area.map(([a,b])=>length-uphill(distances[i]+((a-x)*(u-x)+(b-y)*(v-y))/len));
-      if (Math.min(...retreat)<lane*10) landing=Math.max(landing,...retreat);
+// A merger's full pavement must meet at the junction elevation. Measure the
+// common footprint on both sides of the junction, including the outside of
+// bends. A grade starting inside this interval exposes its kerb across traffic.
+function landingLength(profile,node,profiles,reverse,lane) {
+  if (!node) return 0;
+  const {strips,distances}=profile, length=distances.at(-1);
+  const surfaces=node.links.map(l=>profiles.get(l.id))
+    .filter(p=>p && p!==profile).flatMap(p=>p.strips);
+  if (node.face) surfaces.push(node.face);
+  let flat=0;
+  for (let j=0;j<strips.length;j++) {
+    const i=reverse ? strips.length-1-j : j, strip=strips[i];
+    const [a,b,c,d]=strip.points;
+    const len=distances[i+1]-distances[i];
+    const near=reverse ? length-distances[i+1] : distances[i];
+    for (const face of surfaces) {
+      for (const [x,y] of sharedArea(strip,face)) {
+        const t=((x-a[0])*(b[0]-a[0])+(y-a[1])*(b[1]-a[1]))/(len*len);
+        const u=((x-d[0])*(c[0]-d[0])+(y-d[1])*(c[1]-d[1]))/
+          ((c[0]-d[0])**2+(c[1]-d[1])**2 || 1);
+        const along=reverse ? 1-Math.min(t,u) : Math.max(t,u);
+        flat=Math.max(flat,near+len*Math.min(1,along));
+      }
     }
   }
-  let run=length-Math.min(length*.4,landing>0 ? landing+lane : 0);
-  // The lower road must be clear by the first independent crossing.
-  if (level>low && spans.length) {
-    const first=Math.min(...spans.flat().map(uphill));
-    const ratio=(level-low)/(high-low);
-    const t=.5-Math.sin(Math.asin(1-2*ratio)/3);
-    // A contact near a gate may be its own adjoining footprint. Do not
-    // force an entire storey of rise into the first few metres.
-    run=Math.min(run,Math.max(12*lane*(high-low),first/t));
-  }
-  for (let i=1;i<=12;i++) {
-    const d=uphill(run*(i/12));
-    if (d>0 && d<length && !distances.some(k=>Math.abs(k-d)<1e-6)) knots.add(d);
-  }
-  return d=>{
-    const t=Math.max(0,Math.min(1,uphill(d)/run));
-    return low+(high-low)*t*t*(3-2*t);
-  };
+  return flat ? Math.min(length,flat+lane*.5) : 0;
 }
 
 function bridgeScene(geometry, ySign) {
@@ -281,6 +317,7 @@ function bridgeScene(geometry, ySign) {
     for (let i=1; i<points.length; i++) {
       distances.push(distances.at(-1)+Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1]));
       const strip = planFace([points[i-1],points[i],edge[i],edge[i-1]],level);
+      strip.link=link;
       faces.push(strip);
       strips.push(strip);
     }
@@ -316,6 +353,7 @@ function bridgeScene(geometry, ySign) {
     const hull = convexHull([...node.ends,[j.x,j.y]]);
     if (hull.length >= 3) {
       node.face = planFace(hull,node.shared);
+      node.face.node=node;
       faces.push(node.face);
     }
   }
@@ -339,6 +377,11 @@ function bridgeScene(geometry, ySign) {
     for (const [i,strip] of strips.entries()) {
       const [x,y] = points[i], [a,b] = points[i+1], len = distances[i+1]-distances[i];
       for (const other of faces) {
+        // Two incident mouths and their common hull do not constitute
+        // an independent crossing, even when a bridge tag ends at the gate.
+        if (other.node?.links.includes(link) || (other.link &&
+            [link.start_junction,link.end_junction].some(id=>id!=null &&
+              (id===other.link.start_junction || id===other.link.end_junction)))) continue;
         const area = overlaps(strip,other);
         if (!area.length) continue;
         const along = area.map(([u,v]) => distances[i]+((u-x)*(a-x)+(v-y)*(b-y))/len);
@@ -382,6 +425,24 @@ function bridgeScene(geometry, ySign) {
     }
   }
   for (const [node,z] of approaches) node.z=z;
+  // Some mapped approach links lie entirely inside a neighbouring lane
+  // or junction. Share its elevation and move the grade onto the next
+  // segment, instead of forcing the whole drop into the last few metres.
+  for (const link of geometry.links) {
+    const p=profiles.get(link.id);
+    const a=nodes.get(link.start_junction), b=nodes.get(link.end_junction);
+    if (!p || !a || !b || a.z===b.z) continue;
+    const length=p.distances.at(-1);
+    const left=landingLength(p,a,profiles,false,lane), right=landingLength(p,b,profiles,true,lane);
+    if (!left && !right || length-left-right>=Math.min(run*Math.abs(a.z-b.z),length*.3)) continue;
+    if (p.level && a.z===p.level && a.z*b.z>0) b.z=a.z;
+    else if (p.level && b.z===p.level && a.z*b.z>0) a.z=b.z;
+    else if (a.transition!==b.transition) {
+      if (a.transition) a.z=b.z;
+      else b.z=a.z;
+    } else if (a.links.length===2 && b.links.length>2) a.z=b.z;
+    else if (b.links.length===2 && a.links.length>2) b.z=a.z;
+  }
   const junctions = geometry.junctions.map(j => {
     const z = nodes.get(j.id)?.z ?? 0, [x,y] = project(j.x,j.y,z);
     return {...j,x,y,z};
@@ -410,14 +471,54 @@ function bridgeScene(geometry, ySign) {
     // back to zero at each OSM split used to cut through the lower road.
     const knots = new Set(distances);
     let height = d => start+(end-start)*d/length;
-    if (link.osm?.bridge && level>0 && Math.min(start,end)>=0 && Math.max(start,end)>=level) {
-      if (start!==end) height=rampProfile(profile,start>end?startNode:endNode,profiles,start,end,lane,knots);
+    if (start!==end && (!level || Math.max(start,end)>=level && Math.min(start,end)<=level)) {
+      let left=landingLength(profile,startNode,profiles,false,lane);
+      let right=landingLength(profile,endNode,profiles,true,lane);
+      const available=length-Math.min(length*.25,lane);
+      if (left+right>available) {
+        const scale=available/(left+right);
+        left*=scale;
+        right*=scale;
+      }
+      if (level && spans.length) {
+        const limit=length-Math.min(length*.5,run*Math.abs(start-end));
+        const first=Math.min(...spans.map(s=>s[0])), last=Math.max(...spans.map(s=>s[1]));
+        if (level===start) left=Math.max(left,Math.min(available-right,last,limit));
+        if (level===end) right=Math.max(right,Math.min(available-left,length-first,limit));
+      }
+      const reach=Math.min(length-left-right,run*Math.abs(start-end));
+      if (!level && start*end<0 && length>run*(Math.abs(start)+Math.abs(end))) {
+        // An approach can lead directly from an overpass into a tunnel.
+        // Return to street level between the two independent grades.
+        const drop=run*Math.abs(start)*.75, climb=run*Math.abs(end)*.75;
+        knots.add(drop);
+        knots.add(length-climb);
+        height=d=>start*Math.max(0,1-d/drop)+end*Math.max(0,1-(length-d)/climb);
+      } else {
+        if (!level && start===0) left=length-right-reach;
+        else if (!level && end===0) right=length-left-reach;
+        const grade=length-left-right;
+        for (let i=0;i<=12;i++) {
+          const d=left+grade*i/12;
+          if (d>0 && d<length && !distances.some(k=>Math.abs(k-d)<1e-6)) knots.add(d);
+        }
+        height=d=>{
+          if (d<=left) return start;
+          if (d>=length-right) return end;
+          const t=(d-left)/grade;
+          return start+(end-start)*t*t*(3-2*t);
+        };
+      }
+    } else if (start===end && start===level) {
+      height=()=>level;
     } else if (spans.length) {
       const first = Math.min(...spans.map(s=>s[0])), last = Math.max(...spans.map(s=>s[1]));
       const climb = Math.min(length*.5,Math.abs(level-start)*run);
       const drop = Math.min(length*.5,Math.abs(level-end)*run);
-      const a = start===0 ? Math.max(0,first-climb) : 0;
-      const b = end===0 ? Math.min(length,last+drop) : length;
+      const from = Math.min(length*.4,landingLength(profile,startNode,profiles,false,lane));
+      const to = Math.min(length*.4,landingLength(profile,endNode,profiles,true,lane));
+      const a = Math.max(from,start===0 ? first-climb : 0);
+      const b = Math.min(length-to,end===0 ? last+drop : length);
       const left = Math.min(a+climb,Math.max(first,climb*.8));
       const right = Math.max(b-drop,Math.min(last,length-drop*.8));
       for (const d of [a,left,right,b]) knots.add(d);
@@ -428,23 +529,6 @@ function bridgeScene(geometry, ySign) {
         if (d>right) return end+(level-end)*(b-d)/(b-right);
         return level;
       };
-    } else if (!level && start*end===0) {
-      // A wide, oblique intersection can extend beyond its connection
-      // point. Keep its approach level until it clears that footprint.
-      const node=start ? startNode : endNode;
-      let flat=0;
-      if (node?.face) for (const [i,strip] of profile.strips.entries()) {
-        const [x,y]=points[i], [u,v]=points[i+1];
-        for (const [a,b] of sharedArea(strip,node.face)) {
-          const d=distances[i]+((a-x)*(u-x)+(b-y)*(v-y))/(distances[i+1]-distances[i]);
-          flat=Math.max(flat,start ? d : length-d);
-        }
-      }
-      const reach=Math.min(length,Math.abs(start-end)*run);
-      flat=Math.min(flat,length-reach);
-      if (flat>0) knots.add(start ? flat : length-flat);
-      knots.add(start ? Math.min(length,flat+reach) : Math.max(0,length-flat-reach));
-      height=d=>(start||end)*Math.max(0,1-Math.max(0,(start ? d : length-d)-flat)/reach);
     }
     const elevated = [], deckEdge = [], heights = [], stations = [...knots].sort((a,b)=>a-b);
     const mix = (a,b,t) => [a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])];

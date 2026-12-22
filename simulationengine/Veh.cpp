@@ -346,6 +346,7 @@ void CVeh::Veh_On_Link(int Cross_id, int Link_ID, int Lane_ID, int Cell_ID)
     // A later lane in the traversal may encounter a car that already moved.
     if (last_lane_change == simu_time) return;
     junction_wait = nullptr;
+    blocking_vehicle = -1;
     if (Cell_ID == 0 && Current_Link_Index == 0 && Link_Array[Link_ID]->Explicit_Approach &&
         Link_Array[Link_ID]->Is_Origin && Link_Array[Link_ID]->Start_Object->Object_Type == 'M' &&
         !coach_trial.enabled && BoundaryQueueFull(*this)) {

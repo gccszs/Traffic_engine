@@ -147,14 +147,31 @@ void admit(CVeh& car, Junction& junction, Occupancy& occupied) {
     const int next = car.Current_Route_Array[index];
     const Path* best = nullptr;
     const Path* waiting = nullptr;
-    car.junction_wait = "downstream";
+    car.junction_wait = "turn_lane";
     for (int id : source->connectors) {
         const auto* path = Cross_Lane_Array[cross][id];
         const int exit = path->End_Lane_ID;
         if (path->End_Link_ID != next || !eligible(car,index,exit)) continue;
         const auto* target = Lane_Array[next][exit];
-        if (junction.held.count(target) || !Have_Space_In_Target_Lane(next,exit,0) || !car.RoadFootprintRoom(next,exit,0,0) ||
-            !room(occupied,source,target,car)) continue;
+        car.blocking_vehicle = -1;
+        if (junction.held.count(target)) {
+            car.junction_wait = "reserved";
+            continue;
+        }
+        if (!Have_Space_In_Target_Lane(next,exit,0) || !car.RoadFootprintRoom(next,exit,0,0)) {
+            car.junction_wait = "downstream";
+            for (int i=0; i<target->Cell_Number; ++i) {
+                const auto* leader = target->Lane_Cell[i]->GetVehFromCell();
+                if (leader) { car.blocking_vehicle = leader->Veh_ID; break; }
+            }
+            continue;
+        }
+        if (!room(occupied,source,target,car)) {
+            car.junction_wait = "storage";
+            const auto load = occupied.find(target);
+            if (load != occupied.end() && load->second.head) car.blocking_vehicle = load->second.head->Veh_ID;
+            continue;
+        }
         car.junction_wait = "conflict";
         const auto overlaps = [&](const Path* other) { return conflict(*path,*other); };
         if (std::any_of(junction.waiting.begin(),junction.waiting.end(),overlaps)) continue;
@@ -261,14 +278,78 @@ int ConnectorAdvance(const CCross_Lane& lane, double speed) {
     return std::max(1, int(std::min(limit,speed*pitch + 2.)/pitch));
 }
 
+// Use a short-lived snapshot of queues for new trips only. Preserve the OD
+// rotation, turn restrictions, and routes of cars already in the network.
+std::shared_ptr<Struct_Shortest_Path> DepartureRoute(std::shared_ptr<Struct_Shortest_Path> path) {
+    static int sampled = -1;
+    static std::vector<int> costs, approaching;
+    const int* route = path->Shortest_Path;
+    if (route[1] < 0 || route[2] < 0 || coach_trial.enabled) return path;
+    if (sampled != simu_time || int(costs.size()) != G_Link_Number || g_all_vehs.empty()) {
+        sampled = simu_time;
+        costs.resize(G_Link_Number);
+        approaching.assign(G_Link_Number,0);
+        for (int i=0; i<G_Link_Number; ++i)
+            costs[i] = Lane_Array[i][0]->Cell_Number;
+        for (const auto& info : g_all_vehs) {
+            if (!info.is_in_network) continue;
+            const auto* car = info.p_veh;
+            // Estimate a minute of inbound flow at 10 m/s. Counting every
+            // upstream car penalises routes that are still kilometres away.
+            double distance = 0;
+            for (int j=car->Current_Link_Index; j>=0 && j+1<MAX_ROUTE_LENGTH &&
+                 car->Current_Route_Array[j+1]>=0 && distance < 600; ++j) {
+                const int id = car->Current_Route_Array[j];
+                if (j == car->Current_Link_Index && car->is_in_cross) continue;
+                ++approaching[id];
+                const int begin = j == car->Current_Link_Index ? car->Cell_Loc : 0;
+                distance += (Lane_Array[id][0]->Cell_Number-begin)*Meter_Per_Cell;
+            }
+            if (car->is_in_cross || car->Cur_Spd*Meter_Per_Cell >= 2.) continue;
+            const int id = car->Link_Loc;
+            costs[id] += 60 / Link_Array[id]->Lane_Number;
+        }
+        for (int i=0; i<G_Link_Number; ++i)
+            costs[i] += 5*approaching[i]/Link_Array[i]->Lane_Number;
+    }
+    for (int i=1; i+1<MAX_ROUTE_LENGTH && route[i+1]>=0; ++i) {
+        if (costs[route[i]] <= Lane_Array[route[i]][0]->Cell_Number) continue;
+        std::shared_ptr<Struct_Shortest_Path> alternate(Shortest_Path('R',route[0],path->End_Link_ID,costs.data()));
+        if (!alternate) break;
+        // Routing weights are not physical distances.
+        alternate->Shortest_Path_Type = 0;
+        alternate->Shortest_Path_Dist = 0;
+        for (int j=1; j+1<MAX_ROUTE_LENGTH && alternate->Shortest_Path[j+1]>=0; ++j)
+            alternate->Shortest_Path_Dist += Lane_Array[alternate->Shortest_Path[j]][0]->Cell_Number;
+        path = std::move(alternate);
+        break;
+    }
+    // Backpressure for an oversubscribed bottleneck. Keep the next OD in
+    // rotation and retry outside the network rather than stacking vehicles
+    // on an already full chain of short approaches.
+    for (int i=1; i+1<MAX_ROUTE_LENGTH && path->Shortest_Path[i+1]>=0; ++i) {
+        const int id = path->Shortest_Path[i];
+        const auto* link = Link_Array[id];
+        const int phases = link->Explicit_Signal_Slot < 0 ? 1 :
+            static_cast<const ACross*>(link->End_Object)->Explicit_Signal_Approaches;
+        // One minute of effective green at a 2.5 s discharge headway.
+        constexpr int servicePerMinute = 24;
+        if (approaching[id]*phases >= servicePerMinute*link->Lane_Number) return {};
+    }
+    return path;
+}
+
 // Only meter a newly generated departure at the outer boundary. Check actual
 // slow queues in the last 100 metres of the route's eligible lanes. A single
 // vehicle on a short segment, or a freely moving platoon, is not spillback.
 bool BoundaryQueueFull(const CVeh& car) {
     int congested = 0;
-    for (int i=1; i+1 < MAX_ROUTE_LENGTH; ++i) {
+    double distance = 0;
+    for (int i=1; i+1 < MAX_ROUTE_LENGTH && distance < 150; ++i) {
         const int id = car.Current_Route_Array[i];
         if (id < 0 || car.Current_Route_Array[i+1] < 0) break;
+        distance += Lane_Array[id][0]->Cell_Number*Meter_Per_Cell;
+        if (distance > 250) break; // even the final 100 m are outside the local window
         int queued = 0, spaces = 0;
         for (int j=0; j<Link_Array[id]->Lane_Number; ++j) {
             if (!eligible(car,i,j)) continue;

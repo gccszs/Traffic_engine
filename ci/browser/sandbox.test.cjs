@@ -6,6 +6,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { test } = require('node:test');
 const { chromium } = require('playwright-core');
+const checkMesh = require('./check-mesh.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const evidence = path.join(root, 'build', 'verification', 'browser');
@@ -451,6 +452,35 @@ async function checkSpatialJoints(page) {
   assert.deepEqual(result,Array(16).fill(true));
 }
 
+// A narrow off-ramp shares a deck mouth, turns alongside its outside
+// lane and then descends to a different street. Exercise the reverse merge too.
+async function checkRampMesh(page) {
+  for (const reverse of [false,true]) {
+    const road=(id,points,start,end,lanes,layer)=>({
+      id,segment_id:id,points:reverse?points.map(([x,y])=>[x,-y]).reverse():points,
+      lanes,layer,osm:{bridge:!!layer,way:id},movements:[],
+      start_junction:reverse?end:start,end_junction:reverse?start:end
+    });
+    const geometry={lane_width:4,directed_import:true,links:[
+      road(1,[[-80,0],[-4,0]],null,10,3,1),
+      road(2,[[4,0],[200,0]],10,null,3,1),
+      road(3,[[4,-2],[65,-3],[126,-4]],10,11,1,1),
+      road(4,[[132,-4],[190,-5]],11,null,1,0)
+    ],junctions:[{id:10,x:0,y:0},{id:11,x:129,y:reverse?4:-4}]};
+    const result=await page.evaluate(checkMesh,{geometry});
+    assert.ok(result.faces>0);
+    assert.deepEqual(result.failures,[]);
+    const heights=await page.evaluate(g=>bridgeScene(deckLayout(g).geometry,-1).sections(3).map(s=>s[2]),geometry);
+    assert.equal(heights.at(reverse?-1:0),1);
+    assert.equal(heights.at(reverse?0:-1),0);
+    assert.ok(heights.some(z=>z>0 && z<1));
+    const bad=await page.evaluate(checkMesh,{geometry,frames:[[1,[{
+      id:17,link_id:2,lane_id:0,x:50,y:500
+    }]]]});
+    assert.equal(bad.failures[0].kind,'off_lane');
+  }
+}
+
 // The camera must change the visible surface, but never the simulated coordinates.
 async function checkSpatialView(page) {
   await checkMapSignals(page);
@@ -458,6 +488,7 @@ async function checkSpatialView(page) {
   await checkSpatialJoints(page);
   await checkViaductRendering(page);
   await checkDividedBridges(page);
+  await checkRampMesh(page);
   const checkControls = async (view, expected) => {
     await page.locator('#view-' + view).click();
     await page.waitForFunction(({view, expected}) => {

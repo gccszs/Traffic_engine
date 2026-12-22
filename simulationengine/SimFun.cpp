@@ -2152,7 +2152,7 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 	if (!result) return;
 	struct SignalConfig {
 		std::map<int, int> sources;
-		int green = 0, yellow = 0, allRed = 0;
+		int green = 0, yellow = 0, allRed = 0, offset = 0;
 	};
 	std::map<int, SignalConfig> signals;
 	std::set<int> assigned;
@@ -2189,6 +2189,8 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 					throw std::invalid_argument(label + "duplicate slot " + std::to_string(slot));
 				if (config.sources.size() == 1 && xmlHasProp(node, BAD_CAST "green")) {
 					config.green = MovementAttribute(node, "green", label);
+                    if (xmlHasProp(node, BAD_CAST "cycle_offset"))
+                        config.offset = MovementAttribute(node, "cycle_offset", label);
 					config.yellow = MovementAttribute(node, "yellow", label);
 					config.allRed = MovementAttribute(node, "all_red", label);
 					if (config.green < 5 || config.green > 300 || config.yellow < 1 || config.yellow > 30 ||
@@ -2254,6 +2256,9 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 	// Commit only after validating every intersection, including gaps between slots.
 	for (const auto& [id, config] : signals) {
 		int expected = 0;
+        if (config.offset && config.offset >= (config.green + config.yellow + config.allRed) *
+            static_cast<long long>(config.sources.size()))
+            throw std::invalid_argument("Invalid signal offset");
 		for (const auto& entry : config.sources) {
 			if (entry.first != expected)
 				throw std::invalid_argument("Cross " + std::to_string(id) + ": missing slot " + std::to_string(expected));
@@ -2264,6 +2269,7 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 		auto* cross = Cross_Array[id];
 		cross->Explicit_Signal_Approaches = static_cast<int>(config.sources.size());
 		if (config.green) {
+			cross->Signal_Epoch = -config.offset;
 			cross->Signal_Green = config.green;
 			cross->Signal_Yellow = config.yellow;
 			cross->Signal_All_Red = config.allRed;
