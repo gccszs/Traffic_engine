@@ -596,6 +596,7 @@ function renderDemand() {
 }
 
 function phaseBlockedReason(junction, phase, step) {
+  if (junction.cycle_seconds) return frame.policy === 'fixed' ? '' : '请先选择固定配时策略。';
   if (!(junction.configurable_phases ?? []).includes(phase))
     return '当前路口的相位配置不支持安全临时放行。';
   if (junction.actions.includes(phase)) return '';
@@ -785,6 +786,16 @@ function approachLight(linkId,laneId) {
 }
 
 function signalCountdown(c,step,policy) {
+  if (c.cycle_seconds) {
+    let elapsed = (step - c.cycle_start) % c.cycle_seconds;
+    for (const phase of [...c.phases].sort((a,b) => a.id - b.id)) {
+      for (const [label, seconds] of [['绿灯', phase.green], ['黄灯', c.yellow], ['全红', c.all_red]]) {
+        if (elapsed < seconds) return ' · ' + phaseCode(phase.id) + ' ' + label + '剩余 ' + (seconds - elapsed) + ' 秒';
+        elapsed -= seconds;
+      }
+    }
+    return '';
+  }
   if(!Number.isInteger(c.earliest_switch_time)||c.earliest_switch_time<0||c.stage==='legacy'||c.stage==='fixed')return '';
   let deadline=c.earliest_switch_time;
   let label='最早切换还需';
@@ -803,16 +814,20 @@ function renderSignals() {
   const container = element('signals');
   const preview = previewSignalContext;
   const startup = !replayFrames && !preview && frame?.state?.step === 0;
-  const signals = preview?.signals ?? (startup && frame.startup_signals?.length ? frame.startup_signals : frame?.signals ?? []);
-  const contextKey = preview ? `preset:${preview.scenario}` : `run:${frame?.run_id}:${startup ? 'setup' : 'active'}`;
+  const getSignals = () => preview?.signals ?? (startup && frame.startup_signals?.length ? frame.startup_signals : frame?.signals ?? []);
+  const signals = getSignals();
+  const contextKey = preview ? `preset:${preview.scenario}` : `run:${frame?.run_id}:${startup && frame.startup_signals?.length ? 'setup' : 'active'}`;
   const desired = !preview && selection?.kind === 'junction' ? selection.id : null;
   const key = JSON.stringify([contextKey, signals.map(c => [c.cross_id, c.configurable_phases])]);
-  const current = () => signals.find(c => c.cross_id === Number(container.querySelector('select')?.value));
+  const current = () => getSignals().find(c => c.cross_id === Number(container.querySelector('select')?.value));
   function showJunction() {
     const junction = current();
     if (!junction) return;
     const form = container.querySelector('.signal-config');
+    const imported = Boolean(junction.cycle_seconds);
     const ids = junction.configurable_phases ?? [];
+    const phases = imported ? [...junction.phases].sort((a,b) => a.id - b.id) : junction.phases;
+    const names = [];
     const savedDraft = preview && presetDrafts.get(preview.scenario)?.get(junction.cross_id);
     const order = savedDraft?.map(row => row[0]) ?? junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
     phaseFocus=undefined;
@@ -839,8 +854,8 @@ function renderSignals() {
     const holdLabel = document.createElement('label');
     const hold = document.createElement('input');
     hold.type = 'number'; hold.min = junction.min_green; hold.max = 300; hold.value = 15;
-    holdLabel.append('临时绿灯保持（仿真步）', hold);
-    for (const phase of junction.phases) {
+    holdLabel.append(imported ? '单周期调整绿灯（秒）' : '临时绿灯保持（仿真步）', hold);
+    for (const phase of phases) {
       const row = document.createElement('div');
       row.className = 'signal-phase-row';
       const label = document.createElement('button');
@@ -860,7 +875,11 @@ function renderSignals() {
         if(preview)drawScenarioPreview(preview.geometry,active?phase.approaches:[]);
         else drawMap();
       };
-      const roads = [...new Set(phase.approaches.map(a => (preview?.geometry ?? frame?.geometry)?.links.find(l=>l.id===a.link_id)?.label || `道路 ${a.link_id}`))];
+      const roads = [...new Set(phase.approaches.map(a => {
+        const link = (preview?.geometry ?? frame?.geometry)?.links.find(l=>l.id===a.link_id);
+        return imported ? (link?.road_name || link?.label || '进口') + ' · R' + a.link_id : link?.label || '道路 ' + a.link_id;
+      }))];
+      names.push(roads.join('、'));
       label.title = '点击高亮进口 · 引擎 ID '+phase.id+(diagram.incomplete?' · 蓝箭头仅表示入口，出口未确认':'');
       const roadNames = document.createElement('small');
       roadNames.textContent = 'ID '+phase.id+' · '+(roads.join('、') || '没有关联入口')+(diagram.incomplete?' · 蓝箭头仅示入口':'');
@@ -878,14 +897,14 @@ function renderSignals() {
       } else {
         editor.textContent = '不可配置';
       }
-      const intervene = makeButton('临时放行', async () => {
+      const intervene = makeButton(imported ? '单周期调整' : '临时放行', async () => {
           if (intervene.getAttribute('aria-disabled') === 'true') return;
           if (!hold.reportValidity() || !hold.value) return;
           await signalCommand('phase_intervene', {phase_id: phase.id, hold_steps: Number(hold.value)},
-            '请求已接受，实际放行以引擎状态为准。');
+            imported ? '已提交，仅在一个完整周期内调整该进口绿灯。' : '请求已接受，实际放行以引擎状态为准。');
       });
       intervene.dataset.phase = phase.id;
-      intervene.setAttribute('aria-label', `临时放行相位 ${phase.id}`);
+      intervene.setAttribute('aria-label', imported ? '单周期调整 ' + phaseCode(phase.id) : `临时放行相位 ${phase.id}`);
       const hint = document.createElement('span');
       hint.className = 'phase-tooltip';
       hint.id = `phase-reason-${phase.id}`;
@@ -915,6 +934,33 @@ function renderSignals() {
         message.textContent = ok ? success : element('feedback').textContent;
       }
       return ok;
+    }
+    if (imported) {
+      if (!replayFrames) {
+        const editor = signalTimingEditor('路口 ' + junction.cross_id, junction.cycle_plan ?? junction.cycle_default, names);
+        const save = makeButton('应用固定方案', async () => {
+          const value = editor.read();
+          if (!value) return;
+          await signalCommand('phase_plan', {
+            plan:value.green.map((g,i) => [i,g]), yellow:value.yellow, all_red:value.all_red
+          }, '已保存到本次仿真。下方相位卡显示实际配时。');
+        });
+        save.dataset.signalSave = '';
+        const clear = makeButton('恢复载入配时', async () => {
+          if (await signalCommand('phase_plan', {plan:null}, '已取消自定义方案。') && form.isConnected &&
+              current()?.cross_id === junction.cross_id) {
+            showJunction();
+            renderSignals();
+            renderControls();
+          }
+        });
+        clear.dataset.signalClear = '';
+        controls.append(save, clear);
+        timing.append(holdLabel);
+        form.append(editor.panel, controls, timing);
+      }
+      form.append(rows);
+      return;
     }
     const submitPlan = async closeAfter => {
       const raw = orderInput.value.trim().split(/[,，]/).map(v => v.trim());
@@ -984,7 +1030,8 @@ function renderSignals() {
     const config = document.createElement('div');
     config.className = 'signal-workbench-body';
     const note = document.createElement('p');
-    note.textContent = signals.every(c=>c.cycle_seconds) ? '导入路口按入口轮换。可在地图预览的“路口红绿灯”里补灯、调整配时并重新载入。' :
+    note.textContent = signals.every(c=>c.cycle_seconds) ? (replayFrames ? '录制的进口配时与灯色' :
+      '固定配时下按进口轮换。开跑前立即应用，开跑后在周期起点生效。单周期调整只改变一次绿灯，之后自动恢复。') :
       preview || startup ? '这是开跑前的配时预案，不表示当前灯色。引擎在第一仿真步核验后采用。' :
       '绿灯步数可编辑。黄灯和全红由引擎执行，路口未清空时会延长全红。临时干预结束后恢复自动控制。';
     const defaults = document.createElement('p');
@@ -1024,6 +1071,19 @@ function renderSignals() {
   const cycleText = currentCycle ? ` · 总周期 ${currentCycle} 秒` :
     !startup && !preview && frame.policy !== 'fixed' ? ' · 动态周期' : '';
   container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.map(phaseCode).join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步` + cycleText + (startup||preview?'':signalCountdown(junction,frame.state.step,frame.policy));
+  if (junction.cycle_seconds && !replayFrames) {
+    const once = junction.cycle_once;
+    const base = junction.cycle_plan ?? junction.cycle_default;
+    const pendingPlan = base.yellow !== junction.yellow || base.all_red !== junction.all_red ||
+      junction.phases.some(p => p.green !== base.green[p.id]);
+    const step = frame.state.step;
+    const next = step + junction.cycle_seconds - (step - junction.cycle_start) % junction.cycle_seconds;
+    const note = frame.policy !== 'fixed' ? '切换到固定配时后可编辑' :
+      once ? phaseCode(once.phase_id) + ' 单周期绿灯 ' + once.hold_steps + ' 秒 · 第 ' + once.effective_step + ' 步生效' :
+      pendingPlan ? '待生效 · 第 ' + next + ' 步切换到 ' + signalCycle(base) + ' 秒周期' : junction.cycle_plan ? '自定义方案已生效' : '执行载入配时';
+    container.querySelector('.signal-stage').textContent += ' · ' + note;
+    for (const input of container.querySelectorAll('input')) input.disabled = frame.policy !== 'fixed';
+  }
   if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup && !junction.cycle_seconds ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}` + cycleText;
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
@@ -1031,7 +1091,7 @@ function renderSignals() {
     if (phase.green != null) {
       const red = junction.cycle_seconds - phase.green - junction.yellow;
       state.closest('.signal-phase-row').querySelector('.signal-duration').textContent =
-        '绿灯 '+phase.green+' 秒'+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒' : '');
+        '绿灯 '+phase.green+' 秒'+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒 · 绿信比 '+(100 * phase.green / junction.cycle_seconds).toFixed(2)+'%' : '');
     }
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
@@ -1039,7 +1099,8 @@ function renderSignals() {
   }
   for (const save of container.querySelectorAll('[data-signal-save]')) save.dataset.available = Boolean(preview) || frame.policy === 'fixed';
   const clear = container.querySelector('[data-signal-clear]');
-  if (clear) clear.dataset.available = preview ? Boolean(presetDrafts.get(preview.scenario)?.has(junction.cross_id)) : Boolean(junction.fixed_plan);
+  if (clear) clear.dataset.available = preview ? Boolean(presetDrafts.get(preview.scenario)?.has(junction.cross_id)) :
+    Boolean(junction.fixed_plan || (frame.policy === 'fixed' && (junction.cycle_plan || junction.cycle_once)));
 }
 
 function objectMetric(label, value, wide = false) {

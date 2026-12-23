@@ -215,6 +215,40 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertEqual((s['green'],s['yellow'],s['all_red']), (16,4,3))
 
     @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_single_controlled_approach_and_disabled_signal(self):
+        from neighborhood_compile import configure_signals
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        data = self.junction_fixture([(0,1)], signal=True)
+        j, = data['junctions']
+        src = data['roads'][0]['edges'][0]['id']
+        j['signal']['approaches'] = [src]
+        row = dict(id=j['id'], enabled=True, green=20, yellow=3, all_red=9)
+        configure_signals(data, [dict(row, greens={src:12})])
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(data, temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                engine.get_state(initialize=True)
+                def light():
+                    c, = engine.get_signals()['signals']
+                    phase, = c['phases']
+                    self.assertEqual(c['min_green'], 5)
+                    return c['cycle_seconds'], phase['color'], phase['green']
+                self.assertEqual(light(), (24, 'G', 12))
+                engine.step(12)
+                self.assertEqual(light(), (24, 'Y', 12))
+                engine.step(3)
+                self.assertEqual(light(), (24, 'R', 12))
+                engine.step(9)
+                engine.set_cycle(0, [8], 24, yellow=2, all_red=5)
+                self.assertEqual(light(), (15, 'G', 8))
+        configure_signals(data, [dict(row, enabled=False)])
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(data, temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                engine.get_state(initialize=True)
+                self.assertEqual(engine.get_signals()['signals'], [])
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
     def test_conflict_free_concurrency_and_merge_fairness(self):
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
         for pairs, signal in [([(0,1),(2,3),(4,5)],False), ([(0,1),(4,1)],False),

@@ -2152,6 +2152,7 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 	if (!result) return;
 	struct SignalConfig {
 		std::map<int, int> sources;
+		std::map<int, int> greens;
 		int green = 0, yellow = 0, allRed = 0, offset = 0;
 	};
 	std::map<int, SignalConfig> signals;
@@ -2187,6 +2188,12 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 					throw std::invalid_argument(label + "invalid slot " + std::to_string(slot));
 				if (!config.sources.emplace(slot, source).second)
 					throw std::invalid_argument(label + "duplicate slot " + std::to_string(slot));
+				if (xmlHasProp(move, BAD_CAST "green")) {
+					const int seconds = MovementAttribute(move, "green", label);
+					if (seconds < 5 || seconds > 300)
+						throw std::invalid_argument(label + "invalid phase green");
+					config.greens.emplace(slot, seconds);
+				}
 				if (config.sources.size() == 1 && xmlHasProp(node, BAD_CAST "green")) {
 					config.green = MovementAttribute(node, "green", label);
                     if (xmlHasProp(node, BAD_CAST "cycle_offset"))
@@ -2256,14 +2263,18 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 	// Commit only after validating every intersection, including gaps between slots.
 	for (const auto& [id, config] : signals) {
 		int expected = 0;
-        if (config.offset && config.offset >= (config.green + config.yellow + config.allRed) *
-            static_cast<long long>(config.sources.size()))
-            throw std::invalid_argument("Invalid signal offset");
+		if (!config.greens.empty() && config.greens.size() != config.sources.size())
+			throw std::invalid_argument("Incomplete phase greens");
+		long long cycle = 0;
 		for (const auto& entry : config.sources) {
 			if (entry.first != expected)
 				throw std::invalid_argument("Cross " + std::to_string(id) + ": missing slot " + std::to_string(expected));
+			cycle += (config.greens.empty() ? config.green : config.greens.at(expected))
+				+ config.yellow + config.allRed;
 			++expected;
 		}
+		if (config.offset && config.offset >= cycle)
+			throw std::invalid_argument("Invalid signal offset");
 	}
 	for (const auto& [id, config] : signals) {
 		auto* cross = Cross_Array[id];
@@ -2275,6 +2286,8 @@ void CSimuFun::Read_Explicit_Movements(xmlDocPtr doc)
 			cross->Signal_All_Red = config.allRed;
 		}
 		for (const auto& [slot, source] : config.sources) Link_Array[source]->Explicit_Signal_Slot = slot;
+		cross->Signal_Plan.clear();
+		for (const auto& entry : config.greens) cross->Signal_Plan.push_back(entry.second);
 	}
 }
 

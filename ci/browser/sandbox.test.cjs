@@ -720,6 +720,25 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.match(await page.locator('#district-summary').innerText(), /47 段道路/u);
     assert.equal(await page.locator('#district-completed').innerText(), '原路补全 13');
     assert.ok(await page.locator('#district-truncated').isHidden());
+    await click('#district-signal-summary');
+    const timing = page.locator('#district-signal-list .cycle-editor:has(input[aria-label*="P2 "])').first();
+    const phases = await timing.locator('strong').count();
+    assert.ok(phases >= 2);
+    const edit = async (name, value) => {
+      const field = timing.locator('input[aria-label$="' + name + '"]');
+      await field.fill(String(value));
+      await field.press('Tab');
+      assert.ok(await field.evaluate(input => input.checkValidity()));
+    };
+    await edit('周期 / 秒', phases * 30);
+    await edit('P1 绿信比 / %', 20);
+    const greens = timing.locator('input[aria-label$="绿灯 / 秒"]');
+    assert.equal(await greens.first().inputValue(), String(phases * 6));
+    const yellow = Number(await timing.locator('input[aria-label$="黄灯 / 秒"]').inputValue());
+    await edit('P1 红灯 / 秒', phases * 30 - yellow - 15);
+    assert.equal(await greens.first().inputValue(), '15');
+    assert.equal(await timing.locator('input[aria-label$="周期 / 秒"]').inputValue(), String(phases * 30));
+    await click('#district-signal-summary');
     const row = page.locator('#district-routes > div').filter({hasText: '入 R4 ·'}).first();
     await row.locator('summary').click();
     const choices = row.getByRole('checkbox');

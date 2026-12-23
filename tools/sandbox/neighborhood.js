@@ -957,11 +957,18 @@
       const count = data.junctions.filter(signalEnabled).length;
       $('signal-summary').textContent = `路口红绿灯 · ${count}/${data.junctions.length} 已启用 · 手动补灯与配时`;
     };
+    const links = new Map();
+    for (const road of data.roads) {
+      for (const edge of road.edges) links.set(edge.id, {id:links.size, name:road.name});
+    }
+    const incoming = new Map(data.junctions.map(j => [j.id, new Set()]));
+    for (const move of data.movements) if (move.enabled) incoming.get(move.node)?.add(move.source);
     data.junctions.forEach((junction, index) => {
       const id = junction.id;
       const defaults = junction.signal;
-      const count = new Set(data.movements.filter(m=>m.node === id && m.enabled &&
-        (!defaults.approaches || defaults.approaches.includes(m.source))).map(m=>m.source)).size;
+      const sources = [...incoming.get(id)].filter(src => !defaults.approaches || defaults.approaches.includes(src))
+        .sort((a,b) => links.get(a).id - links.get(b).id);
+      const count = sources.length;
       const row = document.createElement('div'), locate = document.createElement('button');
       const label = document.createElement('label'), toggle = document.createElement('input');
       const total = document.createElement('output');
@@ -980,31 +987,30 @@
         nodes.length && !nodes.includes(id) ? '入口有标注' : '路口有标注');
       if (nodes.length) label.title = 'OSM 信号节点 '+nodes.join('、');
       row.append(locate,label);
-      const inputs = {};
-      for (const [key,name,min,max] of [['green','绿灯',5,300],['yellow','黄灯',1,30],['all_red','全红',1,30]]) {
-        const field = document.createElement('input'), caption = document.createElement('label');
-        field.type = 'number'; field.min = min; field.max = max; field.required = true;
-        field.value = defaults[key];
-        field.setAttribute('aria-label', '路口 '+index+' '+name+'秒数');
-        caption.append(name+' / s',field);
-        inputs[key] = field;
-        row.append(caption);
-      }
-      row.append(total);
-      const update = event => {
+      let plan = {green:sources.map(() => defaults.green), yellow:defaults.yellow, all_red:defaults.all_red};
+      let editor;
+      const update = changed => {
         const enabled = toggle.checked;
-        const change = {id,enabled};
-        let duration = 0;
-        for (const [key,input] of Object.entries(inputs)) {
-          input.disabled = !enabled;
-          change[key] = input.valueAsNumber;
-          if (!enabled) change[key] = defaults[key];
-          duration += change[key];
+        if (enabled && !editor) {
+          const labels = sources.map(src => {
+            const link = links.get(src);
+            return (link.name || '未命名道路') + ' · R' + link.id;
+          });
+          editor = signalTimingEditor('路口 ' + index, plan, labels, next => {
+            plan = next;
+            update(true);
+          });
+          row.append(editor.panel);
         }
-        total.textContent = !count ? '没有可用入口' : !enabled ? '未设灯' :
-          Object.values(inputs).every(input=>input.validity.valid) ?
-            count+' 个入口 · 总周期 '+count*duration+' 秒 · 每个进口红灯 '+(count*duration-change.green-change.yellow)+' 秒' : '配时无效';
-        if (event) {
+        if (editor) {
+          editor.panel.hidden = !enabled;
+          for (const input of editor.panel.querySelectorAll('input')) input.disabled = !enabled;
+        }
+        total.hidden = enabled;
+        total.textContent = count ? '未设灯' : '没有可用入口';
+        if (changed) {
+          const change = {id, enabled, green:plan.green[0], yellow:plan.yellow, all_red:plan.all_red};
+          if (enabled) change.greens = Object.fromEntries(sources.map((src,i) => [src,plan.green[i]]));
           signalChanges.set(id,change);
           summary();
           if ($('category').value === 'signals') renderReport();
@@ -1012,8 +1018,9 @@
           paintResult();
         }
       };
-      row.addEventListener('input',update);
-      update();
+      row.append(total);
+      toggle.onchange = () => update(true);
+      update(false);
       list.append(row);
     });
     summary();

@@ -139,8 +139,13 @@ class EngineClient:
     def set_formula(self, kind, expression, step):
         return self._apply_at_boundary('setformula', step, Kind=kind, Expression=expression)
 
-    def set_cycle(self, cross, green, step):
-        return self._apply_at_boundary('setcycle', step, Cross=cross, Green=green)
+    def set_cycle(self, cross, green, step, *, yellow=None, all_red=None):
+        clearance = {}
+        if yellow is not None:
+            clearance['Yellow'] = yellow
+        if all_red is not None:
+            clearance['AllRed'] = all_red
+        return self._apply_at_boundary('setcycle', step, Cross=cross, Green=green, **clearance)
 
     def set_lane_change(self, model, expected_step):
         if model not in ('A','M','E','H') or type(expected_step) is not int or expected_step < 0:

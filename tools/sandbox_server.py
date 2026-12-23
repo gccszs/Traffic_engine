@@ -57,6 +57,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/sandbox.css": ("sandbox.css", "text/css; charset=utf-8"),
     "/sandbox.js": ("sandbox.js", "text/javascript; charset=utf-8"),
+    "/signal_timing.js": ("signal_timing.js", "text/javascript; charset=utf-8"),
     "/scene3d.js": ("scene3d.js", "text/javascript; charset=utf-8"),
     "/road_paint.js": ("road_paint.js", "text/javascript; charset=utf-8"),
     "/spatial.js": ("spatial.js", "text/javascript; charset=utf-8"),
@@ -163,14 +164,24 @@ def preset_signals(signals):
     return drafts
 
 
-def validate_phase_plan(plan, supported, minimum):
-    if (len(supported) < 2 or not isinstance(plan, list) or len(plan) != len(supported)
+def validate_phase_plan(plan, supported, minimum, *, imported=False):
+    if (len(supported) < (1 if imported else 2) or not isinstance(plan, list) or len(plan) != len(supported)
             or any(not isinstance(row, list) or len(row) != 2
                    or type(row[0]) is not int or type(row[1]) is not int
                    or not minimum <= row[1] <= 300 for row in plan)
             or {row[0] for row in plan} != supported):
         raise ValueError(f'请为每个可配置相位填写 {minimum}–300 步，并确保各相位只出现一次。')
     return dict(plan)
+
+
+def cycle_timing(controller):
+    phases = sorted(controller['phases'], key=lambda p: p['id'])
+    return dict(green=[p['green'] for p in phases], yellow=controller['yellow'], all_red=controller['all_red'])
+
+
+def cycle_boundary(controller, step):
+    # Step zero is editable even when the importer has coordinated the offset.
+    return step + (controller['cycle_start'] - step) % controller['cycle_seconds'] if step else 0
 
 
 class Sandbox:
@@ -219,6 +230,9 @@ class Sandbox:
         self.model_params = {}
         self.managed_signals = set()
         self.signal_plans = {}
+        self.imported_defaults = {}
+        self.imported_plans = {}
+        self.imported_once = {}
         self.signal_overrides = {}
         self.startup_phases = {}
         self.startup_plans = {}
@@ -300,20 +314,79 @@ class Sandbox:
         count = len(controller.get('configurable_phases') or controller['phases'])
         return green_seconds(self.signal_formula, phase, green, count, cross, self.state['step'], queue)
 
+    def _set_imported_plan(self, controller, request):
+        if self.policy != 'fixed':
+            raise EngineError('请先选择固定配时策略。')
+        cross, step = controller['cross_id'], self.state['step']
+        default = self.imported_defaults[cross]
+        target = self.imported_plans.get(cross, default)
+        when = cycle_boundary(controller, step)
+        once = None
+        if request['action'] == 'phase_intervene':
+            phase, seconds = request['phase_id'], request['hold_steps']
+            if (type(phase) is not int or not 0 <= phase < len(default['green'])
+                    or type(seconds) is not int or not 5 <= seconds <= 300):
+                raise ValueError('请指定受控进口，单周期绿灯为 5–300 秒。')
+            if not step:
+                raise EngineError('请先推进仿真，再下发单周期调整。')
+            once = dict(phase_id=phase, hold_steps=seconds, effective_step=when)
+        else:
+            plan = request['plan']
+            if plan is None:
+                if 'yellow' in request or 'all_red' in request:
+                    raise ValueError('恢复载入配时时不能同时修改黄灯或全红。')
+                target = default
+            else:
+                ids = list(range(len(default['green'])))
+                times = validate_phase_plan(plan, set(ids), 5, imported=True)
+                if list(times) != ids:
+                    raise ValueError('导入路口按原有相位顺序轮换。')
+                target = dict(green=list(times.values()),
+                              yellow=request.get('yellow', target['yellow']),
+                              all_red=request.get('all_red', target['all_red']))
+                if any(type(t) is not int or not 1 <= t <= 30 for t in (target['yellow'], target['all_red'])):
+                    raise ValueError('黄灯和全红须为 1–30 秒的整数。')
+        timing = dict(target, green=target['green'].copy())
+        if once:
+            timing['green'][once['phase_id']] = once['hold_steps']
+        # Don't publish the new plan if the native engine rejects an immediate change.
+        if when == step and self._apply_cycle(controller, timing):
+            self._refresh()
+        if once:
+            self.imported_once[cross] = once
+        else:
+            self.imported_once.pop(cross, None)
+            if request['plan'] is None:
+                self.imported_plans.pop(cross, None)
+            else:
+                self.imported_plans[cross] = target
+        return {'cross_id': cross, 'effective_step': when, 'timing': timing}
+
+    def _apply_cycle(self, controller, timing):
+        if timing == cycle_timing(controller):
+            return False
+        self.engine.set_cycle(controller['cross_id'], timing['green'], self.state['step'],
+                              yellow=timing['yellow'], all_red=timing['all_red'])
+        return True
+
     def _update_imported_cycles(self):
-        # Switch only at a complete cycle boundary, preserving yellow and all-red intervals.
         step = self.state['step']
         changed = False
         for controller in self.signals:
-            if 'cycle_seconds' not in controller or (step-controller['cycle_start']) % controller['cycle_seconds']:
+            cross = controller['cross_id']
+            if 'cycle_seconds' not in controller or cycle_boundary(controller, step) != step:
                 continue
-            phases = sorted(controller['phases'], key=lambda p: p['id'])
-            default = controller['min_green']
-            plan = [self._formula_duration(controller, p['id'], default) if self.policy == 'custom'
-                    else imported_green(self.policy, default, self.demand[controller['cross_id'], p['id']])
-                    for p in phases]
-            if plan != [p['green'] for p in phases]:
-                self.engine.set_cycle(controller['cross_id'], plan, step)
+            # Always derive from the saved split, never from last cycle's adaptive extension.
+            base = self.imported_plans.get(cross, self.imported_defaults[cross])
+            plan = [self._formula_duration(controller, i, green) if self.policy == 'custom'
+                    else imported_green(self.policy, green, self.demand[cross, i])
+                    for i, green in enumerate(base['green'])]
+            once = self.imported_once.get(cross)
+            if once and once['effective_step'] == step:
+                plan[once['phase_id']] = once['hold_steps']
+            elif once:
+                self.imported_once.pop(cross)
+            if self._apply_cycle(controller, dict(base, green=plan)):
                 changed = True
         if changed:
             self._refresh()
@@ -336,6 +409,8 @@ class Sandbox:
     def _apply_policy(self):
         self._update_imported_cycles()
         for controller in self.signals:
+            if 'cycle_seconds' in controller:
+                continue
             step = self.state['step']
             cross = controller['cross_id']
             override = self.signal_overrides.get(cross)
@@ -848,6 +923,9 @@ class Sandbox:
                                      'fixed_order': list(self.startup_plans[cross]) if cross in self.startup_plans else None}
                                     for cross,item in self.startup_phases.items()] if self.state and self.state['step'] == 0 else [],
                 "signals": [{**item, 'fixed_plan': self.signal_plans.get(item['cross_id']),
+                             'cycle_plan': self.imported_plans.get(item['cross_id']),
+                             'cycle_default': self.imported_defaults.get(item['cross_id']),
+                             'cycle_once': self.imported_once.get(item['cross_id']),
                              'fixed_order': list(self.signal_plans[item['cross_id']])
                              if item['cross_id'] in self.signal_plans else None,
                              'manual_override': self.signal_overrides.get(item['cross_id']),
@@ -885,6 +963,8 @@ class Sandbox:
                   "phase_plan": {"cross_id", "run_id", "plan"},
                   "move_vehicle": {"vehicle_id", "x", "y", "expected_step", "expected_revision"}}
         optional = {"seed", "phase_plans"} if action == 'load' else {"seed"} if action == 'load_job' else set()
+        if action == 'phase_plan':
+            optional = {'yellow', 'all_red'}
         if action not in fields or set(request) - {"action"} - optional != fields[action]:
             raise ValueError("Invalid action or fields")
         with self.changed:
@@ -981,6 +1061,7 @@ class Sandbox:
             if policy != 'fixed':
                 self._validate_signal_takeover()
             self.policy = policy
+            self.imported_once.clear()
             self.signal_formula = None
             self.model_params.pop('signal', None)
             if self.engine:
@@ -1016,6 +1097,7 @@ class Sandbox:
                 if kind == 'signal':
                     self._validate_signal_takeover()
                     self.signal_formula, self.policy = expr, 'custom'
+                    self.imported_once.clear()
                     self._update_imported_cycles()
                 else:
                     self.engine.set_formula(kind, expr, self.state['step'])
@@ -1078,6 +1160,10 @@ class Sandbox:
                     raise ValueError('路口编号无效。')
                 cross = request['cross_id']
                 controller = next((item for item in self.signals if item['cross_id'] == cross), None)
+                if controller and 'cycle_seconds' in controller:
+                    return self._set_imported_plan(controller, request)
+                if 'yellow' in request or 'all_red' in request:
+                    raise ValueError('该路口不支持修改黄灯或全红时长。')
                 if action == 'phase_plan' and self.state['step'] == 0 and cross in self.startup_phases:
                     plan = request['plan']
                     supported = set(self.startup_phases[cross]['configurable_phases'])
@@ -1258,6 +1344,9 @@ class Sandbox:
         self.model_params.clear()
         self.managed_signals.clear()
         self.signal_plans.clear()
+        self.imported_defaults = {c['cross_id']: cycle_timing(c) for c in signals if 'cycle_seconds' in c}
+        self.imported_plans.clear()
+        self.imported_once.clear()
         self.signal_overrides.clear()
         self.startup_phases, self.startup_plans = draft_phases, proposed
         return trial

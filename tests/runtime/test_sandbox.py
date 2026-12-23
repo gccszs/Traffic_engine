@@ -537,7 +537,8 @@ class SandboxIntegration(unittest.TestCase):
 
     def test_live_client_stays_paired_with_server_after_checkout_changes(self):
         self.assertEqual(json.loads(self.read('/api/state'))['map_api_version'], 2)
-        paths = ['/', '/sandbox.js', '/scene3d.js', '/road_paint.js', '/spatial.js', '/neighborhood.js', '/sandbox.css']
+        paths = ['/', '/sandbox.js', '/scene3d.js', '/road_paint.js', '/spatial.js',
+                 '/signal_timing.js', '/neighborhood.js', '/sandbox.css']
         original = {path:self.read(path) for path in paths}
         with patch('sandbox_server.ROOT', ROOT / 'missing-checkout'):
             for path in paths:
@@ -826,6 +827,7 @@ class SandboxIntegration(unittest.TestCase):
         self.assertNotIn(b'src="/scene3d.js"', replay)
         self.assertNotIn(b'src="/road_paint.js"', replay)
         self.assertNotIn(b'src="/spatial.js"', replay)
+        self.assertNotIn(b'src="/signal_timing.js"', replay)
         self.assertIn(b'function bridgeScene(', replay)
         self.command('stop')
         root=self.server.sandbox.replay_root
@@ -1006,7 +1008,8 @@ class SandboxIntegration(unittest.TestCase):
             payload = dict(preview_id=preview['preview_id'], signals=rows)
             return self.request('/api/roadnet/neighborhood/compile', json.dumps(payload).encode())
         row = dict(id=j['id'], enabled=True, green=9, yellow=3, all_red=2)
-        for invalid in [[dict(row,green=False)], [dict(row,yellow=0)], [dict(row,id='missing')], [row,row]]:
+        for invalid in [[dict(row,green=False)], [dict(row,yellow=0)], [dict(row,id='missing')], [row,row],
+                        [dict(row, greens={})], [dict(row, greens=dict.fromkeys(inputs(j), 301))]]:
             self.assertEqual(compile_plan(invalid)[0], 400)
         status, body = compile_plan([row])
         self.assertEqual(status, 200, body[:300])
@@ -1027,11 +1030,50 @@ class SandboxIntegration(unittest.TestCase):
         self.assertEqual(signal(frame)['cycle_seconds'], len(inputs(j))*17)
         self.assertEqual(first(frame), 'G')
         self.assertEqual(signal(self.command('policy', policy='fixed'))['cycle_seconds'],len(inputs(j))*14)
+
+        # Compile an asymmetric split and check the native state, not just the saved plan.
+        sources = [e['id'] for r in preview['roads'] for e in r['edges'] if e['id'] in inputs(j)]
+        initial = [9+i for i in range(len(sources))]
+        status, body = compile_plan([dict(row, greens=dict(zip(sources, initial)))])
+        self.assertEqual(status, 200, body[:300])
+        frame = self.command('load_job', job_id=json.loads(body)['job_id'], seed=723)
+        def greens(f):
+            return [p['green'] for p in sorted(signal(f)['phases'], key=lambda p:p['id'])]
+        self.assertEqual(greens(frame), initial)
+        args = dict(run_id=frame['run_id'], cross_id=index)
+        split = [[i, 6+i] for i in range(len(sources))]
+        self.command('phase_plan', **args, plan=split[::-1], status=400)
+        self.command('phase_plan', **args, plan=split, all_red=0, status=400)
+        self.command('phase_plan', **args, plan=split, yellow=True, status=400)
+        frame = self.command('phase_plan', **args, plan=split, yellow=4, all_red=1)
+        cycle = sum(g+5 for _,g in split)
+        self.assertEqual(signal(frame)['cycle_seconds'], cycle)
+        self.assertEqual(first(self.command('step', count=6)), 'Y')
+        split[0][1], split[1][1] = 7, 6
+        frame = self.command('phase_plan', **args, plan=split)
+        self.assertEqual(first(frame), 'Y')
+        self.assertEqual(greens(frame)[0], 6)
+        self.assertEqual(first(self.command('step', count=4)), 'R')
+        frame = self.command('step', count=cycle-10)
+        self.assertEqual(greens(frame), [g for _,g in split])
+        self.assertEqual(first(frame), 'G')
+        self.command('step', count=1)
+        frame = self.command('phase_intervene', **args, phase_id=0, hold_steps=13)
+        self.assertEqual(signal(frame)['cycle_once']['effective_step'], cycle*2)
+        self.assertEqual(greens(self.command('step', count=cycle-1))[0], 13)
+        self.assertEqual(greens(self.command('step', count=cycle+6))[0], 7)
+        self.command('policy', policy='pressure')
+        self.command('phase_plan', **args, plan=split, status=409)
+        self.assertEqual(greens(self.command('policy', policy='fixed')), [g for _,g in split])
+        frame = self.command('phase_plan', **args, plan=None)
+        self.assertEqual(greens(frame), initial)
+        self.assertEqual((signal(frame)['yellow'],signal(frame)['all_red']), (3,2))
         # The original cached preview must stay unmodified when compiling a second variation.
         status, body = compile_plan([])
         self.assertEqual(status, 200, body[:300])
         original = self.command('load_job', job_id=json.loads(body)['job_id'], seed=723)
         self.assertNotIn(index, {c['cross_id'] for c in original['signals']})
+        self.command('phase_plan', **args, plan=split, status=409)
         self.assertEqual(original['model_params'], {})
 
     def test_lane_model_changes_trajectory_without_reset(self):

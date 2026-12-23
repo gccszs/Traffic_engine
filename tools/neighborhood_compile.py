@@ -48,20 +48,31 @@ def configure_signals(preview, overrides):
     if not isinstance(overrides, list) or len(overrides) > len(junctions):
         raise ValueError('路口配时列表无效。')
     seen = set()
-    active = {m['node'] for m in preview['movements'] if m['enabled']}
+    active = defaultdict(set)
+    for move in preview['movements']:
+        if move['enabled']:
+            active[move['node']].add(move['source'])
     for row in overrides:
-        if not isinstance(row, dict) or set(row) != {'id', 'enabled', 'green', 'yellow', 'all_red'}:
+        if not isinstance(row, dict) or set(row) - {'greens'} != {'id', 'enabled', 'green', 'yellow', 'all_red'}:
             raise ValueError('路口配时字段不完整。')
         key = row['id']
         if not isinstance(key, str) or key not in junctions or key in seen or type(row['enabled']) is not bool:
             raise ValueError('信号路口不存在、重复或开关无效。')
-        if row['enabled'] and key not in active:
+        signal = junctions[key]['signal']
+        incoming = active[key].intersection(signal.get('approaches', active[key]))
+        if row['enabled'] and not incoming:
             raise ValueError(f'路口 {key} 没有可通行的入口，无法设灯。')
         seen.add(key)
         for field, low, high in [('green', 5, 300), ('yellow', 1, 30), ('all_red', 1, 30)]:
             if type(row[field]) is not int or not low <= row[field] <= high:
                 raise ValueError('绿灯须为 5–300 秒，黄灯与全红须为 1–30 秒的整数。')
-        signal = junctions[key]['signal']
+        signal.pop('greens', None)
+        if 'greens' in row:
+            greens = row['greens']
+            if (not row['enabled'] or not isinstance(greens, dict) or set(greens) != incoming
+                    or any(type(g) is not int or not 5 <= g <= 300 for g in greens.values())):
+                raise ValueError('请为每个受控进口设置 5–300 秒的整数绿灯时间。')
+            signal['greens'] = dict(greens)
         signal.update(enabled=row['enabled'], green=row['green'], yellow=row['yellow'],
                       all_red=row['all_red'], source='手动配置', reason=None,
                       policy='入口轮换' if row['enabled'] else '按等待顺序避让冲突')
@@ -383,7 +394,9 @@ def compile_neighborhood(preview, output):
             if offsets[key]:
                 cross.set('cycle_offset', str(offsets[key]))
             for source, slot in sorted(slots[key].items(), key=lambda pair: pair[1]):
-                ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
+                approach = ET.SubElement(cross, 'SignalApproach', source=str(edge_ids[source]), slot=str(slot))
+                if 'greens' in signal:
+                    approach.set('green', str(signal['greens'][source]))
         for move in moves_at[key]:
             ET.SubElement(cross, 'Movement', source=str(edge_ids[move['source']]),
                           target=str(edge_ids[move['target']]), turn=TURNS[move['turn']],

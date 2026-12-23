@@ -254,7 +254,7 @@ std::string HandleOpe(std::string msg, std::string addition)
                 }
                 if (!phases.empty()) signals.push_back(boost::json::object{{"cross_id", i},
                     {"enabled", false}, {"current_phase", current}, {"target_phase", -1},
-                    {"stage", "fixed"}, {"earliest_switch_time", -1}, {"min_green", cross->Signal_Green},
+                    {"stage", "fixed"}, {"earliest_switch_time", -1}, {"min_green", 5},
                     {"cycle_seconds",cross->CycleTime()}, {"cycle_start",cross->Signal_Epoch},
                     {"yellow", cross->Signal_Yellow}, {"all_red", cross->Signal_All_Red}, {"actions", boost::json::array{}},
                     {"phases", std::move(phases)}});
@@ -682,6 +682,18 @@ std::string HandleOpe(std::string msg, std::string addition)
                 if (green<5 || green>300) throw std::invalid_argument("Invalid green duration");
                 plan.push_back(int(green));
             }
+            // Validate the complete cycle before replacing any live interval.
+            const auto clearance = [&](const char* key, int previous) {
+                const auto* value = ope_args.if_contains(key);
+                if (!value) return previous;
+                const auto seconds = value->as_int64();
+                if (seconds < 1 || seconds > 30) throw std::invalid_argument("Invalid signal clearance");
+                return static_cast<int>(seconds);
+            };
+            const int yellow = clearance("Yellow", cross->Signal_Yellow);
+            const int allRed = clearance("AllRed", cross->Signal_All_Red);
+            cross->Signal_Yellow = yellow;
+            cross->Signal_All_Red = allRed;
             cross->Signal_Plan=std::move(plan);
             cross->Signal_Epoch=simu_time;
         } else {
