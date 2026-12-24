@@ -876,6 +876,47 @@ class SandboxIntegration(unittest.TestCase):
         self.assertGreater(state['generated_vehicles'],0)
         self.assertTrue(all(v['destination_link_id']==job['provenance']['edge_ids'][target] for v in state['vehicles']))
 
+    def test_shahe_offline_roundtrip_preserves_transit_and_signal_timing(self):
+        def post(path, payload):
+            status, body = self.request('/api/roadnet/' + path, json.dumps(payload).encode())
+            self.assertEqual(status, 200, body[:300])
+            return json.loads(body)
+
+        with patch('sandbox_server.fetch_ways', side_effect=AssertionError('offline only')):
+            preview = post('neighborhood/preview', dict(
+                selection='104.092,30.6732,104.104,30.6819', preset='shahe',
+                allow_left=False, complete_edges=True))
+            self.assertIn('沙河校区', preview['source'])
+            self.assertTrue(preview['overview'])
+            entries = {row['link_id']: row for row in preview['boundaries']['entries']}
+            # R317 and R318 share the same physical street, in opposite directions.
+            target = next(row['id'] for row in preview['boundaries']['exits'] if row['link_id'] == 317)
+            assignments = [dict(entry=entries[4]['id'], exits=[target], rate=15),
+                           dict(entry=entries[318]['id'], exits=entries[318]['reachable'][:1], rate=0)]
+            signal = dict(id='1159228699', enabled=True, green=17, yellow=3, all_red=2)
+            config = dict(preview_id=preview['preview_id'], assignments=assignments, signals=[signal], seed=723)
+            document = post('neighborhood/export', config)
+            self.server.sandbox.neighborhood_previews.clear()
+            self.assertNotIn('preview_id', document)
+            result = post('inspect', {'data_base64': b64encode(json.dumps(document).encode()).decode()})
+            self.assertEqual(result['status'], 'compiled')
+            job = result['job']
+            saved = job['provenance']['provenance']
+            self.assertEqual(saved['boundary_assignments'], assignments)
+            self.assertEqual(next(j for j in saved['junctions'] if j['id'] == signal['id'])['signal']['green'], 17)
+            self.assertEqual(saved['roads'], preview['roads'])
+            frame = self.command('load_job', job_id=job['job_id'], seed=result['seed'])
+            self.assertEqual({o['link_id']:o['vehicles_per_minute'] for o in frame['state']['editable_origins']},
+                             {4:15, 318:0})
+            self.assertEqual(frame['geometry']['boundary_routes']['4'], 317)
+            self.assertIn(318, {link['id'] for link in frame['geometry']['links']})
+            state = self.command('step', count=80)['state']
+            self.assertGreater(state['exited_vehicles'], 0)
+            self.assertTrue(all(v['destination_link_id'] == 317 for v in state['vehicles']))
+            document['options']['preview_id'] = 'stale'
+            self.assertEqual(self.request('/api/roadnet/inspect', json.dumps(
+                {'text': json.dumps(document)}).encode())[0], 400)
+
     def test_multiple_exits_survive_neighborhood_load_and_demand_change(self):
         sandbox = self.server.sandbox
         preview = sandbox.preview_neighborhood(dict(selection='-122.4238,37.7675,-122.421,37.7704',

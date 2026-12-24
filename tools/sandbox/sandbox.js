@@ -201,20 +201,36 @@ async function readResponse(response) {
   return data;
 }
 
+const scenarioPicker = element('scenario');
+const mapSource = element('map-source');
+const teachingOptions = [...scenarioPicker.options];
+let teachingScenario = scenarioPicker.value;
+let importedScenario = '';
+
+function selectSource(source) {
+  const custom = source === 'custom';
+  mapSource.value = source;
+  element('map-drawer-toggle').hidden = !custom;
+  if (custom) {
+    scenarioPicker.replaceChildren(new Option('已导入路网', importedScenario));
+    scenarioPicker.disabled = !importedScenario;
+    scenarioPicker.title = importedScenario ? '已导入路网' : '请先框选或从本地导入路网';
+  } else {
+    scenarioPicker.replaceChildren(...teachingOptions);
+    scenarioPicker.disabled = false;
+    scenarioPicker.title = '';
+    scenarioPicker.value = teachingScenario;
+  }
+}
+
 function showLoadedScenario(value) {
-  const selector = element('scenario');
-  if (value === 'berlin-trial' && ![...selector.options].some(option => option.value === value)) {
-    const option = new Option('柏林 Mitte 试跑', value);
-    option.disabled = true;
-    selector.add(option);
+  if (value?.startsWith('job-')) {
+    importedScenario = value;
+    selectSource('custom');
+  } else if (teachingOptions.some(option => option.value === value)) {
+    teachingScenario = value;
+    selectSource('teaching');
   }
-  if (typeof value === 'string' && value.startsWith('job-')) {
-    for (const option of Array.from(selector.options)) {
-      if (option.value.startsWith('job-') && option.value !== value) option.remove();
-    }
-    if (![...selector.options].some(option => option.value === value)) selector.add(new Option('已导入路网', value));
-  }
-  if ([...selector.options].some(option => option.value === value)) selector.value = value;
 }
 
 function acceptFrame(value) {
@@ -237,7 +253,7 @@ function acceptFrame(value) {
     thumbnailCamera = undefined;
     vehiclePoses.clear();
   }
-  if (!frame || frame.scenario !== value.scenario) showLoadedScenario(value.scenario);
+  if (!frame || frame.scenario !== value.scenario || frame.run_id !== value.run_id) showLoadedScenario(value.scenario);
   updateVehiclePoses(value);
   if (value.state) {
     addObservation(observations, value);
@@ -385,7 +401,7 @@ function renderControls() {
   const trialLocked = Boolean(frame?.coach_trial);
   const trialEnded = trialLocked && frame.state?.step >= frame.coach_trial.duration_steps;
   element('coach-load').disabled = pending || !online;
-  element('load').disabled = pending || !online || element('scenario').value === 'berlin-trial';
+  element('load').disabled = pending || !online || !scenarioPicker.value;
   element('run').disabled = pending || !loaded || running || trialEnded;
   element('run').hidden = running;
   element('pause').hidden = !running;
@@ -402,9 +418,9 @@ function renderControls() {
   }
   element('flow-open').disabled = !loaded || trialLocked || running || pending ||
     !frame?.state?.editable_origins?.length;
-  element('flow-open').textContent = frame?.state?.step ? '入口流量' : '分时发车 · 第 0 步';
+  element('entry-open').disabled = !loaded || !frame?.state?.editable_origins?.length || trialLocked;
   if(frame && !replayFrames) refreshFlowControls(frame.state?.editable_origins??[]);
-  element('apply-demand').disabled = pending || !loaded || running || trialLocked;
+  updateDemandLock();
   if (frame?.provider_available && !element('policy').querySelector('[value="jev"]')) {
     element('policy').append(new Option('Jev', 'jev'));
   }
@@ -451,7 +467,18 @@ function renderControls() {
   });
 }
 
+function updateDemandLock() {
+  const id = Number(element('origin').value);
+  const controlled = frame?.flow_profile?.origins?.includes(id);
+  element('apply-demand').disabled = pending || !online || !!replayFrames || frame?.mode !== 'paused' || !!frame?.coach_trial || !!controlled;
+  element('demand-rate').disabled = element('apply-demand').disabled;
+  element('entry-single-help').textContent = controlled ?
+    '该入口由流量表控制。若需单独调整，请先撤销流量表。' :
+    '暂停时修改一个入口的发车量，下一步生效。';
+}
+
 function setOriginRate() {
+  updateDemandLock();
   const id = Number(element('origin').value);
   const origin = frame?.state?.editable_origins.find(item => item.link_id === id);
   element('demand-rate').value = origin?.vehicles_per_minute ?? '';
@@ -473,11 +500,10 @@ function invalidateFlow() {
 
 const segments=element('flow-segments');
 segments.oninput=invalidateFlow;
-element('flow-add').onclick=()=>{
-  invalidateFlow();
+function addFlowRow(values) {
   const row=document.createElement('fieldset');
   row.innerHTML='<label>路口与入口<select name="link_id"></select></label>'+
-    '<label>起始步<input type="number" name="start_step" min="1" required></label>'+
+    '<label>起始步<input type="number" name="start_step" min="1" placeholder="下一步"></label>'+
     '<label>结束步<input type="number" name="end_step" min="1" placeholder="不限"></label>'+
     '<label>辆/分<input type="number" name="vehicles_per_minute" min="0" max="60" required></label>'+
     '<button type="button">移除</button>';
@@ -485,17 +511,21 @@ element('flow-add').onclick=()=>{
   for(const origin of frame.state.editable_origins) {
     const link=frame.geometry.links.find(l=>l.id===origin.link_id);
     const name=link?.end_junction==null?'入口':'路口 '+link.end_junction;
-    inputs.link_id.add(new Option(name+' · R'+origin.link_id+' '+(link?.label??''),origin.link_id));
+    inputs.link_id.add(new Option(name+' · R'+origin.link_id+' '+(link?.road_name || link?.label || ''),origin.link_id));
   }
   const previous=segments.lastElementChild?.elements;
-  inputs.link_id.value=previous?.link_id.value || element('origin').value;
-  const start=Number(previous?.end_step.value||0)+1;
-  inputs.start_step.value=start;
-  inputs.end_step.value=start+59;
-  inputs.vehicles_per_minute.value=frame.state.editable_origins.find(o=>o.link_id===Number(inputs.link_id.value)).vehicles_per_minute;
+  inputs.link_id.value = values?.link_id ?? (previous?.link_id.value || element('origin').value);
+  const timed = frame.state.step === 0;
+  const start = Number(previous?.end_step.value || 0) + 1;
+  inputs.start_step.disabled = inputs.end_step.disabled = !timed;
+  inputs.start_step.value = values ? (values.start_step ?? '') : timed ? start : '';
+  inputs.end_step.value = values ? (values.end_step ?? '') : timed ? start + 59 : '';
+  inputs.vehicles_per_minute.value = values?.vehicles_per_minute ??
+    frame.state.editable_origins.find(o => o.link_id === Number(inputs.link_id.value)).vehicles_per_minute;
   row.querySelector('button').onclick=()=>{row.remove();invalidateFlow();};
   segments.append(row);
-};
+}
+element('flow-add').onclick = () => { invalidateFlow(); addFlowRow(); };
 element('flow-check').onclick=()=>{
   invalidateFlow();
   const rows=[];
@@ -508,7 +538,7 @@ element('flow-check').onclick=()=>{
     }
     rows.push(values);
   }
-  if(!rows.length){element('flow-preview').textContent='请先添加发车时段。';return;}
+  if(!rows.length){element('flow-preview').textContent='请先添加一行流量或导入文件。';return;}
   previewFlow(JSON.stringify(rows));
 };
 function refreshFlowControls(origins) {
@@ -519,10 +549,13 @@ function refreshFlowControls(origins) {
     invalidateFlow();
     segments.replaceChildren();
   } else if(active && flowPreview) invalidateFlow();
-  element('flow-editor').hidden=frame.state?.step!==0;
+  element('flow-instructions').textContent = frame.state?.step === 0 ?
+    '起止步都留空表示固定流量。分时发车从第 1 步起，含起止步，结束留空表示持续发车。同一入口时段不能重叠，空档恢复原流量。' :
+    '仿真开始后，暂停时可修改固定流量。要配置分时发车，请重新载入场景，在第 0 步编辑。';
   const locked=frame.mode!=='paused'||Boolean(frame.coach_trial)||pending;
   element('flow-panel').hidden=active||!origins.length||Boolean(frame.coach_trial);
   element('flow-file').disabled=locked;
+  segments.inert = locked;
   element('flow-apply').disabled=locked||!flowPreview;
   element('flow-clear').hidden=element('flow-status').hidden=!active;
   const frozen=profile?.segmented && frame.state?.step>0;
@@ -541,19 +574,25 @@ element('flow-file').onchange=async event=>{
   try {
     if(file.size>131072)throw new Error('文件不能超过 128 KiB。');
     const source=await file.text();
-    if(revision===flowRevision)await previewFlow(source);
+    if(revision===flowRevision)await previewFlow(source, true);
   } catch(error) { if(revision===flowRevision)element('flow-preview').textContent=error.message; }
 };
-async function previewFlow(source) {
+async function previewFlow(source, imported = false) {
   const revision=++flowRevision, preview=element('flow-preview');
   try {
     const data={run_id:frame.run_id,expected_step:frame.state.step,source};
     const result=await readResponse(await fetch('/api/flow/preview',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}));
     if(revision!==flowRevision)return;
+    if (imported) {
+      segments.replaceChildren();
+      for (const row of result.rows) {
+        addFlowRow(result.segmented ? row : {...row, start_step:null, end_step:null});
+      }
+    }
     flowPreview=data;
-    preview.textContent=result.rows.length+' 个时段\n'+result.rows.map(row=>
-      'R'+row.link_id+' · '+row.start_step+'–'+(row.end_step??'结束')+' 步 · '+row.vehicles_per_minute+' 辆/分').join('\n');
+    preview.textContent = '校验通过 · ' + result.rows.length + ' 行 · ' +
+      new Set(result.rows.map(row => row.link_id)).size + ' 个入口。修改后需重新预览。';
     element('flow-apply').disabled=false;
   } catch(error) { if(revision===flowRevision)preview.textContent=error.message; }
 };
@@ -575,7 +614,7 @@ function renderDemand() {
   const origins = frame.state?.editable_origins ?? [];
   element('demand-form').hidden = !origins.length;
   element('demand-hint').textContent = !origins.length ? '请载入含可编辑入口的场景。' :
-    '暂停后可修改到达率，下一仿真步采用新值。';
+    origins.length + ' 个可调入口 · ' + (frame.flow_profile?.origins?.length ? '流量表生效中' : '暂停后可编辑');
   const key = JSON.stringify([frame.run_id, frame.scenario, origins]);
   if (key === originKey) return;
   originKey = key;
@@ -664,17 +703,27 @@ function setupFloatingPanel(panel) {
   return bringToFront;
 }
 
-function setSignalSize(wide) {
-  if (signalDialog.open) signalDialog.close();
-  signalDialog.classList.toggle('tool-wide', wide);
-  signalDialog.style.left = signalDialog.style.top = '';
-  const toggle = element('signal-wide');
+function showWorkbench(panel, toggle, wide) {
+  if (panel.open) panel.close();
+  panel.classList.toggle('tool-wide', wide);
+  panel.style.left = panel.style.top = '';
   toggle.textContent = wide ? '返回悬浮' : '展开大视图';
   toggle.setAttribute('aria-pressed', String(wide));
-  if (wide) signalDialog.showModal();
-  else { signalDialog.show(); floatPlacement(signalDialog); }
+  if (wide) panel.showModal();
+  else { panel.show(); floatPlacement(panel); }
 }
+function setSignalSize(wide) {
+  showWorkbench(signalDialog, element('signal-wide'), wide);
+}
+const entryDialog = element('entry-workbench');
+setupFloatingPanel(entryDialog);
 setupFloatingPanel(signalDialog);
+element('entry-wide').onclick = () =>
+  showWorkbench(entryDialog, element('entry-wide'), !entryDialog.classList.contains('tool-wide'));
+element('entry-close').onclick = () => entryDialog.close();
+entryDialog.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); entryDialog.close(); }
+});
 setupFloatingPanel(watchPanel);
 element('signal-wide').onclick = () => setSignalSize(!signalDialog.classList.contains('tool-wide'));
 element('signal-close').onclick = () => signalDialog.close();
@@ -1914,9 +1963,7 @@ function setupDrawers() {
   };
   if (!replayFrames) {
     element('map-import-slot').append(element('import-panel'));
-    const list = element('map-import-slot').parentElement;
-    element('map-area-link').onclick = () => { list.scrollTop = 0; };
-    element('map-export-link').onclick = () => { list.scrollTop = list.scrollHeight; };
+    element('export-open').onclick = () => element('export-dialog').showModal();
     const showHash = () => {
       if (location.hash === '#import-panel') {
         setDrawer('map',true);
@@ -1960,13 +2007,11 @@ function showSettings(open) {
   element('setup-toggle').setAttribute('aria-expanded', String(open));
 }
 element('setup-toggle').onclick = () => showSettings(element('run-settings').hidden);
-element('flow-open').onclick = () => {
+element('flow-open').onclick = element('entry-open').onclick = () => {
   showSettings(false);
-  setDrawer('detail', true);
-  const panel = element('flow-panel');
-  panel.open = !panel.hidden;
-  if (!panel.hidden && frame.state.step === 0 && !segments.childElementCount) element('flow-add').click();
-  (panel.hidden ? element('flow-status') : panel).scrollIntoView({block:'start'});
+  showWorkbench(entryDialog, element('entry-wide'), false);
+  if (!element('flow-panel').hidden && !segments.childElementCount) element('flow-add').click();
+  floatPlacement(entryDialog);
 };
 
 const formulaTemplates = {
@@ -3313,6 +3358,7 @@ element('load').onclick = async () => {
   const seedInput = element('seed');
   if (!seedInput.checkValidity()) { showSettings(true); seedInput.reportValidity(); return; }
   const scenario = element('scenario').value;
+  if (!scenario) { setDrawer('map', true); return; }
   const imported = scenario.startsWith('job-');
   const data = imported ? {job_id: scenario.slice(4)} : {scenario};
   if (!imported && presetDrafts.get(scenario)?.size) data.phase_plans = [...presetDrafts.get(scenario)];
@@ -3350,6 +3396,7 @@ async function refreshScenarioPreview() {
   currentScenarioPreview = null;
   config.disabled = true;
   element('scenario-preview-map').replaceChildren();
+  if (!scenario) { status.textContent = '请先框选或导入路网。'; return; }
   status.textContent = '正在读取路网轮廓…';
   try {
     const url = `/api/scenario-preview?${new URLSearchParams({scenario})}`;
@@ -3469,7 +3516,7 @@ function setupRoadnetImport() {
   const load = element('import-load');
   const message = element('import-feedback');
   const inspect = form.querySelector('button');
-  let jobId;
+  let jobId, seed;
   file.onchange = () => {
     jobId = undefined;
     load.hidden = true;
@@ -3490,9 +3537,10 @@ function setupRoadnetImport() {
       for (let offset = 0; offset < bytes.length; offset += 8192) {
         chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
       }
-      const result = await apiPost('/api/roadnet/inspect', {data_base64: btoa(chunks.join(''))});
+      const result = await apiPost('/api/roadnet/inspect', {data_base64: btoa(chunks.join(''))}, 90000);
       if (result.status === 'compiled') {
         jobId = result.job.job_id;
+        seed = result.seed;
         load.hidden = false;
         message.textContent = '路网已通过检查并编译，可载入当前沙盘。';
       } else if (result.status === 'preview') {
@@ -3510,7 +3558,9 @@ function setupRoadnetImport() {
     if (!jobId || pending) return;
     load.disabled = true;
     try {
-      if (await command('load_job', {job_id: jobId})) {
+      if (await command('load_job', {job_id: jobId, seed})) {
+        if (element('district-studio').open) element('district-studio').dispatchEvent(new Event('dock'));
+        setDrawer('map', false);
         element('live-controls').scrollIntoView({behavior: 'smooth'});
       } else {
         message.textContent = element('feedback').textContent;
@@ -3518,95 +3568,6 @@ function setupRoadnetImport() {
     } finally {
       load.disabled = false;
     }
-  };
-}
-
-function setupOsmImport() {
-  const source = element('osm-selection'), fetchButton = element('osm-fetch');
-  const result = element('osm-result'), picker = element('osm-segment');
-  const direction = element('osm-reverse'), loadButton = element('osm-load');
-  const message = element('osm-feedback'), canvas = element('osm-preview');
-  let preview;
-  const paint = () => {
-    const context = canvas.getContext('2d');
-    const {width, height} = prepareCanvas(canvas, context);
-    const selected = preview?.segments.find(item => item.id === picker.value);
-    if (!selected) return;
-    const points = preview.segments.flatMap(item => item.points);
-    const minX = Math.min(...points.map(p => p[0])), minY = Math.min(...points.map(p => p[1]));
-    const maxX = Math.max(...points.map(p => p[0])), maxY = Math.max(...points.map(p => p[1]));
-    const scale = Math.min(Math.max(1, width-32)/Math.max(1, maxX-minX),
-                           Math.max(1, height-32)/Math.max(1, maxY-minY));
-    const at = ([x,y]) => [width/2+(x-(minX+maxX)/2)*scale, height/2-(y-(minY+maxY)/2)*scale];
-    for (const route of [...preview.segments.filter(item => item !== selected), selected]) {
-      const active = route === selected;
-      context.beginPath();
-      context.moveTo(...at(route.points[0]));
-      route.points.slice(1).forEach(p => context.lineTo(...at(p)));
-      context.strokeStyle = active ? '#6bc4ff' : '#526779';
-      context.lineWidth = active ? 4 : 1.25;
-      context.stroke();
-    }
-    const ends = [selected.points[0], selected.points.at(-1)];
-    if (direction.checked) ends.reverse();
-    for (const [i, point] of ends.entries()) {
-      const [x, y] = at(point);
-      context.beginPath();
-      context.arc(x, y, 4, 0, 2*Math.PI);
-      context.fillStyle = i ? '#ffd070' : '#a7ed6a';
-      context.fill();
-    }
-  };
-  const showSelected = () => {
-    const item = preview?.segments.find(route => route.id === picker.value);
-    if (!item) return;
-    direction.disabled = !item.reverse_allowed;
-    if (direction.disabled) direction.checked = false;
-    element('osm-summary').textContent = item.length_m + ' 米 · ' +
-      Math.round(item.speed_mps * 3.6) + ' 千米/小时' + (item.speed_assumption ? '（仿真假设）' : '（地图限速）') +
-      ' · 单车道，默认每分钟 12 辆';
-    paint();
-  };
-  source.oninput = () => { preview = undefined; result.hidden = true; message.textContent = ''; };
-  picker.onchange = showSelected;
-  direction.onchange = paint;
-  new ResizeObserver(paint).observe(canvas);
-  element('osm-form').onsubmit = async event => {
-    event.preventDefault();
-    preview = undefined;
-    result.hidden = true;
-    fetchButton.disabled = source.disabled = true;
-    message.textContent = '正在截取 OpenStreetMap 道路…';
-    try {
-      preview = await apiPost('/api/roadnet/osm/preview', {selection: source.value.trim()}, 30000);
-      if (!preview.segments.length) {
-        message.textContent = '未找到可导入的 100–4000 米连续路段，请调整范围。';
-        return;
-      }
-      picker.replaceChildren(...preview.segments.map(item => new Option(item.name + ' · ' + item.length_m + ' 米', item.id)));
-      direction.checked = false;
-      result.hidden = false;
-      message.textContent = '亮线是当前选中路段。';
-      showSelected();
-    } catch (error) {
-      message.textContent = error.message;
-    } finally {
-      fetchButton.disabled = source.disabled = false;
-    }
-  };
-  loadButton.onclick = async () => {
-    if (!preview || pending) return;
-    loadButton.disabled = fetchButton.disabled = source.disabled = picker.disabled = true;
-    message.textContent = '正在用真实引擎验证选中路段…';
-    try {
-      const job = await apiPost('/api/roadnet/osm/compile',
-        {preview_id:preview.preview_id, segment_id:picker.value, reverse:direction.checked});
-      if (await command('load_job', {job_id: job.job_id})) {
-        message.textContent = '现实路段已载入并暂停，点击运行开始。';
-        element('live-controls').scrollIntoView({behavior:'smooth'});
-      } else message.textContent = element('feedback').textContent;
-    } catch (error) { message.textContent = error.message; }
-    finally { loadButton.disabled = fetchButton.disabled = source.disabled = picker.disabled = false; }
   };
 }
 
@@ -4000,23 +3961,31 @@ if (replayFrames) {
   setupLiveReplay();
   setupExperimentAgent();
   setupRoadnetImport();
-  setupOsmImport();
   try {
     for (const [name,plans] of JSON.parse(localStorage.getItem('simengpi.phaseDrafts') ?? '[]'))
       presetDrafts.set(name,new Map(plans));
   } catch {}
-  element('scenario').addEventListener('change', () => {
+  mapSource.onchange = () => {
+    const studio = element('district-studio');
+    if (studio.open) studio.dispatchEvent(new Event('dock'));
+    selectSource(mapSource.value);
+    showScenarioPreview(false);
+    setDrawer('map', mapSource.value === 'custom');
+    renderControls();
+  };
+  scenarioPicker.addEventListener('change', () => {
+    if (mapSource.value === 'teaching') teachingScenario = scenarioPicker.value;
     renderControls();
     if (!frame?.state || frame.state.step === 0 || !element('scenario-preview').hidden) showScenarioPreview(true);
   });
   setupObservationExport();
   fetch('/api/scenarios', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(({legacy}) => {
     if (!legacy?.length) return;
-    const group = document.createElement('optgroup');
-    group.label = '旧版教学实验场景';
-    for (const item of legacy) group.append(new Option(item.title, `legacy-${item.id}`));
-    element('scenario').append(group);
-    if (frame) showLoadedScenario(frame.scenario);
+    for (const item of legacy) teachingOptions.push(new Option(item.title, 'legacy-' + item.id));
+    if (mapSource.value === 'teaching') {
+      if (frame?.scenario?.startsWith('legacy-')) teachingScenario = frame.scenario;
+      selectSource('teaching');
+    }
   }).catch(() => {});
   renderControls();
   poll();

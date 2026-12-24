@@ -593,12 +593,14 @@ async function checkResponsiveMap(page) {
       corners.every(([x, y]) => x >= 0 && x <= width && y >= 0 && y <= height);
   });
   await click('#detail-drawer-toggle');
+  await click('#entry-open');
   const [origin, exits] = await page.evaluate(() =>
     Object.entries(frame.geometry.boundary_routes).find(([, ids]) => Array.isArray(ids) && ids.length > 1));
   await page.selectOption('#origin', origin);
   assert.ok((await page.locator('#origin option:checked').innerText()).includes(exits.length + ' 个出口'));
   await click('#origin-exits summary');
   assert.equal(await page.locator('#origin-exits p').innerText(), exits.map(id => 'R' + id).join('、'));
+  await click('#entry-close');
   await click('#map-drawer-toggle');
   for (const [width, height] of [[1024, 625], [700, 640], [390, 720]]) {
     await page.setViewportSize({width, height});
@@ -639,7 +641,34 @@ async function checkResponsiveMap(page) {
   await page.setViewportSize({width: 1100, height: 850});
 }
 
-test('sandbox browser workflow', {timeout: 150_000}, async () => {
+async function checkTeachingViews(page) {
+  await page.waitForFunction(() => document.querySelectorAll('#scenario option').length >= 11);
+  assert.equal(await page.locator('#scenario optgroup').count(), 0);
+  const examples = await page.locator('#scenario option').evaluateAll(options => options.map(o => o.value));
+  for (const name of examples) {
+    const oldRun = await page.evaluate(() => frame.run_id);
+    await page.selectOption('#scenario', name);
+    await page.click('#load');
+    await page.waitForFunction(([name, oldRun]) => !pending && frame.run_id !== oldRun &&
+      frame.scenario === name && frame.state.step === 0, [name, oldRun]);
+    await page.click('#view-3d');
+    await page.click('#step');
+    await page.waitForFunction(() => !pending && frame.state.step === 1);
+    const rendered = await page.evaluate(() => {
+      const ctx = map.getContext('2d');
+      const pixels = ctx.getImageData(0, 0, map.width, map.height).data;
+      const colors = new Set();
+      for (let i=0; i<pixels.length; i+=64) colors.add(pixels[i]*65536+pixels[i+1]*256+pixels[i+2]);
+      return spatialView && typeof orbit.pick === 'function' && frame.geometry.links.length > 0 &&
+        colors.size > 10 && document.querySelector('#view-3d').getAttribute('aria-pressed') === 'true';
+    });
+    assert.ok(rendered, 'Missing 3D road rendering in ' + name);
+    await page.locator('#map').screenshot({path:path.join(evidence, name + '-3d.png')});
+    await page.click('#view-2d');
+  }
+}
+
+test('sandbox browser workflow', {timeout: 240_000}, async () => {
   await mkdir(evidence, {recursive: true});
   const replayDir = await mkdtemp(path.join(os.tmpdir(), 'simengpi-browser-'));
   const args = ['-u', 'tools/sandbox_server.py', '--port', '0', '--replay-dir', replayDir];
@@ -699,16 +728,68 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await waitForLiveFrame();
     assert.equal(await page.locator('html').getAttribute('data-skin'), 'day');
 
-    await click('#map-drawer-toggle');
+    await checkTeachingViews(page);
+    await page.selectOption('#scenario','straight');
+    await click('#load');
+    await page.waitForFunction(() => !pending && frame.scenario === 'straight' && frame.state.step === 0);
+    await click('#detail-drawer-toggle');
+    await click('#entry-open');
+    await page.screenshot({path:path.join(evidence, 'entry-workbench.png')});
+    await click('#entry-wide');
+    await page.locator('#flow-file').setInputFiles({name:'flow.csv', mimeType:'text/csv',
+      buffer:Buffer.from('link_id,start_step,end_step,vehicles_per_minute\n0,1,3,4\n0,4,6,60')});
+    await page.locator('#flow-apply:enabled').waitFor();
+    assert.equal(await page.locator('#flow-segments fieldset').count(), 2);
+    const rate = page.locator('#flow-segments [name=vehicles_per_minute]').first();
+    assert.equal(await rate.inputValue(), '4');
+    await rate.fill('19');
+    assert.ok(await page.locator('#flow-apply').isDisabled());
+    await click('#flow-check');
+    await click('#flow-apply');
+    await page.locator('#flow-clear').waitFor();
+    await click('#entry-close');
+    await click('#detail-drawer-toggle');
+    await click('#step');
+    await page.waitForFunction(() => !pending && frame.state.step === 1);
+    assert.equal(await page.evaluate(() => frame.state.editable_origins[0].vehicles_per_minute), 19);
+    await page.selectOption('#scenario','junction');
+    await click('#load');
+    await page.waitForFunction(() => !pending && frame.scenario === 'junction');
+    await click('#step');
+    await page.waitForFunction(() => !pending && frame.state.step === 1);
+    await click('#setup-toggle');
+    await click('#flow-open');
+    const inlet = await page.evaluate(() => frame.state.editable_origins[0].link_id);
+    await page.setInputFiles('#flow-file',{name:'fixed.csv',mimeType:'text/csv',
+      buffer:Buffer.from('link_id,start_step,end_step,vehicles_per_minute\n'+inlet+',,,8')});
+    await page.locator('#flow-apply:enabled').waitFor();
+    assert.equal(await page.locator('#flow-segments [name=start_step]').inputValue(), '');
+    await rate.fill('12');
+    await click('#flow-check');
+    await click('#flow-apply');
+    await page.locator('#flow-clear').waitFor();
+    await click('#entry-close');
+    await click('#step');
+    await page.waitForFunction(() => !pending && frame.state.step === 2);
+    assert.equal(await page.evaluate(() => frame.state.editable_origins[0].vehicles_per_minute), 12);
+    const beforeSelection = await state();
+    await click('#export-open');
+    await page.locator('#export-dialog[open] #export-data').waitFor();
+    await page.screenshot({path:path.join(evidence, 'export-dialog.png')});
+    await click('#observation-panel summary');
+    assert.ok(await page.locator('#observation-form').isVisible());
+    await page.keyboard.press('Escape');
+    await page.selectOption('#map-source','custom');
     assert.equal(await page.locator('#berlin-import, a[href="#berlin-import"]').count(), 0);
     assert.deepEqual(berlinRequests, []);
-    assert.equal(await page.locator('#import-panel #osm-form').count(), 1);
+    assert.equal(await page.locator('#osm-form, #district-image, #district-file, #district-change, #map-export-link').count(), 0);
     assert.equal(await page.locator('#import-panel #import-form').count(), 1);
+    await page.screenshot({path:path.join(evidence, 'custom-picker.png')});
     await click('#district-float');
     const allowLeft = page.locator('#district-left');
     assert.ok(await allowLeft.isChecked());
     await allowLeft.uncheck();
-    await click('#district-duboce');
+    await click('#district-shahe');
     await page.locator('#district-types[open]').waitFor();
     assert.equal(await page.locator('#district-types-roads input').count(), 7);
     assert.ok(await page.locator('#district-types-run').isHidden());
@@ -717,9 +798,9 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types-all');
     await click('#district-types-preview');
     await page.locator('#district-result').waitFor({state: 'visible'});
-    assert.match(await page.locator('#district-summary').innerText(), /47 段道路/u);
-    assert.equal(await page.locator('#district-completed').innerText(), '原路补全 13');
-    assert.ok(await page.locator('#district-truncated').isHidden());
+    assert.match(await page.locator('#district-summary').innerText(), /沙河校区.*315 段道路/u);
+    assert.equal(await page.locator('#district-completed').innerText(), '原路补全 39');
+    assert.ok(await page.locator('#district-truncated').isVisible());
     await click('#district-signal-summary');
     const timing = page.locator('#district-signal-list .cycle-editor:has(input[aria-label*="P2 "])').first();
     const phases = await timing.locator('strong').count();
@@ -740,18 +821,34 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     assert.equal(await timing.locator('input[aria-label$="周期 / 秒"]').inputValue(), String(phases * 30));
     await click('#district-signal-summary');
     const row = page.locator('#district-routes > div').filter({hasText: '入 R4 ·'}).first();
+    const participate = row.locator('.route-participate');
+    assert.equal(await page.locator('.route-participate:enabled:not(:checked)').count(), 0);
+    await page.uncheck('#district-all');
+    assert.ok(await page.locator('#district-run').isDisabled());
+    await page.check('#district-all');
+    await participate.uncheck();
+    assert.ok(await row.getByRole('spinbutton').isDisabled());
+    assert.ok(await page.locator('#district-all').evaluate(el => el.indeterminate));
+    await participate.check();
     await row.locator('summary').click();
-    const choices = row.getByRole('checkbox');
-    assert.equal(await choices.count(), 4);
+    const choices = row.locator('details input');
+    assert.equal(await choices.count(), 14);
     assert.ok(await choices.first().isChecked());
     await choices.first().uncheck();
     assert.ok(await row.getByRole('spinbutton').isDisabled());
     await choices.nth(1).check();
     await choices.nth(2).check();
-    assert.match(await row.locator('summary').innerText(), /2\/3/u);
+    assert.match(await row.locator('summary').innerText(), /2\/13/u);
     assert.equal(await row.getByRole('spinbutton').inputValue(), '6');
     await choices.first().check();
     await row.locator('summary').click();
+    await participate.uncheck();
+    await page.screenshot({path:path.join(evidence, 'entry-toggle.png')});
+    const savedFile = page.waitForEvent('download');
+    await click('#district-download');
+    const filePath = await (await savedFile).path();
+    assert.ok(filePath);
+    await participate.check();
     const bounds = () => page.locator('#district-bounds').inputValue();
     const before = await bounds();
     const box = await page.locator('#district-studio').boundingBox();
@@ -769,7 +866,7 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types input[value="secondary"]');
     await click('#district-types input[value="tertiary"]');
     await click('#district-types-preview');
-    await page.locator('#district-summary').filter({hasText: '13 段道路'}).waitFor();
+    await page.locator('#district-summary').filter({hasText: '11 段道路'}).waitFor();
     assert.equal(await allowLeft.isChecked(), false);
     await allowLeft.check();
     await page.locator('#district-result').waitFor({state:'visible'});
@@ -778,7 +875,7 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await click('#district-types-all');
     await page.keyboard.press('Escape');
     await page.locator('#district-types').waitFor({state:'hidden'});
-    assert.match(await page.locator('#district-summary').innerText(), /13 段道路/u);
+    assert.match(await page.locator('#district-summary').innerText(), /11 段道路/u);
     await click('#district-wide');
     await click('#district-collapse');
     assert.equal(await bounds(), before);
@@ -792,14 +889,27 @@ test('sandbox browser workflow', {timeout: 150_000}, async () => {
     await page.mouse.up();
     assert.notEqual(await bounds(), before);
     assert.equal(await page.locator('#district-result').isVisible(), false);
-    await click('#district-duboce');
+    await click('#district-shahe');
     await page.locator('#district-types[open]').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('#district-types').waitFor({state:'hidden'});
     await page.locator('#district-quick:enabled').waitFor();
     assert.equal(await page.locator('#district-result').isVisible(), false);
-    assert.equal((await state()).run, paused.run);
+    assert.equal((await state()).run, beforeSelection.run);
 
+    await click('#local-roadnet summary');
+    await page.setInputFiles('#import-file', filePath);
+    await click('#import-form button');
+    await page.locator('#import-load').waitFor({timeout:30000});
+    await click('#import-load');
+    await page.waitForFunction(() => !pending && frame.scenario.startsWith('job-'));
+    assert.equal(await page.locator('#map-source').inputValue(), 'custom');
+    assert.equal(await page.locator('#scenario option:checked').innerText(), '已导入路网');
+    assert.equal(await page.evaluate(() => frame.state.editable_origins.find(o=>o.link_id===4)?.vehicles_per_minute),0);
+    assert.ok(await page.evaluate(() => frame.geometry.links.some(l=>l.id===4)));
+    await page.selectOption('#map-source','teaching');
+    assert.equal(await page.locator('#scenario option').count(),11);
+    await page.selectOption('#map-source','custom');
     await click('#district-quick');
     await click('#district-types-main');
     assert.equal(await page.locator('#district-types input[value="service"]').isChecked(), false);

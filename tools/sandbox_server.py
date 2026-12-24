@@ -25,7 +25,7 @@ from coach_observation import CoachObservation
 from berlin_junction import LEFT_WEIGHT, REVIEW_ITEMS, compile_berlin, describe as describe_berlin
 from engine_client import EngineClient, EngineError
 from decision_provider import JevProvider
-from boundary_routes import boundary_options, fetch_boundary_extract
+from boundary_routes import boundary_options, fetch_boundary_extract, select_routes
 from demand_profile import parse_profile
 from legacy_roadnet import MAX_MAP_BYTES, inspect_legacy_roadnet
 from map_jobs import MapJobs
@@ -46,6 +46,10 @@ from screenshot_roadnet import MAX_SCREENSHOT_BYTES, review_screenshot, screensh
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_PRESETS = ROOT / 'tools/legacy_presets'
+SHAHE_BOUNDS = (104.092, 30.6732, 104.104, 30.6819)
+SHAHE_EXTRACT = ROOT / 'tests/roadnet/shahe.osm.json'
+SHAHE_SOURCE = 'OpenStreetMap（环电子科技大学沙河校区 · 离线样例）'
+NETWORK_FORMAT = 'simengpi-neighborhood-v1'
 DUBOCE_BOUNDS = (-122.4238, 37.7675, -122.421, 37.7704)
 DUBOCE_EXTRACT = ROOT / 'tests/roadnet/duboce.osm.json'
 DUBOCE_SOURCE = 'OpenStreetMap（离线样例）'
@@ -715,13 +719,13 @@ class Sandbox:
         preview = review_screenshot(base, request['reviews'], request['connections'])
         return self.save_neighborhood_preview(bounds, base, source, preview)
 
-    def preview_neighborhood(self, request):
+    def preview_neighborhood(self, request, *, local_elements=None):
         if (not isinstance(request, dict) or set(request) - {'selection', 'upload_id', 'allow_left', 'preview_id', 'preset', 'center_only', 'complete_edges', 'road_types'}
                 or type(request.get('complete_edges', False)) is not bool
                 or (request.get('complete_edges') and request.get('center_only'))
                 or type(request.get('center_only', True)) is not bool
                 or ('allow_left' in request and type(request['allow_left']) is not bool)
-                or ('preset' in request and request['preset'] != 'duboce')
+                or ('preset' in request and request['preset'] not in ('duboce', 'shahe'))
                 or {'preset', 'upload_id'} <= request.keys()):
             raise ValueError('需要有效的地图选区和试跑规则。')
         road_types = request.get('road_types')
@@ -751,7 +755,16 @@ class Sandbox:
         else:
             bounds = osm_selection(request.get('selection'))
             source = 'OpenStreetMap'
-            if 'upload_id' in request:
+            if local_elements is not None:
+                elements = local_elements
+                source = 'OpenStreetMap（本地路网）'
+            elif request.get('preset') == 'shahe':
+                w, s, e, n = SHAHE_BOUNDS
+                if not (w <= bounds[0] < bounds[2] <= e and s <= bounds[1] < bounds[3] <= n):
+                    raise ValueError('选区超出沙河校区离线样例范围，请切换在线地图。')
+                elements = read_extract(SHAHE_EXTRACT.read_bytes(), SHAHE_EXTRACT.name)
+                source = SHAHE_SOURCE
+            elif 'upload_id' in request:
                 if not isinstance(request['upload_id'], str):
                     raise ValueError('文件上传编号无效。')
                 with self.changed:
@@ -782,7 +795,7 @@ class Sandbox:
                                center_only=center_only, complete_edges=complete_edges, road_types=road_types)
         preview['allow_unmarked_left'] = allow_left
         result = self.save_neighborhood_preview(bounds, elements, source, preview)
-        if source == DUBOCE_SOURCE and 'preview_id' not in request:
+        if source in (DUBOCE_SOURCE, SHAHE_SOURCE) and 'preview_id' not in request:
             result['overview'] = extract_overview(elements)
         return result
 
@@ -795,7 +808,24 @@ class Sandbox:
                 del self.neighborhood_previews[next(iter(self.neighborhood_previews))]
         return dict(preview, preview_id=preview_id, boundaries=boundary_options(preview))
 
-    def compile_neighborhood(self, request):
+    def restore_neighborhood(self, document):
+        # Rebuild from source data. Never trust compiled paths, job IDs or cached previews in a file.
+        options = document.get('options')
+        elements = document.get('elements')
+        if (not isinstance(options, dict) or set(options) != {
+                'selection', 'allow_left', 'road_types', 'complete_edges', 'center_only'}
+                or not isinstance(elements, list) or not elements
+                or not all(isinstance(item, dict) for item in elements)):
+            raise ValueError('本地路网缺少有效的选区、规则或道路数据。')
+        try:
+            preview = self.preview_neighborhood(options, local_elements=elements)
+            settings = {key: document[key] for key in ('seed', 'assignments', 'signals') if key in document}
+            job = self.compile_neighborhood(dict(settings, preview_id=preview['preview_id']))
+        except (TypeError, AttributeError, KeyError, IndexError, OverflowError) as error:
+            raise ValueError('本地路网数据损坏，请重新导出。') from error
+        return {'status': job['status'], 'job': job, 'issues': job['issues'], 'seed': settings.get('seed', 723)}
+
+    def compile_neighborhood(self, request, *, download=False):
         if (not isinstance(request, dict) or set(request) - {'preview_id','assignments','seed','signals'}
                 or not isinstance(request.get('preview_id'), str)):
             raise ValueError('需要有效的预览编号。')
@@ -820,6 +850,22 @@ class Sandbox:
             if not isinstance(request['assignments'], list):
                 raise ValueError('出入口配置格式无效。')
             preview = dict(preview, boundary_assignments=request['assignments'])
+        if download:
+            bounds, elements = entry[:2]
+            if bounds is None:
+                raise ValueError('仅支持下载框选的路网。')
+            select_routes(preview)
+            options = {'selection': ','.join(map(str, bounds)), 'road_types': preview['road_types'],
+                       'allow_left': preview['allow_unmarked_left'], 'center_only': preview['center_only'],
+                       'complete_edges': preview['complete_edges']}
+            result = dict(format=NETWORK_FORMAT, options=options, elements=elements, seed=seed,
+                          attribution='© OpenStreetMap contributors · ODbL · https://www.openstreetmap.org/copyright',
+                          signals=request.get('signals', []))
+            if 'assignments' in request:
+                result['assignments'] = request['assignments']
+            if len(json.dumps(result, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()) > MAX_MAP_BYTES:
+                raise ValueError('路网文件超过 4 MiB，请缩小框选范围后重试。')
+            return result
         return self.map_jobs.submit_neighborhood(preview, prove_native)
 
     def inspect_roadnet(self, request):
@@ -836,7 +882,10 @@ class Sandbox:
             raise ValueError('The road network file must contain up to 4 MiB of data')
         start = source.removeprefix(b'\xef\xbb\xbf').lstrip()
         if start.startswith(b'{'):
-            job = self.map_jobs.submit({'candidate': json.loads(start.decode('utf-8'), parse_constant=invalid_constant)})
+            candidate = json.loads(start.decode('utf-8'), parse_constant=invalid_constant)
+            if isinstance(candidate, dict) and candidate.get('format') == NETWORK_FORMAT:
+                return self.restore_neighborhood(candidate)
+            job = self.map_jobs.submit({'candidate': candidate})
             return {'status': job['status'], 'job': job, 'issues': job['issues']}
         if start.startswith((b'<', b'\xff\xfe', b'\xfe\xff')):
             return {'status': 'preview', 'map': inspect_legacy_roadnet(source),
@@ -1619,7 +1668,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
                         '/api/roadnet/osm/preview', '/api/roadnet/osm/compile', '/api/roadnet/places',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
-                        '/api/roadnet/neighborhood/compile', '/api/roadnet/neighborhood/screenshot',
+                        '/api/roadnet/neighborhood/compile', '/api/roadnet/neighborhood/export',
+                        '/api/roadnet/neighborhood/screenshot',
                         '/api/roadnet/neighborhood/screenshot-review'):
             self.send_json(404, {"error": "Unknown endpoint"})
             return
@@ -1648,7 +1698,8 @@ class Handler(BaseHTTPRequestHandler):
                         if (not sandbox.state or sandbox.mode != 'paused' or sandbox.coach_trial
                                 or request['run_id'] != sandbox.run_id or request['expected_step'] != sandbox.state['step']):
                             raise ValueError('请暂停普通场景后预览。')
-                        result = {'rows':parse_profile(request['source'],sandbox.state)[0]}
+                        rows, _, _, segmented = parse_profile(request['source'], sandbox.state)
+                        result = {'rows': rows, 'segmented': segmented}
                 else:
                     result = sandbox.command(dict(action='flow_import', **request))
             elif path == '/api/v1/map-jobs':
@@ -1673,6 +1724,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = sandbox.upload_neighborhood(request)
             elif path == '/api/roadnet/neighborhood/preview':
                 result = sandbox.preview_neighborhood(request)
+            elif path == '/api/roadnet/neighborhood/export':
+                result = sandbox.compile_neighborhood(request, download=True)
             elif path == '/api/roadnet/neighborhood/compile':
                 result = sandbox.compile_neighborhood(request)
             elif path == '/api/roadnet/neighborhood/screenshot':
