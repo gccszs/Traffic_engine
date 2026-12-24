@@ -1,186 +1,150 @@
-# Windows build
+# Windows 构建
 
-Run `./build.ps1` from PowerShell. The script discovers Visual Studio 2022
-through `vswhere`, builds Release/x64, and copies dependency DLLs beside the EXE.
-No global vcpkg integration is required.
+在 PowerShell 中运行 `./build.ps1`。脚本通过 `vswhere` 查找 Visual Studio 2022，
+构建 Release/x64，并将依赖 DLL 复制到 EXE 所在目录。无需配置全局 vcpkg 集成。
 
-Prerequisites:
+前置条件：
 
-- Visual Studio 2022 C++ tools (v143) and a Windows SDK.
-- Run `./ci/install-dependencies.ps1` to install the pinned manifest, or pass
-  `-Dependencies <directory>` for an existing x64 dependency installation.
-- The current bundled dependency ABI is Boost 1.88 and CPython 3.12, not the
-  Boost/Python versions described by the old README.
+- Visual Studio 2022 C++ 工具 (v143) 和 Windows SDK。
+- 运行 `./ci/install-dependencies.ps1` 安装锁定清单中的依赖；也可以通过
+  `-Dependencies <directory>` 指定已有的 x64 依赖安装目录。
+- 当前捆绑依赖的 ABI 版本为 Boost 1.88 和 CPython 3.12，与旧版 README 中提到的
+  Boost/Python 版本不同。
 
-Output: `build/x64/Release/SimulationEngine.exe`. Detailed build output is in
-`build.log`. Start with `SimulationEngine.exe --help`.
-For console operation without Python plugins, use `--sid <id> --noplugin`.
-Road/OD examples must be supplied separately before starting a simulation.
-To enable plugins, pass `--pyhome` pointing to the dependency tree's
-`tools/python3` directory and `--plugin` pointing to the plugin directory.
+输出文件为 `build/x64/Release/SimulationEngine.exe`，详细构建日志写入
+`build.log`。可先运行 `SimulationEngine.exe --help` 查看帮助。
+如需在不加载 Python 插件的情况下使用控制台，请添加 `--sid <id> --noplugin`。
+启动仿真前还需单独提供 road/OD 示例文件。
+如需启用插件，使用 `--pyhome` 指向依赖目录下的 `tools/python3`，
+并使用 `--plugin` 指向插件目录。
 
-Only Release/x64 is currently supported by this restored build script.
-Debug and Win32 configurations are legacy and have not been validated.
-The original sources mix UTF-8 and CP936. The project marks known UTF-8
-translation units explicitly, while keeping legacy source bytes unchanged.
-Encoding and numeric-conversion warnings remain and should be addressed in a
-separate, reviewed migration. Successful compilation alone does not validate
-traffic behavior or real-time performance.
+当前恢复的构建脚本仅支持 Release/x64。Debug 和 Win32 配置属于旧配置，尚未验证。
+原始源码混用了 UTF-8 和 CP936。项目对已确认的 UTF-8 翻译单元作了显式标记，
+同时保持旧源码字节不变。编码和数值转换警告仍然存在，应在单独审查的迁移工作中
+处理。编译成功本身并不能验证交通行为或实时性能。
 
-## Local traffic sandbox
+## 本地交通沙盘
 
-From the Windows x64 release package, use Windows with Python 3.10 or newer and
-the Microsoft Visual C++ x64 runtime. Extract the package, then double-click
-`open-sandbox.cmd` to open the simulation workspace in the system browser after the
-engine starts. If startup fails, the command window keeps the error visible.
-The basic tkinter sandbox reaches the engine without an HTTP connection and is
-available as `open-sandbox.cmd --desktop`. To start the browser service from
-PowerShell, use `./start-sandbox.ps1` and open `http://127.0.0.1:8765/`. Use `-Port` to change the port or `-Python`
-to specify the Python executable. The standalone command is
-`python tools/sandbox_server.py`. A source checkout needs `./build.ps1` first.
+使用 Windows x64 发布包时，需要 Windows、Python 3.10 或更高版本，以及
+Microsoft Visual C++ x64 运行库。解压后双击 `open-sandbox.cmd`，引擎启动后会在
+系统浏览器中打开仿真工作区。如果启动失败，命令窗口会保留错误信息。
+基础 tkinter 沙盘无需通过 HTTP 连接引擎，可运行 `open-sandbox.cmd --desktop`。
+如需从 PowerShell 启动浏览器服务，请运行 `./start-sandbox.ps1`，然后打开
+`http://127.0.0.1:8765/`。使用 `-Port` 更改端口，或用 `-Python` 指定 Python
+可执行文件。也可直接运行 `python tools/sandbox_server.py`。从源码检出运行时，
+需先执行 `./build.ps1`。
 
-For the offline Berlin Mitte pilot use
-`python tools/sandbox_server.py --port 8768 --demo-berlin` and open
-`http://127.0.0.1:8768/#berlin-import`. Omitting `--demo-berlin` preserves the
-standard startup scenario. The import panel offers quick trial and optional
-three-part review. It distinguishes map tags from schematic three-lane
-geometry, generated lane connections, demo flow and demo signal timing.
-This is a single bundled junction, not a general OSM junction compiler.
-The fixture contains a small OpenStreetMap extract (© OpenStreetMap contributors,
-ODbL). All four marked left approaches are retained. For an unmarked approach,
-the default routes only newly generated vehicles straight, and an opt-in
-routes 25% of future departures left without restarting or rerouting vehicles
-already generated. The setting is not a statement of a real traffic restriction.
+如需试用离线柏林米特样例，请运行
+`python tools/sandbox_server.py --port 8768 --demo-berlin`，然后打开
+并打开 `http://127.0.0.1:8768/#berlin-import`。不添加 `--demo-berlin` 时仍使用
+标准启动场景。导入面板提供快速试跑和可选的三阶段审核。面板会区分地图标签、
+示意用三车道几何、生成的车道连接、演示流量和演示信号配时。
+此功能仅针对一个内置路口，并非通用 OSM 路口编译器。
+样例包含一小段 OpenStreetMap 数据（© OpenStreetMap contributors，ODbL）。
+四个带有左转标记的进口道都会保留。对于没有标记的进口道，默认只让新生成的车辆
+直行；启用选项后，未来出发的车辆中有 25% 会左转，不会重启或重新规划已生成车辆
+的路线。此设置不代表真实交通限制。
 
-The structured roadnet compiler and sandbox loader detect collapsed straight
-four-arm junctions and derive approach stop-line setbacks from the adjacent
-carriageway widths. They preserve existing inset endpoints and skip ambiguous,
-shared-baseline, curved, or short approaches. Results are listed in
-`junction_repair` and in the sandbox, and the source file is never overwritten.
-This does not invent signal phases, lane connections, or missing OSM geometry.
+结构化路网编译器和沙盘加载器能够检测被压扁的直线四臂路口，并根据相邻车行道宽度
+计算进口道停止线的后退距离。已有的内缩端点会保留；对于存在歧义、共用基线、
+弯曲或过短的进口道则跳过处理。修复结果会列在 `junction_repair` 和沙盘中，
+且不会覆盖源文件。此修复不会补造信号相位、车道连接或缺失的 OSM 几何。
 
-### Neighborhood import
+### 街区导入
 
-Open **地图 → 框选街区**. On desktop, drag the divider at the right of the
-map drawer to change its width. Pan and zoom the embedded map, then move or
-resize the selection and choose **先预览与审核** or **框选并试跑**. The **旧金山 · 离线样例** button
-automatically previews the bundled OpenStreetMap extract. Smaller selections
-within that area also work offline.
+打开 **地图 → 框选街区**。在桌面端拖动地图抽屉右侧的分隔线可调整宽度。
+平移和缩放嵌入地图，然后移动或调整选区大小，再选择 **先预览与审核** 或
+**框选并试跑**。点击 **旧金山 · 离线样例** 按钮可自动预览内置的 OpenStreetMap
+数据；在该区域内选择更小的范围也可离线使用。
 
-OSM XML, OSM JSON and Overpass JSON can be uploaded directly, including TXT
-files containing the same data. Use the roadnet file panel for structured
-roadnet JSON and legacy engine XML (including XML in a TXT file). Legacy XML
-uploads preview the geometry and require matching OD data for simulation. Install the
-optional dependencies with `python -m pip install osmium Pillow scikit-image` for PBF and
-PNG/JPEG/WebP screenshots. An OSC update can be chosen alongside the matching
-base. Where both versions are available, the importer checks each version
-increment. Each file can be up to 32 MiB. The same selection and preview
-apply to online and local OSM data. The trial area is limited to 3 km on each
-side and to the legacy engine's road and boundary counts.
+可直接上传 OSM XML、OSM JSON 和 Overpass JSON，也可上传包含这些内容的 TXT 文件。
+结构化路网 JSON 和旧版引擎 XML（包括 TXT 文件中的 XML）请通过路网文件面板导入。
+上传旧版 XML 后可预览几何；要运行仿真，还需提供匹配的 OD 数据。
+如需处理 PBF 或 PNG/JPEG/WebP 截图，请安装可选依赖：
+`python -m pip install osmium Pillow scikit-image`。可同时选择 OSC 更新文件及其对应
+底图。如果两个版本号都存在，导入器会检查版本是否递增。每个文件最大为 32 MiB。
+在线和本地 OSM 数据使用相同的选区与预览功能。试跑范围每边最多 3 km，并受旧版
+引擎的道路数和边界数限制。
 
-The preview shows road direction, lane count, level, turns, signal sources,
-and reasons an object or movement was excluded. Toggle the gate repair at the
-same zoom to compare entry markings. New map previews allow unmarked left turns by
-default, using the leftmost eligible motor vehicle lane. Clear the option to
-disable inferred left turns. OSM restrictions and lane markings still apply.
-Changing the option rebuilds the preview and can change the available exits.
+预览会显示道路方向、车道数、层级、转向、信号来源，以及对象或行驶动作被排除的
+原因。保持相同缩放级别，切换路口修复选项即可对比入口标记。新地图预览默认允许
+未标注的左转，并使用最左侧符合条件的机动车道。取消勾选即可关闭推断左转功能。
+OSM 限制和车道标记仍然有效。更改此选项会重新生成预览，也可能改变可用出口。
 
-The OSM editor defaults to **沿原路补全**. It follows a clipped way to the next
-shared node or way endpoint. Beyond 150 metres or 128 outside points, the
-verified entry or exit stays at the crop edge. The outside distance is excluded
-from travel time. Unverified fragments cannot generate traffic. The screenshot
-editor defaults to dropping fragments and keeping the central component.
-Each boundary origin defaults to all reachable exits. Multiple selections
-share one demand and rotate after each successful departure. Rebuild the native
-engine with the importer to support multiple branches of the same turn class
-and the `round_robin` allocation in `od.xml`.
-**对照原图与中心线** overlays the retained centerlines and connection nodes on
-the crop or original OSM geometry. Clear it to inspect the simulation lanes.
-New neighborhood exports use a nominal 3.5 m lane width and preserve short
-connectors. Older scenarios without a width keep their original drawing units.
+OSM 编辑器默认采用 **沿原路补全**。它会沿被裁剪的道路延伸，直到遇到下一个共享
+节点或该道路的端点。若延伸超过 150 米或超出 128 个点，经验证的入口或出口会停留
+在裁剪边界；边界外距离不计入行程时间。未经验证的道路片段不能生成交通流。
+截图编辑器默认丢弃片段并保留中心连通区域。每个边界入口默认连接到所有可达出口。
+多个出口选项共用同一需求，并在每次成功发车后轮换。重新构建包含导入器的原生引擎，
+即可支持同一转向类别的多个分支及 `od.xml` 中的 `round_robin` 分配方式。
+**对照原图与中心线** 会在裁剪图或原始 OSM 几何上叠加保留的中心线和连接节点。
+取消勾选即可查看仿真车道。新导出的街区路网使用标称 3.5 米车道宽度，并保留较短
+连接道。未设置车道宽度的旧场景仍使用原有绘图单位。
 
-For a screenshot, upload a PNG, JPEG or WebP, position the crop rectangle, and
-choose **先预览与审核** or **框选并试跑**. Use a rendered street map with clearly differentiated
-road fills. Automatic extraction removes small label gaps, thins the street
-mask to a skeleton, walks its branches and simplifies the resulting curves.
-It assumes planar, two-way traffic with one lane per direction and one metre
-per preview pixel (longest side capped at 1440 pixels). This scale is an
-assumption. Use OSM data for metric geometry and tagged driving restrictions.
-Clear **自动连接平面路口** to review direction, levels and connections manually
-for maps with bridges or ramps. Actual lane rules, traffic volumes and signal
-timings need a separate data source.
+导入截图时，上传 PNG、JPEG 或 WebP，调整裁剪框，然后选择 **先预览与审核** 或
+**框选并试跑**。请使用道路填充颜色区分清晰的街道地图。自动提取会补齐较小的标签
+空隙，将道路掩膜细化为骨架，遍历各分支并简化得到的曲线。算法假定道路平面相交、
+双向通行、每个方向各一条车道，并假定预览图每像素对应一米（最长边限制为 1440
+像素）。该比例仅为假设值。需要米制几何和带标签的驾驶限制时，请使用 OSM 数据。
+对于含桥梁或匝道的地图，请取消勾选 **自动连接平面路口**，手动检查方向、层级和
+连接关系。真实车道规则、交通流量和信号配时需要从其他数据源获取。
 
-`python tests/roadnet/test_neighborhood.py --native` checks three crops of a
-street map rendered from the bundled Duboce extract. Precision and recall
-measure centerline pixels within three pixels of the corresponding vector
-geometry in both directions. The tests also compare shortest path lengths
-on a curved block and run the imported scenarios with the Windows engine.
-These checks do not establish accuracy on satellite imagery or other map styles.
+`python tests/roadnet/test_neighborhood.py --native` 会检查从内置 Duboce 数据生成的
+街道地图中的三个裁剪区域。精确率和召回率分别按双向统计：中心线像素与对应矢量
+几何的距离是否在三个像素以内。测试还会比较弯曲街区的最短路径长度，并使用
+Windows 引擎运行导入场景。这些检查不能证明该方法适用于卫星图像或其他地图样式。
 
-The sandbox compiles directed links and explicit lane movements into
-`road.xml` and `od.xml`. The engine routes over those movements and uses the
-original lane-following logic. Imported signal approaches rotate through an
-8-second green, 2-second yellow and 2-second all-red trial schedule. At each
-imported junction, vehicles enter one at a time. These trial values are
-documented in the import preview.
+沙盘会将有向连接和明确的车道行驶动作编译到 `road.xml` 和 `od.xml`。引擎按照这些
+行驶动作规划路线，并使用原有的车道跟随逻辑。导入场景的信号进口道按试验配时轮换：
+绿灯 8 秒、黄灯 2 秒、全红 2 秒。每个导入路口每次只放行一辆车。这些试验值会在
+导入预览中说明。
 
-Run the fixture and provenance checks with
-`python tests/roadnet/test_neighborhood.py`. With the Release/x64 engine built,
-add `--native` to verify vehicle trajectories and signals across the seven
-Duboce / Valencia intersections. The frozen extract is licensed under ODbL
-and credited to OpenStreetMap contributors.
+运行 `python tests/roadnet/test_neighborhood.py` 可检查样例和数据来源。
+构建 Release/x64 引擎后，添加 `--native` 可验证 Duboce / Valencia 七个交叉口的车辆
+轨迹和信号。固定版本的数据摘录依据 ODbL 许可，并注明 OpenStreetMap 贡献者。
 
-### Controls and observation
+### 控制与观测
 
-The straight road loads paused. The four-arm junction, two-junction corridor,
-metered ramp, and connected ramp–urban network are available from the scenario picker. Advance one step to
-initialize controllers and editable origins. Pause before requesting a phase or
-editing demand. The interface exposes the actual engine receipt and subsequent
-state. Drag or zoom inside the map to inspect vehicles and signals.
+直路场景加载后处于暂停状态。场景选择器还提供四臂路口、双路口走廊、匝道计量和
+匝道连接城区路网。先推进一步以初始化控制器和可编辑起点。请求相位或修改需求前，
+请先暂停。界面会显示引擎实际返回的回执及后续状态。可在地图中拖动或缩放以查看
+车辆和信号。
 
-The browser reads `GET /api/state` and sends JSON actions to `POST /api/command`.
-Stopping releases the engine process. Loading a scene starts it at step zero.
-Seeds reproduce builtin randomness with the same executable, scene and controls.
-The page renders engine cell centers and signal approach coordinates over XML
-baselines. Playback rate is a target in steps per wall-clock second. Throughput
-is measured over up to 60 simulation steps. Queue counts stationary vehicles in
-the last 60 cells of a link. Parking delay is cumulative stopped-vehicle steps.
-Offline HTML plays without an engine or network. It contains up to 180 recent
-frames (241 for the coach comparison), subject to a 60,000 vehicle-sample
-budget. The local replay library saves runs from the first advance, including
-step zero. Export JSONL for a full recording. The default Windows directory is
-`%LOCALAPPDATA%/SimEngPI/replays`. Use `--replay-dir` to change it. Delete old
-runs from the library to free database space for reuse. The live service
-binds to loopback by default. See the [Chinese manual](docs/rebuild/system-manual.md).
+浏览器通过 `GET /api/state` 读取状态，并向 `POST /api/command` 发送 JSON 操作。
+停止仿真会释放引擎进程。加载场景会从第 0 步开始运行。使用相同的可执行文件、
+场景和控制操作时，随机种子可复现内置随机行为。页面会将引擎元胞中心和信号进口道
+坐标绘制在 XML 基线上。播放速率表示每个实际秒数推进的目标仿真步数。吞吐量按最多
+60 个仿真步测量。排队数统计道路末尾 60 个元胞中的静止车辆。累计停车延误按车辆
+停止步数累计。
+离线 HTML 无需引擎或网络即可播放。它最多包含最近 180 帧（教练对照最多 241 帧），
+且车辆样本总数不超过 60,000。首次推进时，本地回放库即开始保存运行记录，包括第
+0 步。完整录制请导出 JSONL。Windows 默认目录为 `%LOCALAPPDATA%/SimEngPI/replays`，
+可使用 `--replay-dir` 更改。删除回放库中的旧记录可释放数据库空间供后续使用。
+实时服务默认仅绑定本机回环地址。详情请参阅[中文说明书](docs/rebuild/system-manual.md)。
 
-The built-in fixed, actuated and pressure strategies are local. After an
-adaptive takeover, selecting fixed uses a cyclic schedule through the safety
-controller at that junction. Reload the scenario for the original fixed plan.
-For live Jev selection, start with `-Jev` and an authorized `TYPESAFE_API_KEY`,
-then select Jev. The provider receives phase-level simulation metrics and falls
-back to local pressure on late, invalid or stale replies.
+内置的定时、感应和压力策略均在本地运行。自适应策略接管后，在该路口选择定时策略
+会通过安全控制器使用循环配时。要恢复原有的固定方案，请重新加载场景。
+如需实时选择 Jev 策略，请使用 `-Jev` 启动，并提供获授权的 `TYPESAFE_API_KEY`，
+然后选择 Jev。服务提供方会收到相位级仿真指标；若回复超时、无效或过期，则回退到
+本地压力策略。
 
-The experiment assistant accepts an OpenAI-compatible Chat Completions endpoint,
-model name and key. Configuration entered in the workspace lasts until restart.
-The assistant produces an editable experiment and roadnet draft. Preparing a
-confirmed variant and seed starts a paused engine. Run or step advances it up to
-the configured duration. The observations endpoint exports available metrics,
-vehicle trajectories or signal states by step range and object. See
-`docs/rebuild/release-goal.md` for the full first-release acceptance criteria.
+实验助手接受兼容 OpenAI 的 Chat Completions 端点、模型名称和密钥。在工作区输入的
+配置会保留到服务重启为止。助手会生成可编辑的实验草案和路网草案。准备好已确认的
+变体和种子后，会启动一个处于暂停状态的引擎。点击运行或单步推进，可运行至所设
+时长。观测端点可按步数范围和对象导出可用指标、车辆轨迹或信号状态。首版完整验收
+标准见 `docs/rebuild/release-goal.md`。
 
-## Docker Desktop preview
+## Docker Desktop 预览
 
-From a command prompt where `docker version` lists the server, run
-`deploy-docker.cmd` with Docker Desktop set to Linux x64 containers. The script
-stages the x64 VC143 redistributable libraries from the local Visual Studio installation.
-The image runs the existing Windows x64 executable through Wine. The Docker build
-loads the straight-road scenario and advances it by one step before exporting the image.
-Docker publishes the web port at `http://127.0.0.1:8766/`.
-The script checks the page and advances the real engine by one step before
-reporting startup success. Inspect runtime output with
-`docker logs simengpi-sandbox-wine-8766`. This container path is experimental.
+在 `docker version` 能列出服务端的命令提示符中运行 `deploy-docker.cmd`；Docker
+Desktop 需设置为 Linux x64 容器。脚本会从本机 Visual Studio 安装中暂存 x64 VC143
+可再发行组件库。镜像通过 Wine 运行现有 Windows x64 可执行文件。Docker 构建期间会
+加载直路场景并推进一步，然后导出镜像。Docker 会将 Web 端口映射到
+`http://127.0.0.1:8766/`。脚本会检查页面并让真实引擎推进一步，之后才报告启动成功。
+使用 `docker logs simengpi-sandbox-wine-8766` 查看运行输出。此容器运行方式仍属实验
+性质。
 
-## Experiments and release
+## 实验与发布
 
 ```powershell
 python tools/run_experiment.py --scenario corridor --steps 600 --replay build/verification/corridor-replay.html
@@ -189,47 +153,52 @@ python tools/run_experiment.py --scenario mixed --steps 600 --output build/verif
 python tools/compare_sumo.py
 ```
 
-Run `compare_sumo.py --sumo-bin <bin-directory>` if SUMO tools are outside PATH.
-The comparison uses the same one-link geometry and planned entry times and
-reports matched trip durations. Missing `sumo` or `netconvert` gives a distinct
-`unavailable` report and exit code 2. Run `./ci/verify-release.ps1 -Dependencies ./vcpkg_installed/x64-windows` to produce a verified ZIP. The package includes test and experiment
-evidence and per-file SHA-256 checksums. Experiment latencies include local
-process and adapter work, with browser refresh and external network time outside
-the measurement.
+如果 SUMO 工具不在 PATH 中，请使用 `compare_sumo.py --sumo-bin <bin-directory>`。
+对比测试使用相同的单路段几何和计划发车时间，并报告匹配车辆的行程时长。
+如果缺少 `sumo` 或 `netconvert`，程序会生成明确标记为 `unavailable` 的报告并以
+退出码 2 结束。运行 `./ci/verify-release.ps1 -Dependencies ./vcpkg_installed/x64-windows`
+可生成经过验证的 ZIP 包。包内包含测试和实验记录，以及每个文件的 SHA-256 校验值。
+实验延迟包括本地进程和适配器的开销；浏览器刷新和外部网络耗时不计入测量。
 
-## Verification
+## 验证
 
-After a build, run `./verify.ps1`. It compiles and runs the isolated numeric and routing
-regressions, executes runtime boundary and structured control tests, and runs the actual engine through
-the basic road scenario. It discovers the C++ toolchain using `vswhere` and
-accepts `-Python <python-executable>` when a specific Python installation is needed.
-The script does not rebuild the engine; run `build.ps1` after source changes.
-It also validates the roadnet compiler, compiles the checked-in JSON fixture,
-and exercises that generated road/OD XML in the real engine.
-Decision-provider unit tests use mocked HTTP responses; passing these tests does
-not establish that a cloud provider was called or met any latency/accuracy target.
-The MCP checks exercise the local stdio server and actual engine without paid APIs.
-Signal-controller regressions compile actual controller/phase function bodies
-against an isolated fixture, including clearance and minimum-green behavior.
-The real-engine signal integration additionally runs a four-arm intersection,
-checks yellow/all-red/green transitions, and rejects premature phase changes.
-The sandbox HTTP handler regression uses both shipped scenarios and the real
-executable. To exercise the socket as well, run
-`./verify.ps1 -SandboxTcp` on a host that allows loopback TCP. The native-profile
-regression covers compiled junction, corridor, ramp, and mixed fixtures, including
-same-seed reproducibility and vehicle counts over 1,200 steps.
+构建完成后运行 `./verify.ps1`。该脚本会编译并运行隔离的数值和路径回归测试，执行
+运行时边界及结构化控制测试，并通过基础道路场景运行实际引擎。脚本使用 `vswhere`
+查找 C++ 工具链；需要指定 Python 安装时，可传入 `-Python <python-executable>`。
+该脚本不会重新构建引擎；修改源码后请先运行 `build.ps1`。
+脚本还会验证路网编译器、编译仓库中的 JSON 样例，并在真实引擎中运行生成的 road/OD
+XML。
+决策服务方单元测试使用模拟 HTTP 响应；测试通过并不表示实际调用了云服务方，也不
+代表达到任何延迟或准确度目标。MCP 检查会在不调用付费 API 的情况下测试本地 stdio
+服务器和实际引擎。信号控制器回归测试会在隔离样例中编译并测试实际控制器/相位函数
+代码，包括清空路口和最短绿灯时间行为。真实引擎信号集成测试还会运行四臂路口，
+检查黄灯、全红、绿灯转换，并拒绝过早的相位切换。
+沙盘 HTTP 处理器回归测试会使用随附的两个场景和真实可执行文件。若还要测试套接字，
+请在允许 loopback TCP 的主机上运行 `./verify.ps1 -SandboxTcp`。原生配置回归测试
+覆盖编译后的路口、走廊、匝道和混合路网样例，包括相同种子的可复现性以及超过
+1,200 步的车辆计数。
 
-Use `./verify.ps1 -WebSocket` to additionally run localhost WebSocket integration.
-This requires the selected Python environment to have `websockets >= 12` and to
-permit binding a localhost socket. The default marks this check SKIPPED. If
-explicitly enabled, missing dependencies or network restrictions fail the check;
-they are never reported as a pass.
+如需额外运行本机 WebSocket 集成测试，请使用 `./verify.ps1 -WebSocket`。
+所选 Python 环境必须安装 `websockets >= 12`，并允许绑定本机套接字。默认情况下，
+此项检查标记为 SKIPPED。显式启用后，如果缺少依赖或受网络限制，检查将失败，不会
+被误报为通过。
 
-Per-check logs and a JSON report (including executable SHA-256) are written under
-`build/verification/`. Debug/Win32 and real-time performance remain outside these
-regressions. Release builds retain object debug information using `/Z7`, disable
-linker PDB generation to avoid a local PDB server failure, and emit a linker map
-alongside the executable.
+发布检查流程还会在 Microsoft Edge 中运行沙盘。安装 Node.js/npm 后，在仓库根目录
+运行：
+
+```powershell
+npm --prefix ci/browser ci --no-audit --no-fund
+npm --prefix ci/browser test
+```
+
+浏览器检查使用锁定版本的 `playwright-core` 依赖，并通过 Playwright 的 `msedge`
+通道启动 Edge。它们不包含在 `verify.ps1` 中，需像 CI 一样单独运行。
+
+每项检查的日志和 JSON 报告（包括可执行文件的 SHA-256）均写入
+`build/verification/`。Debug/Win32 配置和实时性能不在这些回归测试的覆盖范围内。
+Release 构建使用 `/Z7` 保留目标文件调试信息，并关闭链接器 PDB 生成以避免本地
+PDB 服务器故障；链接器映射文件会与可执行文件一同输出。
+
 ## 车辆摆放与现实路段
 
 仿真暂停时，拖动道路上的车辆至空闲车道。引擎使用实际车道元胞匹配落点，
