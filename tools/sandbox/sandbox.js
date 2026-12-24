@@ -203,34 +203,27 @@ async function readResponse(response) {
 
 const scenarioPicker = element('scenario');
 const mapSource = element('map-source');
-const teachingOptions = [...scenarioPicker.options];
-let teachingScenario = scenarioPicker.value;
 let importedScenario = '';
 
-function selectSource(source) {
-  const custom = source === 'custom';
-  mapSource.value = source;
-  element('map-drawer-toggle').hidden = !custom;
-  if (custom) {
-    scenarioPicker.replaceChildren(new Option('已导入路网', importedScenario));
-    scenarioPicker.disabled = !importedScenario;
-    scenarioPicker.title = importedScenario ? '已导入路网' : '请先框选或从本地导入路网';
-  } else {
-    scenarioPicker.replaceChildren(...teachingOptions);
-    scenarioPicker.disabled = false;
-    scenarioPicker.title = '';
-    scenarioPicker.value = teachingScenario;
-  }
+function selectedScenario() {
+  if (mapSource.value === 'custom') return importedScenario;
+  if (mapSource.value === 'teaching') return scenarioPicker.value;
+  return frame?.scenario ?? '';
 }
 
-function showLoadedScenario(value) {
-  if (value?.startsWith('job-')) {
-    importedScenario = value;
-    selectSource('custom');
-  } else if (teachingOptions.some(option => option.value === value)) {
-    teachingScenario = value;
-    selectSource('teaching');
-  }
+function updateMapControls() {
+  const custom = mapSource.value === 'custom';
+  scenarioPicker.closest('.scene-select').hidden = mapSource.value !== 'teaching';
+  element('map-drawer-toggle').hidden = !custom;
+  element('load').hidden = !mapSource.value || (custom && !importedScenario);
+  element('load').textContent = custom ? '重新载入' : '载入';
+}
+
+// Restoring a session must not choose a map source on the user's behalf.
+function rememberScenario(value) {
+  if (value?.startsWith('job-')) importedScenario = value;
+  else if ([...scenarioPicker.options].some(option => option.value === value)) scenarioPicker.value = value;
+  updateMapControls();
 }
 
 function acceptFrame(value) {
@@ -253,7 +246,7 @@ function acceptFrame(value) {
     thumbnailCamera = undefined;
     vehiclePoses.clear();
   }
-  if (!frame || frame.scenario !== value.scenario || frame.run_id !== value.run_id) showLoadedScenario(value.scenario);
+  if (!frame || frame.scenario !== value.scenario || frame.run_id !== value.run_id) rememberScenario(value.scenario);
   updateVehiclePoses(value);
   if (value.state) {
     addObservation(observations, value);
@@ -401,7 +394,7 @@ function renderControls() {
   const trialLocked = Boolean(frame?.coach_trial);
   const trialEnded = trialLocked && frame.state?.step >= frame.coach_trial.duration_steps;
   element('coach-load').disabled = pending || !online;
-  element('load').disabled = pending || !online || !scenarioPicker.value;
+  element('load').disabled = pending || !online || !selectedScenario();
   element('run').disabled = pending || !loaded || running || trialEnded;
   element('run').hidden = running;
   element('pause').hidden = !running;
@@ -3357,7 +3350,7 @@ element('coach-form').onsubmit = async event => {
 element('load').onclick = async () => {
   const seedInput = element('seed');
   if (!seedInput.checkValidity()) { showSettings(true); seedInput.reportValidity(); return; }
-  const scenario = element('scenario').value;
+  const scenario = selectedScenario();
   if (!scenario) { setDrawer('map', true); return; }
   const imported = scenario.startsWith('job-');
   const data = imported ? {job_id: scenario.slice(4)} : {scenario};
@@ -3388,7 +3381,7 @@ function drawScenarioPreview(geometry,focus=[]) {
 }
 
 async function refreshScenarioPreview() {
-  const picker = element('scenario'), scenario = picker.value;
+  const scenario = selectedScenario();
   const status = element('scenario-preview-status'), config = element('scenario-phase-config');
   scenarioPreviewRequest?.abort();
   const request = new AbortController();
@@ -3403,11 +3396,11 @@ async function refreshScenarioPreview() {
     const result = scenario.startsWith('job-') && frame?.scenario === scenario && frame.geometry ?
       {scenario, geometry:frame.geometry, signals:[]} :
       await readResponse(await fetch(url,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(10000)])}));
-    if (request.signal.aborted || picker.value !== scenario) return;
+    if (request.signal.aborted || selectedScenario() !== scenario) return;
     currentScenarioPreview = result;
     drawScenarioPreview(result.geometry);
     const {links,junctions} = result.geometry;
-    const name = picker.selectedOptions[0]?.textContent;
+    const name = scenario.startsWith('job-') ? '自定义路网' : scenarioPicker.selectedOptions[0]?.textContent;
     status.textContent = `${name} · ${links.length} 条路段 / ${junctions.length} 个路口。仅预览，未载入。`;
     config.disabled = scenario === 'berlin-trial' || !result.signals.some(s=>s.configurable_phases.length>=2);
   } catch (error) {
@@ -3965,27 +3958,25 @@ if (replayFrames) {
     for (const [name,plans] of JSON.parse(localStorage.getItem('simengpi.phaseDrafts') ?? '[]'))
       presetDrafts.set(name,new Map(plans));
   } catch {}
+  mapSource.value = '';
+  updateMapControls();
   mapSource.onchange = () => {
     const studio = element('district-studio');
     if (studio.open) studio.dispatchEvent(new Event('dock'));
-    selectSource(mapSource.value);
+    updateMapControls();
     showScenarioPreview(false);
     setDrawer('map', mapSource.value === 'custom');
     renderControls();
   };
   scenarioPicker.addEventListener('change', () => {
-    if (mapSource.value === 'teaching') teachingScenario = scenarioPicker.value;
     renderControls();
     if (!frame?.state || frame.state.step === 0 || !element('scenario-preview').hidden) showScenarioPreview(true);
   });
   setupObservationExport();
   fetch('/api/scenarios', {signal: AbortSignal.timeout(10000)}).then(readResponse).then(({legacy}) => {
     if (!legacy?.length) return;
-    for (const item of legacy) teachingOptions.push(new Option(item.title, 'legacy-' + item.id));
-    if (mapSource.value === 'teaching') {
-      if (frame?.scenario?.startsWith('legacy-')) teachingScenario = frame.scenario;
-      selectSource('teaching');
-    }
+    for (const item of legacy) scenarioPicker.add(new Option(item.title, 'legacy-' + item.id));
+    if (frame?.scenario?.startsWith('legacy-')) rememberScenario(frame.scenario);
   }).catch(() => {});
   renderControls();
   poll();

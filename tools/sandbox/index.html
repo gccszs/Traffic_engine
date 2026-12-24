@@ -51,11 +51,12 @@
   <main>
     <section id="live-controls" class="toolbar panel" aria-label="仿真控制">
       <label class="source-select"><span class="visually-hidden">路网来源</span><select id="map-source">
-        <option value="custom">自定义框选</option><option value="teaching" selected>教学仿真样例</option>
+        <option value="" selected disabled hidden>地图</option>
+        <option value="custom">自定义框选</option><option value="teaching">真实路网仿真</option>
       </select></label>
-      <label class="scene-select"><span class="visually-hidden">场景</span><select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
+      <label class="scene-select" hidden><span class="visually-hidden">场景</span><select id="scenario"><option value="straight">单向直路</option><option value="junction">四臂信号路口</option><option value="corridor">双路口走廊</option><option value="ramp">信号计量匝道</option><option value="mixed">匝道与城市路网</option></select></label>
       <button id="map-drawer-toggle" type="button" aria-controls="map-drawer" aria-expanded="false" hidden>框选 / 导入</button>
-      <button id="load">载入</button>
+      <button id="load" hidden>载入</button>
       <button type="button" id="setup-toggle" aria-expanded="false" aria-controls="run-settings"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>设置</button>
       <div id="run-settings" class="panel" hidden>
         <div class="event-head"><h2>仿真设置</h2><button id="setup-close" type="button">收起</button></div>
@@ -443,6 +444,7 @@
             <div id="district-box" aria-label="选择范围">
               <span data-corner="nw"></span><span data-corner="ne"></span><span data-corner="sw"></span><span data-corner="se"></span>
             </div>
+            <canvas id="district-route-base" class="route-overlay" aria-hidden="true"></canvas>
           </div>
           <div class="district-map-foot">
           <p id="district-map-help" class="muted">拖动底图平移，滚轮缩放，拖动选框或四角调整边界。</p>
@@ -476,7 +478,10 @@
               <label class="preview-confirm"><input id="district-after" type="checkbox" checked>显示修复后的接缝</label>
             </div>
             <p id="district-left-help" class="muted">仿真规则在缺标时将左转分配到最左车道，右转分配到最右车道。路面只显示有来源的转向标注。</p>
-            <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
+            <div class="district-preview-map">
+              <canvas id="district-result-map" aria-label="街区道路与路口预览"></canvas>
+              <canvas id="district-route-preview" class="route-overlay" aria-hidden="true"></canvas>
+            </div>
             <p id="district-legend" class="muted">蓝线为保留的道路中心线，绿点已设灯，橙点未设灯。点击节点配置红绿灯，取消对照可查看仿真车道。</p>
             <p id="district-summary"></p>
             <div class="crop-key">
@@ -500,14 +505,6 @@
                 <button id="district-download" type="button">下载路网</button>
               </div>
             </section>
-            <div class="district-report">
-              <label>核对项目<select id="district-category">
-                <option value="issues">待核对与未接入</option><option value="roads">道路、车道与层级</option>
-                <option value="turns">转向</option><option value="signals">路口与信号</option>
-              </select></label>
-              <ul id="district-items"></ul>
-              <p id="district-detail" role="status"></p>
-            </div>
           </div>
         </section>
       </div>

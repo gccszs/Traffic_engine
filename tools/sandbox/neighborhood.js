@@ -11,7 +11,7 @@
   const tiles = new Map();
   const box = $('box');
   let center, bounds, zoom = 16, drag, needsFit = false;
-  let preview, selected, presetOverview, preset, busy = false, previewHitPaths = [];
+  let preview, selected, presetOverview, preset, busy = false;
   let junctionHits = [];
   const signalChanges = new Map();
   const worldSize = () => 256 * 2 ** zoom;
@@ -215,6 +215,7 @@
     const width = (e-w)*111320*Math.cos((s+n)*Math.PI/360);
     $('size').textContent = '约 '+Math.round(width)+' × '+Math.round((n-s)*111320)+' m';
     placeBox(left, top, right-left, bottom-top);
+    if (activeRoute) paintBaseRoute();
   }
 
   function drawLine(context, line) {
@@ -385,6 +386,9 @@
 
   function clearPreview() {
     if (preview) $('feedback').textContent = '选区或规则已更改，可重新预览或试跑。';
+    setActiveRoute(null);
+    routeEdges.clear();
+    previewProjection = undefined;
     preview = selected = undefined;
     $('quick').textContent = '框选并试跑';
     $('preview').textContent = '先预览与审核';
@@ -555,13 +559,108 @@
     $('download').disabled = $('run').disabled = $('start').disabled = busy || !valid;
     return valid;
   }
+  // Draw on transparent layers so hovering never rebuilds the street mesh or moves the map.
+  const routeEdges = new Map();
+  let activeRoute, previewProjection;
+
+  function bindRoute(node, tag, kind) {
+    node.dataset.routeKind = kind;
+    node.dataset.routeId = tag.id;
+    node.dataset.linkId = tag.link_id;
+  }
+
+  function setActiveRoute(node) {
+    if (activeRoute === node) return;
+    activeRoute = node;
+    paintBaseRoute();
+    paintPreviewRoute();
+  }
+
+  function followRoute(event) {
+    setActiveRoute(event.target.closest('[data-route-id]'));
+  }
+  const routesPanel = $('routes');
+  routesPanel.addEventListener('pointerover', followRoute);
+  routesPanel.addEventListener('focusin', followRoute);
+  routesPanel.addEventListener('pointerleave', () => setActiveRoute(null));
+  routesPanel.addEventListener('focusout', () => setActiveRoute(null));
+  routesPanel.addEventListener('click', followRoute);
+
+  function paintBaseRoute() {
+    const [ox, oy] = origin();
+    // Undo the metre projection used by osm_neighborhood before mapping to tile pixels.
+    const [w,s,,n] = preview?.bounds ?? bounds;
+    const lonScale = 111195 * Math.cos((s+n) * Math.PI / 360);
+    paintRoute($('route-base'), ([x,y]) => {
+      const [px,py] = world(w+x/lonScale, s+y/111195);
+      return [px-ox, py-oy];
+    });
+  }
+
+  function paintPreviewRoute() {
+    paintRoute($('route-preview'), previewProjection?.at, previewProjection?.lanePixels);
+  }
+
+  function paintRoute(canvas, at, lanePixels=0) {
+    const ctx = canvas.getContext('2d');
+    const {width,height} = prepareCanvas(canvas,ctx);
+    const edge = routeEdges.get(activeRoute?.dataset.routeId);
+    if (!edge || !at || !width || !height) return;
+    const entry = activeRoute.dataset.routeKind === 'entry';
+    const color = entry ? '#53ffe0' : '#ffb454';
+    const path = lanePixels && $('after').checked ? edge.gates ?? edge.points : edge.points;
+    const points = path.map(at);
+    if (points.length < 2) return;
+    const line = lanePixels ? roadStripe(points, -lanePixels*edge.lanes/2) : points;
+    ctx.save();
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.lineWidth = clamp(lanePixels*edge.lanes, 5, 14) + 4;
+    ctx.strokeStyle = '#061724';
+    drawLine(ctx,line);
+    ctx.lineWidth -= 4;
+    ctx.strokeStyle = color;
+    drawLine(ctx,line);
+
+    const [x,y] = entry ? line[0] : line.at(-1);
+    const [tx,ty] = entry ? line[1] : line.at(-2);
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(Math.atan2(entry ? ty-y : y-ty, entry ? tx-x : x-tx));
+    ctx.beginPath();
+    ctx.moveTo(9,0); ctx.lineTo(-7,-7); ctx.lineTo(-4,0); ctx.lineTo(-7,7);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#061724';
+    ctx.fillStyle = color;
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    const text = (entry ? '入 R' : '出 R') + activeRoute.dataset.linkId;
+    ctx.font = 'bold 12px sans-serif';
+    const size = Math.ceil(ctx.measureText(text).width) + 14;
+    const left = clamp(x-size/2, 3, width-size-3);
+    const top = clamp(y < 37 || (ty < y && y+36 < height) ? y+13 : y-35, 3, height-25);
+    ctx.beginPath();
+    ctx.roundRect(left,top,size,22,5);
+    ctx.fillStyle = '#061724';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text,left+7,top+11);
+    ctx.restore();
+  }
+
   function showRoutes({entries,exits,internal}){
+    routeEdges.clear();
+    for (const road of preview.roads) for (const edge of road.edges) routeEdges.set(edge.id, edge);
     const byId=new Map(exits.map(e=>[e.id,e]));
     $('boundary-title').textContent = internal ? '内部起终点 · 试跑推断' :
       entries.length+' 个候选入口 · '+exits.length+' 个候选出口';
     $('route-help').textContent = (internal ? '没有边界入口，默认使用推断的内部起终点。' :
       '青色为入口，橙色为出口。展开可多选出口。') +
-      '每个入口默认 6 辆/分。取消勾选只停止该入口发车，其他车辆仍可经过。';
+      '悬停入口或出口可高亮道路。每个入口默认 6 辆/分，取消勾选只停止发车，仍可过境。';
     routeRows=entries.map(entry=>{
       const row=document.createElement('div'),label=document.createElement('button');
       const dest=document.createElement('details'),rate=document.createElement('input');
@@ -574,12 +673,7 @@
       participate.title = '参与仿真发车，取消后仍可过境';
       label.type='button';
       label.textContent='入 R'+entry.link_id+' · '+entry.name+(entry.isolated?'（孤立同段）':'');
-      const focus=()=>{
-        const edge=preview.roads.flatMap(r=>r.edges).find(e=>e.id===entry.id);
-        selected=edge?.points[0];
-        paintResult();
-      };
-      label.onclick=focus;
+      for (const control of [label,participate,rate]) bindRoute(control,entry,'entry');
       const summary=document.createElement('summary');
       dest.append(summary);
       function checkbox(text, checked) {
@@ -595,6 +689,7 @@
         const out=byId.get(id);
         const input=checkbox('出 R'+out.link_id+' · '+out.name,(!internal || index===0));
         input.value=id;
+        bindRoute(input.parentElement,out,'exit');
         return input;
       });
       rate.type='number';rate.min=0;rate.max=60;rate.step=1;rate.value=6;
@@ -610,13 +705,19 @@
         }
         summary.textContent=!participate.checked || !checked.length?'已停用':checked.length===1?
           '出 R'+byId.get(checked[0].value).link_id:'已选 '+checked.length+'/'+choices.length+' 个出口';
+        if (checked.length === 1) bindRoute(summary,byId.get(checked[0].value),'exit');
+        else {
+          delete summary.dataset.routeId;
+          delete summary.dataset.routeKind;
+          delete summary.dataset.linkId;
+        }
         summary.setAttribute('aria-label','入口 R'+entry.link_id+' 的出口，'+summary.textContent);
       }
       dest.onchange=event=>{
         if(event.target===all) for(const input of choices) input.checked=all.checked;
-        updateExits();checkRoutes();focus();
+        updateExits();checkRoutes();paintResult();
       };
-      participate.onchange = () => { updateExits(); checkRoutes(); focus(); };
+      participate.onchange = () => { updateExits(); checkRoutes(); paintResult(); };
       updateExits();
       rate.oninput=()=>{checkRoutes();paintResult();};
       const unavailable=document.createElement('span');
@@ -731,60 +832,6 @@
     document.getElementById('live-controls').scrollIntoView({behavior:'smooth'});
   }
 
-  function reportRows() {
-    const {roads, junctions, movements, issues} = preview;
-    const node = id => junctions.find(junction => junction.id === id)?.point;
-    if ($('category').value === 'roads') return roads.map(road => ({
-      label: road.name + ' · ' + road.way_id, point: road.points[Math.floor(road.points.length / 2)],
-      detail: (road.tags?.highway ? '道路等级为' + typeNames.get(road.tags.highway) + '（' + road.tags.highway + '）。' : '') +
-        cropDescription(road) + '道路 ' + (road.road_source ?? '原始数据') + '。层级 ' + road.layer + '（' + road.layer_source +
-        '）。方向（' + road.direction_source + '）。' + road.edges.map(edge => (edge.sign === 1 ? '正向' : '反向') +
-        ' ' + edge.lanes + ' 车道（' + edge.lane_source + '），' + Math.round(edge.speed_mps * 3.6) +
-        ' km/h（' + edge.speed_source + '）').join('；')
-    }));
-    if ($('category').value === 'turns') return movements.map(move => ({
-      label: move.source + ' → ' + move.target,
-      detail: ({left: '左转', through: '直行', right: '右转'})[move.turn] + '（' + move.provenance + '）。' +
-        (move.reason ?? (move.lane_rule ? (move.lane_rule === 'osm' ? 'OSM 标注' : '仿真规则') +
-          ' · 车道 ' + move.lanes.join('、') + '（从左侧 0 起）' : '接入试跑。')), point: node(move.node)
-    }));
-    if ($('category').value === 'signals') return junctions.map(junction => ({
-      label: '路口 ' + junction.id + ' · ' + junction.arms + ' 条路臂', point: junction.point,
-      detail: (junction.signal.tagged ? '原始数据标注信号。' : '此节点无信号标注。') +
-        (signalEnabled(junction) ? '已启用入口轮换，配时详见路口红绿灯。' : '无灯，按等待顺序避让冲突，可同时通过互不冲突的车道。')
-    }));
-    return [
-      ...issues.map(issue => ({label: issue.id, detail: issue.reason, point: issue.point})),
-      ...movements.filter(move => !move.enabled).map(move => ({
-        label: move.source + ' → ' + move.target, detail: move.reason, point: node(move.node)
-      }))
-    ];
-  }
-
-  function renderReport() {
-    if (!preview) return;
-    const rows = reportRows(), fragment = document.createDocumentFragment();
-    selected = undefined;
-    $('detail').textContent = rows.length ? '' : '此类别无记录。';
-    for (const row of rows) {
-      const item = document.createElement('li'), button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = row.label;
-      button.setAttribute('aria-pressed', 'false');
-      button.onclick = () => {
-        $('items').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
-        button.setAttribute('aria-pressed', 'true');
-        $('detail').textContent = row.detail;
-        selected = row.point;
-        paintResult();
-      };
-      item.append(button);
-      fragment.append(item);
-    }
-    $('items').replaceChildren(fragment);
-    paintResult();
-  }
-
   function signalEnabled(junction) {
     return signalChanges.get(junction.id)?.enabled ?? junction.signal.tagged;
   }
@@ -854,7 +901,6 @@
           if (enabled) change.greens = Object.fromEntries(sources.map((src,i) => [src,plan.green[i]]));
           signalChanges.set(id,change);
           summary();
-          if ($('category').value === 'signals') renderReport();
           selected = junction.point;
           paintResult();
         }
@@ -868,6 +914,8 @@
   }
 
   function showPreview(data) {
+    setActiveRoute(null);
+    selected = undefined;
     preview = data;
     $('edit-types').hidden = !data.road_type_counts || !Object.keys(data.road_type_counts).length;
     if (!$('edit-types').hidden) {
@@ -891,7 +939,7 @@
       data.junctions.length + ' 个连接节点', named ? named + ' 个具名道路交会点' : '',
       data.movements.filter(move => move.enabled).length + ' 个可用转向',
       data.attribution].filter(Boolean).join(' · ');
-    renderReport();
+    paintResult();
     const pane = drawer.querySelector('.drawer-content');
     if (pane.clientHeight && $('result-map').getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
       pane.scrollTop += $('feedback').getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
@@ -945,6 +993,8 @@
     const scale = Math.min((width - 30) / Math.max(1, max[0] - min[0]), (height - 30) / Math.max(1, max[1] - min[1]));
     const at = ([x, y]) => [width / 2 + (x - (min[0] + max[0]) / 2) * scale,
                             height / 2 - (y - (min[1] + max[1]) / 2) * scale];
+    previewProjection = {at, lanePixels:overlay ? 0 : (preview.lane_width ?? 10)*scale};
+    paintPreviewRoute();
     junctionHits = preview.junctions.map(j=>at(j.point));
     if (preview.complete_edges) drawCropFrame(ctx, at, preview.reference_size);
     if (overlay) {
@@ -952,13 +1002,11 @@
       ctx.strokeStyle = '#8898a3';
       ctx.lineWidth = 4;
       for (const path of preview.reference_paths ?? []) drawLine(ctx, path.map(at));
-      previewHitPaths = preview.roads.map(road => ({id: road.way_id, segment:road, points: road.points.map(at)}));
       ctx.lineWidth = 2;
-      previewHitPaths.forEach((path,i) => {
-        const road = preview.roads[i];
+      for (const road of preview.roads) {
         ctx.strokeStyle = road.truncated ? '#d0a0ff' : road.completed?.length ? '#54e0ba' : '#56c5ff';
-        drawLine(ctx, path.points);
-      });
+        drawLine(ctx, road.points.map(at));
+      }
       const heads = [];
       for (const node of preview.junctions) {
         if (signalEnabled(node)) {
@@ -988,13 +1036,11 @@
     const pixels=(preview.lane_width??10)*scale;
     const paint=!preview.image_size && pixels>=4 ? previewMarkings(preview,after) : null;
     const junctionPoints = new Map(), junctionLevels = new Map();
-    previewHitPaths = [];
     const junctions = new Map(preview.junctions.map(j => [j.id, j]));
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'round';
     const orderedRoads = preview.roads.slice().sort((a, b) => (+a.layer || 0) - (+b.layer || 0));
     for (const road of orderedRoads) {
-      previewHitPaths.push({id: road.way_id, segment:road, points: road.points.map(at)});
       if (!road.edges.length) {
         ctx.strokeStyle = '#908376';
         ctx.lineWidth = 2;
@@ -1075,28 +1121,8 @@
       row.querySelector('button').focus({preventScroll:true});
       row.scrollIntoView({block:'nearest'});
       paintResult();
-      return;
     }
-    let closest, distance = 12;
-    for (const road of previewHitPaths) {
-      for (let i = 1; i < road.points.length; i++) {
-        const [ax, ay] = road.points[i - 1], [bx, by] = road.points[i];
-        const dx = bx - ax, dy = by - ay, length2 = dx * dx + dy * dy;
-        const t = length2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / length2)) : 0;
-        const candidate = Math.hypot(x - ax - t * dx, y - ay - t * dy);
-        if (candidate < distance) {
-          closest = road;
-          distance = candidate;
-        }
-      }
-    }
-    if (closest === undefined) return;
-    $('category').value = 'roads';
-    renderReport();
-    const index = preview.roads.indexOf(closest.segment);
-    $('items').children[index]?.firstElementChild.click();
   };
-  $('category').onchange = renderReport;
   $('after').onchange = paintResult;
   $('overlay').onchange = paintResult;
   new ResizeObserver(paintResult).observe($('result-map'));

@@ -641,7 +641,36 @@ async function checkResponsiveMap(page) {
   await page.setViewportSize({width: 1100, height: 850});
 }
 
+async function checkMapPlaceholder(page) {
+  assert.equal(await page.locator('#map-source option:checked').innerText(), '地图');
+  assert.ok(await page.locator('#scenario').isHidden());
+  assert.ok(await page.locator('#load').isHidden());
+  assert.ok(await page.locator('#map-drawer-toggle').isHidden());
+}
+
+async function checkRouteHighlight(page, kind) {
+  const layers = await page.locator('.route-overlay').evaluateAll((canvases,kind) => canvases.map(canvas => {
+    const ctx = canvas.getContext('2d');
+    const data = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    const [r,g,b] = kind === 'entry' ? [83,255,224] : [255,180,84];
+    let colored=0, opaque=0;
+    for (let i=0;i<data.length;i+=4) {
+      if (data[i+3]) opaque++;
+      if (data[i]===r && data[i+1]===g && data[i+2]===b) colored++;
+    }
+    return {id:canvas.id,colored,opaque};
+  }),kind);
+  assert.equal(layers.length, 2);
+  for (const layer of layers) {
+    if (kind) assert.ok(layer.colored>15, 'Missing '+kind+' highlight on '+layer.id);
+    else assert.equal(layer.opaque,0,'Highlight left behind on '+layer.id);
+  }
+}
+
 async function checkTeachingViews(page) {
+  await checkMapPlaceholder(page);
+  await page.selectOption('#map-source', {label:'真实路网仿真'});
+  assert.ok(await page.locator('#scenario').isVisible());
   await page.waitForFunction(() => document.querySelectorAll('#scenario option').length >= 11);
   assert.equal(await page.locator('#scenario optgroup').count(), 0);
   const examples = await page.locator('#scenario option').evaluateAll(options => options.map(o => o.value));
@@ -711,6 +740,7 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     const waitForLiveFrame = () => page.waitForFunction(() =>
       typeof frame !== 'undefined' && frame?.state && document.querySelector('#step:enabled') !== null);
     await waitForLiveFrame();
+    await checkMapPlaceholder(page);
     await click('#zoom-in');
     const starting = await state();
     await click('#run');
@@ -780,6 +810,10 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     assert.ok(await page.locator('#observation-form').isVisible());
     await page.keyboard.press('Escape');
     await page.selectOption('#map-source','custom');
+    assert.ok(await page.locator('#scenario').isHidden());
+    assert.ok(await page.locator('#load').isHidden());
+    assert.ok(await page.locator('#map-drawer-toggle').isVisible());
+    assert.equal(await page.locator('.district-report, #district-category, #district-items, #district-detail').count(),0);
     assert.equal(await page.locator('#berlin-import, a[href="#berlin-import"]').count(), 0);
     assert.deepEqual(berlinRequests, []);
     assert.equal(await page.locator('#osm-form, #district-image, #district-file, #district-change, #map-export-link').count(), 0);
@@ -822,6 +856,20 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     await click('#district-signal-summary');
     const row = page.locator('#district-routes > div').filter({hasText: '入 R4 ·'}).first();
     const participate = row.locator('.route-participate');
+    await row.locator('button').hover();
+    await checkRouteHighlight(page, 'entry');
+    await page.screenshot({path:path.join(evidence,'shahe-inlet.png')});
+    await row.locator('summary').click();
+    const firstExit = row.locator('label[data-route-kind=exit]').first();
+    await firstExit.hover();
+    await checkRouteHighlight(page, 'exit');
+    assert.ok(await firstExit.locator('input').isChecked());
+    await page.screenshot({path:path.join(evidence,'shahe-outlet.png')});
+    await page.locator('#district-studio-title').hover();
+    await checkRouteHighlight(page, null);
+    await firstExit.locator('input').focus();
+    await checkRouteHighlight(page,'exit');
+    await row.locator('summary').click();
     assert.equal(await page.locator('.route-participate:enabled:not(:checked)').count(), 0);
     await page.uncheck('#district-all');
     assert.ok(await page.locator('#district-run').isDisabled());
@@ -876,8 +924,22 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     await page.keyboard.press('Escape');
     await page.locator('#district-types').waitFor({state:'hidden'});
     assert.match(await page.locator('#district-summary').innerText(), /11 段道路/u);
+    await page.uncheck('#district-overlay');
+    await page.locator('#district-routes button').first().hover();
+    await checkRouteHighlight(page, 'entry');
+    await page.locator('#district-studio-title').hover();
+    await checkRouteHighlight(page, null);
     await click('#district-wide');
     await click('#district-collapse');
+    const drawerEntry = page.locator('#district-routes button').first();
+    await drawerEntry.hover();
+    await checkRouteHighlight(page, 'entry');
+    const visiblePreview = await page.locator('#district-result-map').evaluate(canvas => {
+      const r = canvas.getBoundingClientRect();
+      return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === canvas;
+    });
+    assert.ok(visiblePreview, 'Preview map scrolled out of the drawer');
+    await page.screenshot({path:path.join(evidence,'shahe-drawer.png')});
     assert.equal(await bounds(), before);
     assert.ok(await page.locator('#district-result').isVisible());
 
@@ -904,7 +966,13 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     await click('#import-load');
     await page.waitForFunction(() => !pending && frame.scenario.startsWith('job-'));
     assert.equal(await page.locator('#map-source').inputValue(), 'custom');
-    assert.equal(await page.locator('#scenario option:checked').innerText(), '已导入路网');
+    assert.ok(await page.locator('#scenario').isHidden());
+    assert.equal(await page.locator('#load').innerText(), '重新载入');
+    assert.equal(await page.locator('#scenario option[value^="job-"]').count(),0);
+    const imported = await page.evaluate(() => ({scenario:frame.scenario, run:frame.run_id}));
+    await click('#load');
+    await page.waitForFunction(old => !pending && frame.run_id !== old.run && frame.scenario === old.scenario, imported);
+    assert.equal(await page.locator('#map-source').inputValue(),'custom');
     assert.equal(await page.evaluate(() => frame.state.editable_origins.find(o=>o.link_id===4)?.vehicles_per_minute),0);
     assert.ok(await page.evaluate(() => frame.geometry.links.some(l=>l.id===4)));
     await page.selectOption('#map-source','teaching');
@@ -939,6 +1007,7 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     await page.keyboard.press('Escape');
     await click('#replay-return-direct');
     await waitForLiveFrame();
+    await checkMapPlaceholder(page);
     assert.deepEqual((await state()).run, live.run);
     assert.equal((await state()).step, live.step);
     assert.deepEqual(pageErrors, []);
