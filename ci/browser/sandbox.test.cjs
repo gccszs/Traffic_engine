@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -641,6 +641,31 @@ async function checkResponsiveMap(page) {
   await page.setViewportSize({width: 1100, height: 850});
 }
 
+async function checkObservationDownloads(page) {
+  async function download(selector) {
+    const [file] = await Promise.all([page.waitForEvent('download'), page.click(selector)]);
+    return readFile(await file.path(), 'utf8');
+  }
+  const html = await download('#export');
+  const data = JSON.parse(html.split('id="replay-data">')[1].split('</script>')[0]);
+  assert.equal(data.frames.at(-1).state.step, 2);
+  assert.equal(data.frames.at(-1).scenario, 'junction');
+
+  const csv = (await download('#export-data')).trim().split(/\r?\n/u);
+  assert.match(csv[0], /^step,revision,active_vehicles,/u);
+  assert.match(csv.at(-1), /^2,/u);
+  await page.click('#observation-panel summary');
+  await page.check('#observation-limit-steps');
+  await page.fill('#observation-from', '2');
+  await page.fill('#observation-to', '1');
+  await page.click('#observation-form button');
+  assert.match(await page.locator('#observation-feedback').innerText(), /结束步/u);
+  await page.fill('#observation-from', '1');
+  const filtered = (await download('#observation-form button')).trim().split(/\r?\n/u);
+  assert.ok(filtered.length > 1);
+  assert.deepEqual(filtered, [csv[0], ...csv.slice(1).filter(line => line.startsWith('1,'))]);
+}
+
 async function checkMapPlaceholder(page) {
   assert.equal(await page.locator('#map-source option:checked').innerText(), '地图');
   assert.ok(await page.locator('#scenario').isHidden());
@@ -806,8 +831,7 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     await click('#export-open');
     await page.locator('#export-dialog[open] #export-data').waitFor();
     await page.screenshot({path:path.join(evidence, 'export-dialog.png')});
-    await click('#observation-panel summary');
-    assert.ok(await page.locator('#observation-form').isVisible());
+    await checkObservationDownloads(page);
     await page.keyboard.press('Escape');
     await page.selectOption('#map-source','custom');
     assert.ok(await page.locator('#scenario').isHidden());
