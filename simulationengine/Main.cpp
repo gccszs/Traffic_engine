@@ -33,6 +33,7 @@
 // 用于json相关
 #include <boost/json.hpp>
 #include "RestrictedFormula.h"
+#include "SignalPrograms.h"
 
 /*****************************************************************//**
  * @brief	为了方便写代码, 将toolset升级为v143 更新了依赖
@@ -229,35 +230,8 @@ std::string HandleOpe(std::string msg, std::string addition)
         for (int i = 0; i < G_Cross_Number; ++i) {
             if (!Cross_Array[i]) continue;
             if (Cross_Array[i]->Cross_type == EXPLICIT_MOVEMENT_CROSS) {
-                const auto* cross = Cross_Array[i];
-                boost::json::array phases;
-                int current = -1;
-                for (int link_id : IncomingLinks[i]) {
-                    const auto* link = Link_Array[link_id];
-                    if (link->End_Object != Cross_Array[i] || link->Explicit_Signal_Slot < 0) continue;
-                    const char color = Explicit_Signal_Color(link_id, simu_time);
-                    if (color == 'G') current = link->Explicit_Signal_Slot;
-                    boost::json::array approaches;
-                    for (int lane_id = 0; lane_id < link->Lane_Number; ++lane_id) {
-                        const auto* lane = Lane_Array[link_id][lane_id];
-                        const auto* stop = lane->Lane_Cell[lane->Cell_Number - 1]->Cell_Center;
-                        boost::json::array exits;
-                        for (const auto& movement : link->Explicit_Movements)
-                            if (Allows_Explicit_Turn(link_id, lane_id, movement.first)) exits.push_back(movement.first);
-                        approaches.push_back(boost::json::object{{"link_id", link_id}, {"lane_id", lane_id},
-                            {"exit_link_id", -1}, {"exit_link_ids", std::move(exits)},
-                            {"x", stop->x}, {"y", stop->y}});
-                    }
-                    phases.push_back(boost::json::object{{"id", link->Explicit_Signal_Slot},
-                        {"color", std::string(1, color)}, {"green", cross->GreenTime(link->Explicit_Signal_Slot)},
-                        {"approaches", std::move(approaches)}});
-                }
-                if (!phases.empty()) signals.push_back(boost::json::object{{"cross_id", i},
-                    {"enabled", false}, {"current_phase", current}, {"target_phase", -1},
-                    {"stage", "fixed"}, {"earliest_switch_time", -1}, {"min_green", 5},
-                    {"cycle_seconds",cross->CycleTime()}, {"cycle_start",cross->Signal_Epoch},
-                    {"yellow", cross->Signal_Yellow}, {"all_red", cross->Signal_All_Red}, {"actions", boost::json::array{}},
-                    {"phases", std::move(phases)}});
+                if (Cross_Array[i]->Explicit_Signal_Approaches)
+                    signals.push_back(SignalPrograms::snapshot(i,simu_time));
                 continue;
             }
             if (!Cross_Array[i]->Controller) continue;
@@ -664,15 +638,19 @@ std::string HandleOpe(std::string msg, std::string addition)
             {"link_id", link_id}, {"vehicles_per_minute", rate}};
         SendOpeMsg(boost::json::serialize(receipt), "handleope");
     }
-    else if (ope == "setformula" || ope == "setcycle") {
+    else if (ope == "setformula" || ope == "setcycle" || ope == "setprograms") {
         if (!g_at_step_boundary || !SimOpe::IsBlocked() || simu_time!=ope_args.at("ExpectedStep").as_int64() ||
             coach_trial.enabled || Car_Moving_Model_Type!='F' || SimPlugin::GetPluginTakeOverState())
             throw std::invalid_argument("Model control unavailable at this boundary");
-        if (ope=="setcycle") {
+        if (ope=="setprograms") {
+            if (simu_time != 0) throw std::invalid_argument("Import programs before the first step");
+            SignalPrograms::replace(ope_args.at("Programs").as_array());
+        } else if (ope=="setcycle") {
             const auto id=ope_args.at("Cross").as_int64();
             if (id<0 || id>=G_Cross_Number || !Cross_Array[id]) throw std::invalid_argument("Invalid junction");
             auto* cross=Cross_Array[id];
-            if (!cross->Explicit_Signal_Approaches || (simu_time && (simu_time-cross->Signal_Epoch)%cross->CycleTime()!=0))
+            if (!cross->Explicit_Signal_Approaches || cross->movementProgram.at(simu_time) ||
+                (simu_time && (simu_time-cross->Signal_Epoch)%cross->CycleTime()!=0))
                 throw std::invalid_argument("Expected the start of a signal cycle");
             const auto& values=ope_args.at("Green").as_array();
             if (values.size()!=cross->Explicit_Signal_Approaches) throw std::invalid_argument("Invalid cycle size");

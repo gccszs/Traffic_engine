@@ -198,6 +198,11 @@ aside { display: grid; gap: 12px; }
 .signal-workbench-bar { position: sticky; top: 0; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 15px 20px; border-bottom: 1px solid var(--line); background: var(--bar); }
 .signal-workbench-bar h2 { font-size: 1.15rem; }
 .signal-workbench-bar p, .signal-workbench-body > p { color: var(--muted); font-size: .84rem; }
+#program-panel { margin: 12px 20px 0; padding: 10px 12px; border: 1px solid var(--control-line); border-radius: 6px; }
+#program-panel p { margin: 8px 0; font-size: .84rem; color: var(--muted); overflow-wrap: anywhere; }
+#program-panel .watch-actions { flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+#program-panel input { width: 100%; }
+#program-panel #program-status { color: var(--accent); }
 #signals { display: grid; gap: 12px; padding: 16px 20px 20px; }
 #signals > label { display: grid; gap: 5px; max-width: 200px; }
 #signals input, #signals select { min-width: 0; width: 100%; }

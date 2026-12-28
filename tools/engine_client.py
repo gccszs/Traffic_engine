@@ -139,6 +139,9 @@ class EngineClient:
     def set_formula(self, kind, expression, step):
         return self._apply_at_boundary('setformula', step, Kind=kind, Expression=expression)
 
+    def set_programs(self, programs):
+        return self._apply_at_boundary('setprograms', 0, Programs=programs)
+
     def set_cycle(self, cross, green, step, *, yellow=None, all_red=None):
         clearance = {}
         if yellow is not None:

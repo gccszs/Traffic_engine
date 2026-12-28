@@ -1033,6 +1033,48 @@ class SandboxIntegration(unittest.TestCase):
         self.command('lane_model', model='H', run_id=run)
         self.assertFalse(self.command('policy', policy='fixed')['model_params'])
 
+    def test_batch_signal_programs_roundtrip(self):
+        from signal_programs import FIELDS
+        def post(path, payload, status=200):
+            code, body = self.request('/api/'+path, json.dumps(payload).encode())
+            self.assertEqual(code,status,body[:300])
+            return json.loads(body)
+        preview = post('roadnet/neighborhood/preview', dict(
+            selection='104.092,30.6732,104.104,30.6819', preset='shahe', complete_edges=True))
+        job = post('roadnet/neighborhood/compile', dict(preview_id=preview['preview_id'],seed=723))
+        frame = self.command('load_job', job_id=job['job_id'], seed=723)
+        args = dict(action='signal_import',run_id=frame['run_id'],expected_step=0)
+        def apply(source,status=200,**changes):
+            return post('signals/import',dict(args,source=source,**changes),status)
+        rows = [dict(cross_id=c['cross_id'],start_step=start,offset=i*3,
+                     phase=p['id']+1,green=10+start//10,yellow=1+p['id'],all_red=2,
+                     from_link=a,to_link=b,turn=t)
+                for i,c in enumerate(frame['signals'][:2]) for start in (0,100)
+                for p in c['phases'] for a,b,t in p['movements']]
+        self.assertEqual(len({r['cross_id'] for r in rows}),2)
+        text = StringIO()
+        writer = csv.DictWriter(text, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(reversed(rows))
+        current = apply('\ufeff'+text.getvalue())['signals']
+        self.assertEqual([c['program']['offset'] for c in current[:2]], [0,3])
+        self.assertEqual(current[1]['cycle_start'],3-current[1]['cycle_seconds'])
+        self.assertEqual(current[2:],frame['signals'][2:])
+        self.assertEqual(current,apply(json.dumps(rows))['signals'])
+        apply(None,409,run_id=frame['run_id']+1)
+        apply(None,409,expected_step=False)
+        for bad in [rows[1:],rows+rows[:1],[],[dict(rows[0],phase=True)]+rows[1:],
+                    [dict(rows[0],green=4)]+rows[1:],rows[:-1]+[dict(rows[-1],turn='X')],
+                    rows[:-1]+[dict(rows[-1],offset=9999)]]:
+            apply(json.dumps(bad),400)
+        self.assertEqual(json.loads(self.read('/api/state'))['signals'],current)
+        self.command('policy',policy='actuated',status=400)
+        self.command('phase_plan',cross_id=current[0]['cross_id'],run_id=frame['run_id'],plan=None,status=409)
+        self.assertEqual(apply(None)['signals'],frame['signals'])
+        apply(text.getvalue())
+        self.command('step',count=1)
+        apply(None,409)
+
     def test_added_signal_and_cycle_boundaries(self):
         from osm_neighborhood import read_extract
         fixture = ROOT/'tests/roadnet/duboce.osm.json'

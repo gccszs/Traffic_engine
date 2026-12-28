@@ -232,7 +232,7 @@ void ResolveJunctionRequests() {
             occupied[Lane_Array[link][car->Lane_Loc]].add(car);
             const auto* road = Link_Array[link];
             const bool missedCycle = road->Explicit_Signal_Slot >= 0 && car->junction_arrival >= 0 &&
-                simu_time-car->junction_arrival >= static_cast<const ACross*>(road->End_Object)->CycleTime();
+                simu_time-car->junction_arrival >= static_cast<const ACross*>(road->End_Object)->ActiveCycle(simu_time);
             if (car->junction_requested || missedCycle) {
                 nodes[Link_Array[link]->End_Object->Object_ID].requests.push_back(car);
             }

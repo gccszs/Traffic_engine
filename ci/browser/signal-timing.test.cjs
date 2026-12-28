@@ -9,6 +9,17 @@ test('imported signal timing in Edge', async t => {
   const page = await browser.newPage();
   await page.addScriptTag({path: path.resolve(__dirname, '../../tools/sandbox/signal_timing.js')});
 
+  await t.test('movement template preserves signed epochs and phase clearances', async () => {
+    const rows = await page.evaluate(() => signalProgramRows([
+      {cross_id:7, cycle_start:-42, cycle_seconds:60, yellow:3, all_red:2, phases:[
+        {id:0, green:25, movements:[[1,2,'S'],[3,4,'S']]},
+        {id:1, green:24, yellow:4, all_red:2, movements:[[1,5,'L']]}
+      ]}
+    ]));
+    assert.deepEqual(rows.map(r=>[r.phase,r.offset,r.from_link,r.to_link,r.turn,r.yellow]),
+      [[1,18,1,2,'S',3],[1,18,3,4,'S',3],[2,18,1,5,'L',4]]);
+  });
+
   async function mount(green) {
     await page.evaluate(values => {
       const editor = signalTimingEditor('测试', {green: values, yellow: 2, all_red: 3},

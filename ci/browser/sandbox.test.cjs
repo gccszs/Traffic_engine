@@ -993,6 +993,31 @@ test('sandbox browser workflow', {timeout: 240_000}, async () => {
     assert.ok(await page.locator('#scenario').isHidden());
     assert.equal(await page.locator('#load').innerText(), '重新载入');
     assert.equal(await page.locator('#scenario option[value^="job-"]').count(),0);
+    await click('#detail-drawer-toggle');
+    await click('#signal-open');
+    await click('#program-panel summary');
+    for (const format of ['csv','json']) {
+      const download = page.waitForEvent('download');
+      await click('#program-'+format);
+      const template = await (await download).path();
+      const content = await readFile(template,'utf8');
+      assert.match(content,/from_link/);
+      if (format === 'json') {
+        const rows = JSON.parse(content);
+        assert.ok(new Set(rows.map(r=>r.cross_id)).size > 1);
+        for (const row of rows) row.offset = 2;
+        await page.setInputFiles('#program-file',{name:'signals.json',mimeType:'application/json',
+          buffer:Buffer.from(JSON.stringify(rows))});
+      } else await page.setInputFiles('#program-file',template);
+      await click('#program-apply');
+      await page.waitForFunction(() => !pending && frame.signals.every(c=>c.program));
+      assert.match(await page.locator('#signals .signal-stage').innerText(),/流向控制/);
+      if (format === 'json') assert.ok(await page.evaluate(()=>frame.signals.every(c=>c.program.offset===2)));
+      await click('#program-clear');
+      await page.waitForFunction(() => !pending && frame.signals.every(c=>!c.program));
+    }
+    await click('#signal-close');
+    if (await page.locator('#detail-drawer').isVisible()) await click('#detail-drawer-close');
     const imported = await page.evaluate(() => ({scenario:frame.scenario, run:frame.run_id}));
     await click('#load');
     await page.waitForFunction(old => !pending && frame.run_id !== old.run && frame.scenario === old.scenario, imported);
