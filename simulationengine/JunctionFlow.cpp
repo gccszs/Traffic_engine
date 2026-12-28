@@ -5,6 +5,9 @@
 #include "CoachTrial.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -283,25 +286,42 @@ int ConnectorAdvance(const CCross_Lane& lane, double speed) {
 std::shared_ptr<Struct_Shortest_Path> DepartureRoute(std::shared_ptr<Struct_Shortest_Path> path) {
     static int sampled = -1;
     static std::vector<int> costs, approaching;
+    static std::set<std::pair<int,int>> saturated;
+    constexpr int travelSpeed = 10; // metres per second
+    constexpr int minuteDistance = 60 * travelSpeed;
     const int* route = path->Shortest_Path;
     if (route[1] < 0 || route[2] < 0 || coach_trial.enabled) return path;
     if (sampled != simu_time || int(costs.size()) != G_Link_Number || g_all_vehs.empty()) {
         sampled = simu_time;
         costs.resize(G_Link_Number);
         approaching.assign(G_Link_Number,0);
-        for (int i=0; i<G_Link_Number; ++i)
+        std::map<std::pair<int,int>, int> turns;
+        saturated.clear();
+        std::vector<int> cycles(G_Link_Number);
+        int horizon = minuteDistance;
+        for (int i=0; i<G_Link_Number; ++i) {
             costs[i] = Lane_Array[i][0]->Cell_Number;
+            const auto* road = Link_Array[i];
+            if (road->Explicit_Signal_Slot < 0) continue;
+            const auto* cross = static_cast<const ACross*>(road->End_Object);
+            if (const auto* period = cross->movementProgram.at(simu_time)) {
+                cycles[i] = period->cycle;
+                horizon = 2*minuteDistance;
+            }
+        }
         for (const auto& info : g_all_vehs) {
             if (!info.is_in_network) continue;
             const auto* car = info.p_veh;
-            // Estimate a minute of inbound flow at 10 m/s. Counting every
-            // upstream car penalises routes that are still kilometres away.
+            // Keep the one-minute road estimate. For separately timed turns
+            // include the next minute of arrivals as well: a platoon already
+            // on its way may still be waiting when the next green starts.
             double distance = 0;
             for (int j=car->Current_Link_Index; j>=0 && j+1<MAX_ROUTE_LENGTH &&
-                 car->Current_Route_Array[j+1]>=0 && distance < 600; ++j) {
+                 car->Current_Route_Array[j+1]>=0 && distance < horizon; ++j) {
                 const int id = car->Current_Route_Array[j];
                 if (j == car->Current_Link_Index && car->is_in_cross) continue;
-                ++approaching[id];
+                if (distance < minuteDistance) ++approaching[id];
+                if (cycles[id]) ++turns[{id, car->Current_Route_Array[j+1]}];
                 const int begin = j == car->Current_Link_Index ? car->Cell_Loc : 0;
                 distance += (Lane_Array[id][0]->Cell_Number-begin)*Meter_Per_Cell;
             }
@@ -311,6 +331,23 @@ std::shared_ptr<Struct_Shortest_Path> DepartureRoute(std::shared_ptr<Struct_Shor
         }
         for (int i=0; i<G_Link_Number; ++i)
             costs[i] += 5*approaching[i]/Link_Array[i]->Lane_Number;
+        // A full turn queue can spill back over the entire approach.
+        // Price each full batch as one cycle of delay in routing cells.
+        for (const auto& [movement, count] : turns) {
+            const auto [id, next] = movement;
+            const auto* road = Link_Array[id];
+            const auto& lanes = road->Explicit_Movements.at(next).lanes;
+            int spaces = 0;
+            for (int lane : lanes) spaces += capacity(Lane_Array[id][lane]);
+            if (spaces == 0 || count < spaces) continue;
+            const long long cycleCells = travelSpeed * cycles[id] / Meter_Per_Cell;
+            const long long cost = costs[id] + cycleCells * (count / spaces);
+            costs[id] = int(std::min<long long>(cost, (std::numeric_limits<int>::max)()));
+            // Limit only the constrained turn once both its storage and
+            // another batch upstream are committed. Try a detour first.
+            if (int(lanes.size()) < road->Lane_Number && count >= 2*spaces)
+                saturated.insert(movement);
+        }
     }
     for (int i=1; i+1<MAX_ROUTE_LENGTH && route[i+1]>=0; ++i) {
         if (costs[route[i]] <= Lane_Array[route[i]][0]->Cell_Number) continue;
@@ -335,6 +372,7 @@ std::shared_ptr<Struct_Shortest_Path> DepartureRoute(std::shared_ptr<Struct_Shor
         // One minute of effective green at a 2.5 s discharge headway.
         constexpr int servicePerMinute = 24;
         if (approaching[id]*phases >= servicePerMinute*link->Lane_Number) return {};
+        if (saturated.count({id, path->Shortest_Path[i+1]})) return {};
     }
     return path;
 }

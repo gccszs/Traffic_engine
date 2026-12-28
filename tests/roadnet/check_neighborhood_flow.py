@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from engine_client import EngineClient
+from signal_programs import parse_programs
 
 
 def snapshot(engine, state):
@@ -33,6 +34,9 @@ def initialize(engine, args):
         engine.set_following(args.models[0], 0)
     if state['lane_change_model'] != args.models[1]:
         engine.set_lane_change(args.models[1], 0)
+    # The second-by-second replay must use exactly the original timing plan.
+    if getattr(args, 'signal_program', None) is not None:
+        engine.set_programs(parse_programs(args.signal_program, engine.get_signals()['signals']))
 
 
 def close_entries(engine, state):
@@ -143,10 +147,15 @@ if __name__ == '__main__':
     parser.add_argument('--hours', type=int, default=6)
     parser.add_argument('--drain-minutes', type=int, default=120)
     parser.add_argument('--models', default='GA', help='following and lane-change codes, e.g. DE')
+    parser.add_argument('--signal-program', type=Path, help='CSV or JSON movement plan for this network')
     parser.add_argument('--require-all-exits', action='store_true')
     parser.add_argument('--max-stop-seconds', type=int, default=600,
                         help='fail after a confirmed continuous stop (>=60, or 0 to disable)')
     options = parser.parse_args()
+    if options.signal_program is not None:
+        if len(options.jobs) != 1:
+            parser.error('Signal program road IDs belong to a single job')
+        options.signal_program = options.signal_program.read_text(encoding='utf-8-sig')
     if options.max_stop_seconds and options.max_stop_seconds < 60:
         parser.error('Stop limit must be zero or at least 60 seconds')
     if options.hours < 1 or options.drain_minutes < 1 or len(options.models) != 2:

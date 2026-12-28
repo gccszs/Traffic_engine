@@ -273,6 +273,48 @@ class NeighborhoodTests(unittest.TestCase):
                     engine.set_programs([])
 
     @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_split_turn_storage_limits_inbound_trips_and_resumes(self):
+        from types import SimpleNamespace
+        from check_neighborhood_flow import close_entries, initialize
+
+        # A short two-lane approach connects two junctions. Both lanes go
+        # straight but only the inside lane can serve the left-turn queue.
+        points = [(-190,0),(-16,0),(16,0),(180,0),(16,160),(16,-160),(-16,-160)]
+        ways = [(1,2),(2,3),(3,4),(3,5),(6,3),(7,2)]
+        elements = [dict(type='node', id=i, lon=x/111195, lat=y/111195)
+                    for i,(x,y) in enumerate(points,1)]
+        elements[2]['tags'] = {'highway':'traffic_signals'}
+        elements.extend(dict(type='way', id=i+100, nodes=[a,b],
+                             tags={'highway':'primary','oneway':'yes','lanes':'2' if i==1 else '1'})
+                        for i,(a,b) in enumerate(ways))
+        data = neighborhood(elements, (-.002,-.002,.002,.002), allow_left=True)
+        ids = [r['edges'][0]['id'] for r in data['roads']]
+        data['boundary_assignments'] = [dict(entry=ids[0], exits=ids[2:4], rate=30)]
+        phases = [[(4,2,'R'),(4,3,'S')], [(1,2,'S')], [(1,3,'L')]]
+        rows = [dict(cross_id=1, start_step=0, offset=0, phase=i,
+                     green=90 if i==1 else 15, yellow=3, all_red=2,
+                     from_link=a, to_link=b, turn=turn)
+                for i,group in enumerate(phases,1) for a,b,turn in group]
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(data, temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                initialize(engine, SimpleNamespace(models='GA', signal_program=json.dumps(rows)))
+                state = engine.step(90)
+                # One left-turn slot plus one inbound batch. The next
+                # straight trip still enters, then rotation waits on the left.
+                self.assertEqual(sorted(v['destination_link_id'] for v in state['vehicles']), [2,2,2,3,3])
+                self.assertEqual(state['exited_vehicles'], 0)
+                state = engine.step(500)
+                self.assertGreater(state['generated_vehicles'], 5)
+                close_entries(engine, state)
+                drained = engine.step(1000)
+                self.assertEqual(drained['exited_vehicles'], state['generated_vehicles'])
+                self.assertEqual(drained['active_vehicles'], 0)
+                exits = drained['exits_by_link']
+                self.assertLessEqual(abs(exits['2'] - exits['3']), 1)
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
     def test_single_controlled_approach_and_disabled_signal(self):
         from neighborhood_compile import configure_signals
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
