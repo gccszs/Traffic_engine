@@ -138,7 +138,7 @@ the default green time, Gipps speed or MOBIL score for that decision.
 The neighborhood compile request accepts a `signals` array of overrides, for example
 `[{"id":"123","enabled":true,"green":12,"yellow":2,"all_red":2}]`. Use the
 preview's junction ID. The compiled manifest retains the original OSM tag status.
-Each controlled inbound approach gets one slot. The importer estimates timing
+By default, each controlled inbound approach gets one slot. The importer estimates timing
 from the number of controlled approaches, road width and speed. Yellow and
 all-red must each be 1–30 seconds.
 The total is the sum of all green and clearance intervals. Imported junctions
@@ -148,6 +148,61 @@ uses the larger of the current queue and its recent median, minus vehicles near
 the start of the reachable downstream roads. Neither policy shortens the base
 green or extends it beyond twice its base or 300 seconds. A custom signal formula
 can supply its own durations.
+
+### Movement programs for imported junctions
+
+Load the road network and pause at step 0 with the fixed policy. In 详情 → 信号控制 →
+打开相位工作台 → 按流向导入多路口方案, download the current-period CSV or JSON
+template. Use the road IDs from that network. Keep a copy of the edited file to
+reuse it in another run. Import replaces this run's entire batch, and 撤销导入
+restores the underlying fixed cycles. Reloading the network clears the batch.
+
+One row describes one directed movement. UTF-8 CSV and JSON arrays of objects
+use the same columns. For example, this junction has two opposing approaches
+and four controlled movements.
+
+```csv
+cross_id,start_step,offset,phase,green,yellow,all_red,from_link,to_link,turn
+0,0,0,1,25,3,2,0,1,S
+0,0,0,1,25,3,2,2,3,S
+0,0,0,2,15,3,2,0,5,L
+0,0,0,2,15,3,2,2,7,L
+```
+
+* Use 1-based consecutive phase numbers in the file. Rows sharing a phase
+  run together with identical timing. The engine reports zero-based phase IDs.
+  Green is 5–300 seconds. Yellow and all-red are each 1–30 seconds per phase.
+* Include every legal controlled pair at least once per period. Turn codes are
+  S (straight), L (left) and R (right). Distinct arms must be opposite within
+  30 degrees at their stop lines. Pair lefts with lefts, or straight/right
+  with straight/right, without merging two arms into the same receiving road.
+  For a four-arm plan, assign north/south straight and right to P1, north/south
+  left to P2, east/west straight and right to P3 and east/west left to P4.
+  Physical connector conflicts and downstream space still gate individual cars.
+* To add a period, copy all rows for the junction, set a new start_step and
+  edit the timing or groups. The first period starts at zero. The old cycle
+  completes at or after the requested step. If needed, all lights stay red
+  until the next P1 start. Periods too close to align are rejected.
+* P1 starts when global step modulo cycle equals offset (0 through cycle−1).
+  The first period can be mid-cycle at step zero. For a 60-second common
+  cycle and 12 seconds of travel time, use offsets 0 and 12 at successive
+  junctions. These are user-specified offsets, without traffic optimization.
+* Maximum file size is 1 MiB, with up to 10,000 rows, 96 periods per junction
+  and 64 phases per period. Unlisted junctions use their ordinary plan. An
+  invalid batch leaves every junction unchanged. While a batch is active the
+  fixed policy is required and its junctions reject individual timing edits.
+
+POST JSON to `/api/signals/import` with `action` set to `signal_import`, the
+current integer `run_id`, `expected_step` set to 0 and `source` containing the
+file text or null to clear. Native `setprograms` takes `ExpectedStep: 0` and a
+`Programs` array of objects with `cross_id` and ordered `periods`. Each period
+has `start_step`, `offset` and ordered `phases`. Each phase has `green`, `yellow`,
+`all_red` and `movements` as pairs of road IDs. `getsignals` reports each
+movement with its turn code, the phase-specific clearances and the current
+program's requested start, offset and effective boundary. When present,
+`next_boundary` and `next_green` indicate the next transition and first green.
+
+### Connector reservations
 
 Imported junctions allow simultaneous movements on separated paths. The engine
 reserves each connector until its vehicle exits. Intersecting paths, shared

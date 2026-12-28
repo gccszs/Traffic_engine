@@ -7,7 +7,7 @@ const statusLabels = {stopped: '已停止', paused: '已暂停', running: '运�
 const stageLabels = {legacy: '固定配时', fixed: '入口轮换', green: '绿灯', yellow: '黄灯', all_red: '全红', initial_hold: '切换前保留绿灯', draft: '等待引擎初始化'};
 const fleetLabels = {car:'小客车', bus:'大客车', truck:'大货车'};
 const colors = {G: '绿灯', Y: '黄灯', R: '红灯'};
-const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run_neighborhood:'选区试跑', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换跟驰模型', lane_model:'切换换道模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
+const actionLabels = {move_vehicle: '摆放车辆', load: '载入场景', load_job: '载入编译场景', run_neighborhood:'选区试跑', load_coach_trial:'载入匝道车型对照', run: '运行', pause: '暂停', step: '单步', stop: '停止', rate: '调整速率', model: '切换跟驰模型', lane_model:'切换换道模型', demand: '调整入口需求', flow_import:'导入入口流量', flow_clear:'撤销入口流量表', flow_change:'切换流量时段', phase: '请求相位', phase_intervene: '临时干预相位', phase_plan: '调整路口配时', signal_import: '更新流向配时方案', phase_resume: '恢复自动配时', policy: '切换策略', policy_phase: '策略请求相位', policy_hold: '策略保持当前相位', error: '引擎异常'};
 const replayElement = element('replay-data');
 const replayData = replayElement ? JSON.parse(replayElement.textContent) : null;
 const replayFrames = replayData?.frames;
@@ -336,7 +336,8 @@ async function command(action, data = {}) {
   if (['run', 'stop', 'load', 'load_job', 'run_neighborhood', 'run_berlin', 'load_coach_trial'].includes(action)) element('map-edit-status').textContent = '';
   renderControls();
   try {
-    const result = await readResponse(await fetch('/api/command', {
+    const endpoint = action === 'signal_import' ? '/api/signals/import' : '/api/command';
+    const result = await readResponse(await fetch(endpoint, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action, ...data}), signal: AbortSignal.timeout(30000),
     }));
@@ -442,6 +443,7 @@ function renderControls() {
   }
   if (frame) element('rate').value = frame.rate;
   if (frame) element('policy').value = frame.policy;
+  updateProgramControls(loaded && !pending && !trialLocked);
   document.querySelectorAll('[data-signal-save], [data-signal-clear]').forEach(button => {
     button.disabled = pending || (!loaded && !previewSignalContext) || (trialLocked && !previewSignalContext) ||
       button.dataset.available === 'false';
@@ -742,6 +744,57 @@ element('watch-wide').onclick = () => {
   if (!wide) floatPlacement(watchPanel);
 };
 
+const programFile = element('program-file');
+const programStatus = element('program-status');
+function updateProgramControls(ready) {
+  const panel = element('program-panel');
+  panel.hidden = Boolean(previewSignalContext || replayFrames || !frame?.state ||
+    !frame.signals?.some(c => c.cycle_seconds && c.phases.some(p => p.movements?.length)));
+  const run = JSON.stringify([frame?.session_id,frame?.run_id]);
+  if (panel.dataset.run !== run) {
+    programFile.value = '';
+    programStatus.textContent = '';
+    panel.dataset.run = run;
+  }
+  if (panel.hidden) return;
+  const locked = !ready || frame.mode !== 'paused' || frame.state.step !== 0 || frame.policy !== 'fixed';
+  programFile.disabled = locked;
+  element('program-apply').disabled = locked || !programFile.files.length;
+  element('program-clear').disabled = locked || !frame.signals.some(c => c.program);
+}
+for (const format of ['csv','json']) element('program-'+format).onclick = () => {
+  const rows = signalProgramRows(frame.signals);
+  if (!rows.length) return;
+  const csv = format === 'csv';
+  const content = csv ? '\ufeff'+[Object.keys(rows[0]),...rows.map(Object.values)].map(r=>r.join(',')).join('\r\n')
+                      : JSON.stringify(rows,null,2);
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([content],{type:csv?'text/csv;charset=utf-8':'application/json'}));
+  link.download = 'signal-program.'+format;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+programFile.onchange = () => { programStatus.textContent = ''; renderControls(); };
+async function replaceSignalProgram(file) {
+  const {run_id,session_id} = frame;
+  try {
+    if (file && file.size > 1024*1024) throw Error('请选择不超过 1 MiB 的方案。');
+    const source = file ? await file.text() : null;
+    if (frame.run_id !== run_id || frame.session_id !== session_id) return;
+    const ok = await command('signal_import',{source,run_id,expected_step:0});
+    if (frame.run_id !== run_id || frame.session_id !== session_id) return;
+    if (!ok) programStatus.textContent = element('feedback').textContent;
+    else {
+      const count = frame.signals.filter(c=>c.program).length;
+      programStatus.textContent = count ? '本次仿真已应用 '+count+' 个路口的流向方案。' : '已恢复导入前的各路口配时。';
+    }
+  } catch (error) { programStatus.textContent = error.message; }
+}
+element('program-apply').onclick = () => {
+  if (programFile.files.length) replaceSignalProgram(programFile.files[0]);
+};
+element('program-clear').onclick = () => replaceSignalProgram(null);
+
 const phaseCode=id=>'P'+(id+1);
 let phaseFocus;
 function phaseDiagram(phase,geometry,ySign) {
@@ -766,7 +819,8 @@ function phaseDiagram(phase,geometry,ySign) {
   const point=(angle,r,offset=0)=>[Math.cos(angle)*r-Math.sin(angle)*offset,Math.sin(angle)*r+Math.cos(angle)*offset].join(' ');
   const dirs=['东','东南','南','西南','西','西北','北','东北'];
   let incomplete=false;
-  for(const a of phase.approaches){
+  const arrows = phase.movements?.length ? phase.movements.map(([link_id,exit_link_id])=>({link_id,exit_link_id})) : phase.approaches;
+  for(const a of arrows){
     const incoming=bearing(lines.get(a.link_id),true);
     if(incoming===undefined)continue;
     sides.add(dirs[(Math.round(incoming*4/Math.PI)+8)%8]);
@@ -779,7 +833,8 @@ function phaseDiagram(phase,geometry,ySign) {
       path('M'+point(incoming,27,-3)+' L'+point(incoming,9,-3)+' Q0 0 '+point(outgoing,9,3)+' L'+point(outgoing,25,3)+' M'+point(outgoing,19,-1)+' L'+point(outgoing,25,3)+' L'+point(outgoing,19,7),color);
     }
   }
-  const direction=['左转','直行','右转'][phase.direction]??'入口放行';
+  const direction = phase.movements?.length ? [...new Set(phase.movements.map(m=>({L:'左转',S:'直行',R:'右转'})[m[2]]))].join('、') :
+    ['左转','直行','右转'][phase.direction]??'入口放行';
   const name=[...sides].join('、');
   return {svg,caption:(name?name+'侧 · ':'')+direction,incomplete};
 }
@@ -808,7 +863,19 @@ function mapSignals(signals) {
       if (!Object.hasOwn(colors,phase.color)) continue;
       for (const a of phase.approaches) {
         const key = `${a.link_id}/${a.lane_id}`;
-        lanes.set(key,{...a, phase, color:phase.color, cross:j.cross_id, cycle});
+        // A shared lane may serve multiple phases. A later red must not hide
+        // its active green. Preserve exit-specific colors for the inspector.
+        const old = lanes.get(key);
+        const light = old && 'RYG'.indexOf(old.color) >= 'RYG'.indexOf(phase.color)
+          ? old : {...a, phase, color:phase.color, cross:j.cross_id, cycle};
+        if (j.program) {
+          light.exits = old?.exits ?? new Map();
+          for (const id of a.exit_link_ids) {
+            if (!light.exits.has(id) || 'RYG'.indexOf(light.exits.get(id)) < 'RYG'.indexOf(phase.color))
+              light.exits.set(id,phase.color);
+          }
+        }
+        lanes.set(key,light);
       }
     }
   }
@@ -821,6 +888,11 @@ function approachLight(linkId,laneId) {
     (laneId == null || a.lane_id===laneId));
   if (!lights.length) return null;
   const {cross,cycle,color} = lights[0];
+  if (lights[0].exits) {
+    const entries = [...new Map(lights.flatMap(a=>[...a.exits]))];
+    const text = entries.map(([id,value])=>'往 R'+id+' '+colors[value]).join('、');
+    return {color:entries.every(([,value])=>value===color)?color:null,text:text+' · 路口 '+cross+' · 周期 '+cycle+' 秒'};
+  }
   const same = lights.every(a=>a.color===color);
   const label = same ? colors[color] : lights.map(a=>`车道 ${a.lane_id} ${colors[a.color]}`).join('、');
   return {color:same ? color : null,
@@ -829,9 +901,10 @@ function approachLight(linkId,laneId) {
 
 function signalCountdown(c,step,policy) {
   if (c.cycle_seconds) {
+    if (step < c.cycle_start) return ' · 全红对齐剩余 '+(c.cycle_start-step)+' 秒';
     let elapsed = (step - c.cycle_start) % c.cycle_seconds;
     for (const phase of [...c.phases].sort((a,b) => a.id - b.id)) {
-      for (const [label, seconds] of [['绿灯', phase.green], ['黄灯', c.yellow], ['全红', c.all_red]]) {
+      for (const [label, seconds] of [['绿灯', phase.green], ['黄灯', phase.yellow ?? c.yellow], ['全红', phase.all_red ?? c.all_red]]) {
         if (elapsed < seconds) return ' · ' + phaseCode(phase.id) + ' ' + label + '剩余 ' + (seconds - elapsed) + ' 秒';
         elapsed -= seconds;
       }
@@ -860,7 +933,8 @@ function renderSignals() {
   const signals = getSignals();
   const contextKey = preview ? `preset:${preview.scenario}` : `run:${frame?.run_id}:${startup && frame.startup_signals?.length ? 'setup' : 'active'}`;
   const desired = !preview && selection?.kind === 'junction' ? selection.id : null;
-  const key = JSON.stringify([contextKey, signals.map(c => [c.cross_id, c.configurable_phases])]);
+  const key = JSON.stringify([contextKey, signals.map(c => [c.cross_id, c.configurable_phases,
+    c.program && [c.program.start_step, c.phases.map(p => p.movements)]])]);
   const current = () => getSignals().find(c => c.cross_id === Number(container.querySelector('select')?.value));
   function showJunction() {
     const junction = current();
@@ -874,6 +948,11 @@ function renderSignals() {
     const order = savedDraft?.map(row => row[0]) ?? junction.fixed_order ?? [0, 3, 1, 4, 2, 5].filter(id => ids.includes(id));
     phaseFocus=undefined;
     form.replaceChildren();
+    if (imported && !replayFrames) {
+      container.querySelector('.signal-workbench-body > p').textContent = junction.program ?
+        '按文件相位编号依次放行。共用车道只要有一个方向放行就显示绿灯，请查看各流向灯色。' :
+        '默认按进口轮换。开跑前立即应用，开跑后在周期起点生效。单周期调整只改变一次绿灯，之后自动恢复。';
+    }
     const orderLabel = document.createElement('label');
     const orderInput = document.createElement('input');
     orderInput.type = 'text';
@@ -921,6 +1000,10 @@ function renderSignals() {
         const link = (preview?.geometry ?? frame?.geometry)?.links.find(l=>l.id===a.link_id);
         return imported ? (link?.road_name || link?.label || '进口') + ' · R' + a.link_id : link?.label || '道路 ' + a.link_id;
       }))];
+      if (junction.program) {
+        roads.splice(0, roads.length, ...phase.movements.map(([a,b,t]) =>
+          'R'+a+' → R'+b+' '+({S:'直行',L:'左转',R:'右转'})[t]));
+      }
       names.push(roads.join('、'));
       label.title = '点击高亮进口 · 引擎 ID '+phase.id+(diagram.incomplete?' · 蓝箭头仅表示入口，出口未确认':'');
       const roadNames = document.createElement('small');
@@ -953,7 +1036,7 @@ function renderSignals() {
       hint.setAttribute('role', 'tooltip');
       const action = document.createElement('div');
       action.className = 'phase-intervene';
-      action.append(intervene, hint);
+      if (!junction.program) action.append(intervene, hint);
       row.append(label, state, roadNames, editor, action);
       rows.append(row);
     }
@@ -978,7 +1061,7 @@ function renderSignals() {
       return ok;
     }
     if (imported) {
-      if (!replayFrames) {
+      if (!replayFrames && !junction.program) {
         const editor = signalTimingEditor('路口 ' + junction.cross_id, junction.cycle_plan ?? junction.cycle_default, names);
         const save = makeButton('应用固定方案', async () => {
           const value = editor.read();
@@ -1065,7 +1148,9 @@ function renderSignals() {
     element('signal-open').disabled = false;
     const label = document.createElement('label');
     const picker = document.createElement('select');
+    const previous = container.dataset.selected;
     picker.replaceChildren(...signals.map(c => new Option(`路口 ${c.cross_id}`, c.cross_id)));
+    if (signals.some(c=>String(c.cross_id)===previous)) picker.value = previous;
     label.append('选择路口', picker);
     const status = document.createElement('p');
     status.className = 'signal-stage';
@@ -1098,6 +1183,7 @@ function renderSignals() {
       if (picker.value !== String(desired)) { picker.value = desired; showJunction(); }
     }
   }
+  container.dataset.selected = picker.value;
   const junction = current();
   const active = junction.phases.filter(p=>p.color==='G').map(p=>p.id);
   const target = junction.stage !== 'green' && junction.target_phase >= 0 ? ` · 等待 ${phaseCode(junction.target_phase)}` : '';
@@ -1113,7 +1199,12 @@ function renderSignals() {
   const cycleText = currentCycle ? ` · 总周期 ${currentCycle} 秒` :
     !startup && !preview && frame.policy !== 'fixed' ? ' · 动态周期' : '';
   container.querySelector('.signal-stage').textContent = `${strategy} · ${stageLabels[junction.stage] ?? junction.stage}${active.length ? ' · 绿灯 ' + active.map(phaseCode).join('、') : ''}${target}${waiting} · 黄灯 ${junction.yellow} 步 / 全红至少 ${junction.all_red} 步` + cycleText + (startup||preview?'':signalCountdown(junction,frame.state.step,frame.policy));
-  if (junction.cycle_seconds && !replayFrames) {
+  if (junction.program) {
+    const info = junction.program;
+    const next = info.next_boundary == null ? '' : ' · 下次切换第 '+info.next_boundary+' 步，P1 第 '+info.next_green+' 步放行';
+    container.querySelector('.signal-stage').textContent = '流向控制 · 时段起点 '+info.start_step+' 步 · 相位差 '+info.offset+' 秒'+
+      cycleText+signalCountdown(junction,frame.state?.step ?? 0,frame.policy)+next;
+  } else if (junction.cycle_seconds && !replayFrames) {
     const once = junction.cycle_once;
     const base = junction.cycle_plan ?? junction.cycle_default;
     const pendingPlan = base.yellow !== junction.yellow || base.all_red !== junction.all_red ||
@@ -1126,14 +1217,14 @@ function renderSignals() {
     container.querySelector('.signal-stage').textContent += ' · ' + note;
     for (const input of container.querySelectorAll('input')) input.disabled = frame.policy !== 'fixed';
   }
-  if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${startup && !junction.cycle_seconds ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}` + cycleText;
+  if (!preview) element('signal-summary').textContent = `路口 ${junction.cross_id} · ${junction.program ? '流向控制' : startup && !junction.cycle_seconds ? '可预配置' : stageLabels[junction.stage] ?? junction.stage}${target}${waiting}` + cycleText;
   for (const phase of junction.phases) {
     const state = container.querySelector(`[data-phase-state="${phase.id}"]`);
     state.textContent = preview || (startup && !junction.cycle_seconds) ? '未开始' : colors[phase.color] ?? phase.color;
     if (phase.green != null) {
-      const red = junction.cycle_seconds - phase.green - junction.yellow;
+      const red = junction.cycle_seconds - phase.green - (phase.yellow ?? junction.yellow);
       state.closest('.signal-phase-row').querySelector('.signal-duration').textContent =
-        '绿灯 '+phase.green+' 秒'+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒 · 绿信比 '+(100 * phase.green / junction.cycle_seconds).toFixed(2)+'%' : '');
+        '绿灯 '+phase.green+' 秒'+(junction.program?' · 黄灯 '+phase.yellow+' 秒 · 全红 '+phase.all_red+' 秒':'')+(junction.cycle_seconds && red >= 0 ? ' · 红灯 '+red+' 秒 · 绿信比 '+(100 * phase.green / junction.cycle_seconds).toFixed(2)+'%' : '');
     }
     state.className = `signal-color phase-${phase.color}`;
     const button = container.querySelector(`[data-phase="${phase.id}"]`);
@@ -2163,7 +2254,7 @@ function renderEvents() {
   const expanded = toggle.getAttribute('aria-expanded') === 'true';
   const live = frame?.events ?? [];
   const source = expanded ? [...new Map([...eventHistory,...live].map(event=>[event.id,event])).values()] : live;
-  const keys = new Set(['load','load_job','run_neighborhood','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','phase_plan_rejected','phase_resume','policy_phase',
+  const keys = new Set(['load','load_job','run_neighborhood','load_coach_trial','run_berlin','run','pause','stop','phase','phase_intervene','phase_plan','signal_import','phase_plan_rejected','phase_resume','policy_phase',
     'model','lane_model','formula','demand','flow_import','flow_clear','flow_change','move_vehicle','error','experiment_prepared','experiment_completed','berlin_left_policy']);
   const rows = (expanded ? source : source.filter(event=>keys.has(event.action)).slice(-3)).slice().reverse();
   const key = JSON.stringify([expanded, frame?.run_id, Boolean(frame?.state), rows]);

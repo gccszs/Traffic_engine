@@ -215,6 +215,64 @@ class NeighborhoodTests(unittest.TestCase):
         self.assertEqual((s['green'],s['yellow'],s['all_red']), (16,4,3))
 
     @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
+    def test_movement_program_gates_real_vehicles_and_aligns_periods(self):
+        from engine_client import EngineError
+        exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))
+        data = self.junction_fixture([(0,5),(2,3),(4,5),(6,7)], signal=True,
+                                     ways=[[1,2],[2,3],[3,2],[2,1],[4,2],[2,5],[5,2],[2,4]])
+        with TemporaryDirectory() as temp:
+            compile_neighborhood(data,temp)
+            with EngineClient(exe, Path(temp), seed=723) as engine:
+                state = engine.get_state(initialize=True)
+                def controller():
+                    return engine.get_signals()['signals'][0]
+                default = controller()
+                movements = [m for p in default['phases'] for m in p['movements']]
+                phases = [dict(green=12, yellow=2, all_red=1,
+                               movements=[[a,b] for a,b,t in movements if a in arms and (t=='L') == left])
+                          for arms in [(0,2),(4,6)] for left in [False,True]]
+                first = dict(start_step=0, offset=0, phases=phases)
+                later = dict(start_step=85, offset=3, phases=list(reversed(phases)))
+                program = dict(cross_id=0, periods=[first,later])
+                engine.set_programs([program])
+                original = controller()
+                self.assertEqual(original['program']['next_boundary'],120)
+                self.assertEqual(original['program']['next_green'],123)
+                self.assertEqual({a['link_id'] for a in original['phases'][0]['approaches']}, {0,2})
+                self.assertEqual(original['phases'][1]['movements'], [[0,5,'L'],[2,7,'L']])
+                for wrong in [phases[:-1],
+                              [dict(phases[0], movements=phases[0]['movements']+[[4,5]])]+phases[1:],
+                              [dict(phases[0], movements=phases[0]['movements']+[[2,7]])]+phases[1:]]:
+                    with self.assertRaises(EngineError):
+                        engine.set_programs([dict(cross_id=0, periods=[dict(first, phases=wrong)])])
+                    self.assertEqual(controller(), original)
+                engine.set_programs([])
+                self.assertEqual(controller(), default)
+                engine.set_programs([program])
+                entered = set()
+                for step in range(1,121):
+                    before = {v['id']:v for v in state['vehicles']}
+                    state = engine.step(1)
+                    for v in state['vehicles']:
+                        prior = before.get(v['id'])
+                        if not v['in_cross'] or not prior or prior['in_cross']:
+                            continue
+                        pair = [prior['link_id'],v['destination_link_id']]
+                        # Tick t uses the light at the beginning of [t-1,t).
+                        self.assertLess((step-1)%15,12)
+                        self.assertIn(pair, phases[(step-1)%60//15]['movements'])
+                        entered.add(tuple(pair))
+                self.assertEqual(entered, {(0,5),(2,3),(4,5),(6,7)})
+                self.assertTrue(all(p['color']=='R' for p in controller()['phases']))
+                engine.step(2)
+                self.assertEqual(controller()['current_phase'],-1)
+                engine.step(1)
+                self.assertEqual(controller()['current_phase'],0)
+                self.assertEqual(controller()['phases'][0]['movements'],original['phases'][3]['movements'])
+                with self.assertRaises(EngineError):
+                    engine.set_programs([])
+
+    @unittest.skipUnless(RUN_NATIVE, 'requires native engine')
     def test_single_controlled_approach_and_disabled_signal(self):
         from neighborhood_compile import configure_signals
         exe = Path(os.environ.get('SIMENGPI_TEST_EXE', ROOT / 'build/x64/Release/SimulationEngine.exe'))

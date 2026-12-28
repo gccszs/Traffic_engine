@@ -3,6 +3,7 @@
 #include <vector>
 #include "MarginalPoint.h"
 #include "Controller.h"
+#include "MovementSignal.h"
 
 inline constexpr int EXPLICIT_MOVEMENT_CROSS = 4;
 
@@ -36,6 +37,11 @@ public:
     int Signal_Green = 25, Signal_Yellow = 3, Signal_All_Red = 2;
     int Signal_Epoch = 0;
     std::vector<int> Signal_Plan;
+    MovementProgram movementProgram;
+    int ActiveCycle(int step) const {
+        const auto* p = movementProgram.at(step);
+        return p ? p->cycle : CycleTime();
+    }
     int GreenTime(int slot) const { return Signal_Plan.empty() ? Signal_Green : Signal_Plan.at(slot); }
     int CycleTime() const {
         int total = 0;

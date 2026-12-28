@@ -417,7 +417,18 @@ static bool TryPluginFollowing(int cell, double speed, int lastFrontCell, double
 bool CVeh::ApproachIsGreen(int link) const
 {
 	if (coach_trial.ProbeApproach(link)) return true;
-	if (Link_Array[link]->Explicit_Approach) return Explicit_Signal_Color(link, simu_time) == 'G';
+    const auto* road = Link_Array[link];
+    if (road->Explicit_Approach) {
+        if (road->Explicit_Signal_Slot >= 0) {
+            const auto* cross = static_cast<const ACross*>(road->End_Object);
+            if (const auto* period = cross->movementProgram.at(simu_time)) {
+                const int next = Current_Link_Index + 1;
+                return next >= 0 && next < MAX_ROUTE_LENGTH &&
+                    period->allows(link, Current_Route_Array[next], simu_time);
+            }
+        }
+        return Explicit_Signal_Color(link, simu_time) == 'G';
+    }
 	const int dest = Dest_Lane[0];
 	if (dest < 0 || dest >= Link_Array[link]->Lane_Number) return false;
 	auto* phase = Lane_Array[link][dest]->Phase;

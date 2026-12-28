@@ -1,4 +1,16 @@
-// Imported signals rotate through one controlled incoming road per phase.
+// The template describes every legal movement in the current period.
+// Phase numbers in files match the visible P1, P2, ... labels.
+function signalProgramRows(signals) {
+  return signals.filter(c => c.cycle_seconds).flatMap(c => {
+    const offset = ((c.cycle_start % c.cycle_seconds) + c.cycle_seconds) % c.cycle_seconds;
+    return c.phases.flatMap(p => (p.movements ?? []).map(([from_link,to_link,turn]) => ({
+      cross_id:c.cross_id, start_step:0, offset, phase:p.id+1, green:p.green,
+      yellow:p.yellow ?? c.yellow, all_red:p.all_red ?? c.all_red, from_link, to_link, turn
+    })));
+  });
+}
+
+// The default editor rotates through one controlled incoming road per phase.
 // Store integer seconds only. Red includes the all-red clearance.
 function signalCycle(plan) {
   return plan.green.reduce((sum, green) => sum + green + plan.yellow + plan.all_red, 0);

@@ -34,6 +34,7 @@ from osm_neighborhood import (DEFAULT_ALLOW_UNMARKED_LEFT, HIGHWAYS, MAX_UPLOAD_
                               extract_extent, extract_overview, neighborhood, read_extract)
 from neighborhood_compile import prepare_gates, configure_signals, repair_cached_lanes
 from model_formula import compile_formula, green_seconds
+from signal_programs import parse_programs, MAX_BYTES as MAX_PROGRAM_BYTES
 from uuid import uuid4
 from regional_control import STRATEGIES, BoundedProvider, imported_green, local_phase
 from replay import VEHICLE_ASSET_NAMES, render_replay
@@ -318,7 +319,28 @@ class Sandbox:
         count = len(controller.get('configurable_phases') or controller['phases'])
         return green_seconds(self.signal_formula, phase, green, count, cross, self.state['step'], queue)
 
+    def _replace_programs(self, request):
+        if (self.mode != 'paused' or self.policy != 'fixed' or self.state['step'] != 0 or
+                type(request['run_id']) is not int or request['run_id'] != self.run_id or
+                type(request['expected_step']) is not int or request['expected_step'] != 0 or
+                not self.imported_defaults):
+            raise EngineError('请在当前导入路网的第 0 步暂停并选择固定配时。')
+        source = request['source']
+        programs = [] if source is None else parse_programs(source, self.signals)
+        try:
+            receipt = self.engine.set_programs(programs)
+        except EngineError as error:
+            if 'Conflicting movements' in str(error):
+                raise ValueError(f'同相位只允许同一进口、对向左转或对向直行和右转，不能合流到同一出口。{error}') from error
+            if 'Periods overlap' in str(error):
+                raise ValueError(f'前一时段尚未完成相位差对齐，请延后下一时段。{error}') from error
+            raise
+        self._refresh()
+        return dict(receipt, crosses=[p['cross_id'] for p in programs])
+
     def _set_imported_plan(self, controller, request):
+        if 'program' in controller:
+            raise EngineError('此路口由流向方案管理，请先在第 0 步撤销导入。')
         if self.policy != 'fixed':
             raise EngineError('请先选择固定配时策略。')
         cross, step = controller['cross_id'], self.state['step']
@@ -378,7 +400,7 @@ class Sandbox:
         changed = False
         for controller in self.signals:
             cross = controller['cross_id']
-            if 'cycle_seconds' not in controller or cycle_boundary(controller, step) != step:
+            if 'cycle_seconds' not in controller or 'program' in controller or cycle_boundary(controller, step) != step:
                 continue
             # Always derive from the saved split, never from last cycle's adaptive extension.
             base = self.imported_plans.get(cross, self.imported_defaults[cross])
@@ -397,6 +419,8 @@ class Sandbox:
 
     def _validate_signal_takeover(self):
         for controller in self.signals:
+            if 'program' in controller:
+                raise ValueError('流向方案需要固定配时，请先在第 0 步撤销导入。')
             if 'cycle_seconds' in controller:
                 continue
             allowed = set(controller['configurable_phases'])
@@ -1004,6 +1028,7 @@ class Sandbox:
                   "load_coach_trial": {"stream", "vehicle", "seed"},
                   "run_berlin": {"flow", "reviewed", "allow_unmarked_left"},
                   "berlin_left_policy": {"allow_unmarked_left"},
+                  "signal_import": {"source", "run_id", "expected_step"},
                   "flow_import": {"source", "run_id", "expected_step"},
                   "flow_clear": {"run_id", "expected_step"},
                   "demand": {"link_id", "vehicles_per_minute", "expected_step"},
@@ -1036,7 +1061,7 @@ class Sandbox:
                 raise ValueError('对照种子必须是 0–4294967295 的整数。')
             scenario = resolve_preset('ramp', self.data_dir/'scenarios'/'coach-trial')
             return self._load('ramp', scenario, seed, coach={'stream':stream,'vehicle':vehicle})
-        if self.coach_trial and action in ('formula','model','lane_model','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
+        if self.coach_trial and action in ('formula','model','lane_model','signal_import','flow_import','flow_clear','demand','policy','phase','phase_intervene','phase_plan','move_vehicle'):
             raise ValueError('对照模式锁定车流、配时和车辆位置。普通匝道模式可自行调参。')
         if action == 'run_berlin':
             flow, reviewed, allow = (request[key] for key in ('flow', 'reviewed', 'allow_unmarked_left'))
@@ -1202,6 +1227,8 @@ class Sandbox:
                 receipt = self.engine.set_demand(request['link_id'], request['vehicles_per_minute'], request['expected_step'])
                 self._refresh()
                 return receipt
+            elif action == 'signal_import':
+                return self._replace_programs(request)
             elif action in ('phase_intervene', 'phase_plan'):
                 if type(request['run_id']) is not int or request['run_id'] != self.run_id:
                     raise EngineError('场景已更换，请重新选择路口。')
@@ -1664,7 +1691,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,RecursionError,OverflowError,sqlite3.Error,OSError) as error:
                 self.send_json(400,{'error':str(error)})
             return
-        if path not in ('/api/replays','/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
+        if path not in ('/api/replays','/api/signals/import','/api/flow/preview', '/api/flow/apply', '/api/command', '/api/v1/map-jobs', '/api/ai/config', '/api/ai/test', '/api/ai/suggest',
                         '/api/ai/validate', '/api/ai/prepare', '/api/roadnet/inspect',
                         '/api/roadnet/osm/preview', '/api/roadnet/osm/compile', '/api/roadnet/places',
                         '/api/roadnet/neighborhood/upload', '/api/roadnet/neighborhood/preview',
@@ -1678,7 +1705,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = {'/api/command': 16 * 1024, '/api/roadnet/inspect': 2 * MAX_MAP_BYTES,
+            limit = {'/api/command': 16 * 1024, '/api/signals/import': 2 * MAX_PROGRAM_BYTES + 1024,
+                     '/api/roadnet/inspect': 2 * MAX_MAP_BYTES,
                      '/api/roadnet/neighborhood/upload': 8 * ((MAX_UPLOAD_BYTES + 2) // 3) + 2048,
                      '/api/roadnet/neighborhood/screenshot': 4 * ((MAX_SCREENSHOT_BYTES + 2) // 3) + 2048}.get(path, 256 * 1024)
             if not 1 <= size <= limit:
@@ -1686,6 +1714,10 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(size), parse_constant=invalid_constant)
             sandbox = self.server.sandbox
             if path == '/api/command':
+                result = sandbox.command(request)
+            elif path == '/api/signals/import':
+                if not isinstance(request, dict) or request.get('action') != 'signal_import':
+                    raise ValueError('请选择信号方案。')
                 result = sandbox.command(request)
             elif path == '/api/replays':
                 active = sandbox.recording_id if sandbox.state else None
